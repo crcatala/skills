@@ -21,14 +21,16 @@ If `git` or `node` is missing or too old, the skill reports the issue and stops.
 
 `scripts/ensure_lumina_sfx.sh` fetches `https://github.com/LuminaBench/lumina-sfx.git` into `${LUMINA_SFX_DIR:-${XDG_CACHE_HOME:-~/.cache}/game-sfx/lumina-sfx}` at an exact reviewed commit:
 
-- **Version:** `v1.5.0`
+- **Version:** `v1.5.0` plus one docs-only commit (README, `docs/`, artwork; no code changes)
 - **Commit SHA:** `9ee63012e36b4d67a025a1a135750f980c511512`
 
 Why a commit-pinned git checkout with **no `npm install`** (and not `npx skills add LuminaBench/lumina-sfx -g`):
 
 - `package.json` in `lumina-sfx` has **zero runtime dependencies** (only devDependencies for TypeScript checking and the Vite demo). Running the studio scripts directly with Node 22+ skips `npm install` completely, eliminating npm lifecycle/postinstall risk.
 - Pinning the full 40-character commit SHA prevents silent upstream drift or compromised tags. Every git command runs with `core.hooksPath=/dev/null` and `core.fsmonitor=false`.
-- `ensure_lumina_sfx.sh` fails closed if `HEAD` does not match the pinned SHA or if tracked files in the cached checkout have been modified.
+- `ensure_lumina_sfx.sh` fails closed if tracked files in the cached checkout have been modified, if `adapters/`, `engine/`, `scripts/` or `recipes/` contain any file not in the pinned commit (untracked or gitignored; Lumina loads these with `import()` and copies adapter folders into games), or if `node_modules/` exists. Other folders are not checked, because Lumina writes there (`qa/output/`, `tasks/`).
+- A cache on another commit is moved to the pin in place only if its `origin` is `LUMINA_SFX_REPO`, as for caches this script cloned. Any other directory at `LUMINA_SFX_DIR` is refused, so a wrong path cannot change an unrelated repo.
+- The first run needs network access to fetch the pinned commit; everything after that runs offline.
 
 ## Static audit summary (`9ee63012e36b4d67a025a1a135750f980c511512`)
 
@@ -41,7 +43,7 @@ Static inspection of the pinned snapshot (3,607 git objects) found no telemetry,
 ## Licensing (upstream `LICENSE`)
 
 This skill does not bundle or relicense any Lumina SFX software or sound library files. Upstream uses a split license:
-- **MIT:** `engine/`, `scripts/`, `adapters/`, `SKILL.md`, and docs. Include the MIT notice if you ship Lumina runtime or adapter code inside a game.
+- **MIT:** `engine/`, `scripts/`, `adapters/`, `SKILL.md`, and docs. Include the MIT notice if you ship Lumina runtime or adapter code inside a game. `install-sfx.mjs` does not copy it, so copy `LICENSE` yourself.
 - **Apache-2.0:** Measured SADIE II H3 headphone impulse responses in `engine/hrtf/` (University of York). Include `engine/hrtf/LICENSE.txt` and `engine/hrtf/NOTICE.md` if you bundle the HRTF table.
 - **Lumina Open Game Audio License 1.0:** `recipes/`, `sources/`, and `catalog.json`. Royalty-free for personal and commercial games, apps, videos, and demos with no audio attribution required. Prohibits redistributing the recipe bank or rendered collection as a competing SFX pack, sample library, training dataset, or Agent Skill.
 

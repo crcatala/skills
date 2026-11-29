@@ -17,6 +17,7 @@
 # LUMINA_SFX_COMMIT together here, in SKILL.md, and in references/install.md.
 set -euo pipefail
 
+# The commit is one docs-only commit (README, docs/, artwork) past the v1.5.0 tag.
 LUMINA_SFX_VERSION="v1.5.0"
 LUMINA_SFX_COMMIT="9ee63012e36b4d67a025a1a135750f980c511512"
 LUMINA_SFX_REPO="${LUMINA_SFX_REPO:-https://github.com/LuminaBench/lumina-sfx.git}"
@@ -129,18 +130,73 @@ check_tools() {
     return "$failed"
 }
 
+# Folders whose files Lumina loads with import() or copies into a game
+# (install-engine.mjs copies adapter folders recursively). Any file here that is
+# not in the pinned commit, untracked or gitignored, fails verification. Other
+# folders are left alone because upstream writes into them (qa/output/, tasks/).
+CODE_DIRS=(adapters engine scripts recipes)
+
+# verify_checkout DIR: return 0 if DIR is exactly the pinned commit. On failure,
+# VERIFY_REASON says why, and VERIFY_STATE is "wrong_head" when the only problem
+# is that HEAD is on another commit (an older pin that can be updated in place).
+VERIFY_REASON=""
+VERIFY_STATE=""
 verify_checkout() {
-    local dir="$1"
-    [ -d "$dir/.git" ] || return 1
-    local head status
-    head="$(safe_git -C "$dir" rev-parse HEAD 2>/dev/null)" || return 1
-    [ "$head" = "$LUMINA_SFX_COMMIT" ] || return 1
+    local dir="$1" head status extra
+    VERIFY_REASON=""
+    VERIFY_STATE=""
+    if [ ! -d "$dir/.git" ]; then
+        VERIFY_REASON="is not a git checkout"
+        return 1
+    fi
+    if ! head="$(safe_git -C "$dir" rev-parse HEAD 2>/dev/null)"; then
+        VERIFY_REASON="has no readable HEAD"
+        return 1
+    fi
+    if ! status="$(safe_git -C "$dir" status --porcelain --untracked-files=no 2>/dev/null)" || [ -n "$status" ]; then
+        VERIFY_REASON="has local modifications to tracked files"
+        return 1
+    fi
+    if ! extra="$(safe_git -C "$dir" status --porcelain --untracked-files=all --ignored -- "${CODE_DIRS[@]}" 2>/dev/null)"; then
+        VERIFY_REASON="could not be checked for extra files"
+        return 1
+    fi
+    if [ -n "$extra" ]; then
+        VERIFY_REASON="has files that are not in the pinned commit (first: ${extra:3}); these would be loaded or copied into games"
+        VERIFY_REASON="${VERIFY_REASON%%$'\n'*}"
+        return 1
+    fi
+    if [ -e "$dir/node_modules" ]; then
+        VERIFY_REASON="contains node_modules/ (npm install must never run in this checkout)"
+        return 1
+    fi
+    if [ "$head" != "$LUMINA_SFX_COMMIT" ]; then
+        VERIFY_REASON="is at $head, expected $LUMINA_SFX_COMMIT"
+        VERIFY_STATE="wrong_head"
+        return 1
+    fi
     for required in SKILL.md LICENSE catalog.json scripts/choose.mjs scripts/search.mjs scripts/remix.mjs scripts/install-sfx.mjs; do
-        [ -f "$dir/$required" ] || return 1
+        if [ ! -f "$dir/$required" ]; then
+            VERIFY_REASON="is missing $required"
+            return 1
+        fi
     done
-    status="$(safe_git -C "$dir" status --porcelain --untracked-files=no 2>/dev/null)" || return 1
-    [ -z "$status" ] || return 1
     return 0
+}
+
+# Only a checkout this script created (origin is LUMINA_SFX_REPO) may be moved
+# to the pinned commit in place; anything else could be an unrelated repo.
+updatable_in_place() {
+    local origin
+    [ "$VERIFY_STATE" = "wrong_head" ] || return 1
+    origin="$(safe_git -C "$TARGET_DIR" config --get remote.origin.url 2>/dev/null || true)"
+    [ "$origin" = "$LUMINA_SFX_REPO" ]
+}
+
+refuse_existing() {
+    echo "game-sfx: error: $TARGET_DIR $VERIFY_REASON; refusing to use or overwrite it." >&2
+    echo "game-sfx: remove $TARGET_DIR (or set LUMINA_SFX_DIR to a fresh path) and retry." >&2
+    exit 1
 }
 
 report_host_specs
@@ -149,8 +205,15 @@ check_tools
 if [ "$CHECK_ONLY" -eq 1 ]; then
     if verify_checkout "$TARGET_DIR"; then
         echo "game-sfx: pinned checkout verified at $TARGET_DIR ($LUMINA_SFX_VERSION @ $LUMINA_SFX_COMMIT)" >&2
+    elif [ ! -e "$TARGET_DIR" ]; then
+        echo "game-sfx: pinned checkout not yet installed at $TARGET_DIR (first run will clone $LUMINA_SFX_VERSION @ $LUMINA_SFX_COMMIT; needs network access)" >&2
+    elif updatable_in_place; then
+        echo "game-sfx: checkout at $TARGET_DIR $VERIFY_REASON (next run will update it to the pin; needs network access)" >&2
     else
-        echo "game-sfx: pinned checkout not yet installed at $TARGET_DIR (will clone $LUMINA_SFX_VERSION @ $LUMINA_SFX_COMMIT on first run)" >&2
+        if [ "$VERIFY_STATE" = "wrong_head" ]; then
+            VERIFY_REASON="$VERIFY_REASON and its origin is not $LUMINA_SFX_REPO"
+        fi
+        refuse_existing
     fi
     exit 0
 fi
@@ -162,20 +225,15 @@ if verify_checkout "$TARGET_DIR"; then
 fi
 
 if [ -e "$TARGET_DIR" ]; then
-    if [ -d "$TARGET_DIR/.git" ]; then
-        dirty="$(safe_git -C "$TARGET_DIR" status --porcelain --untracked-files=no 2>/dev/null || echo "dirty")"
-        if [ -n "$dirty" ]; then
-            echo "game-sfx: error: existing checkout at $TARGET_DIR has local modifications; refusing to overwrite or run unverified files." >&2
-            echo "game-sfx: remove or clean $TARGET_DIR (or set LUMINA_SFX_DIR to a fresh path) and retry." >&2
-            exit 1
-        fi
-        existing_head="$(safe_git -C "$TARGET_DIR" rev-parse HEAD 2>/dev/null || echo "unknown")"
-        echo "game-sfx: existing checkout at $TARGET_DIR is at $existing_head, expected $LUMINA_SFX_COMMIT; fetching pinned commit..." >&2
-        safe_git -C "$TARGET_DIR" fetch --depth 1 "$LUMINA_SFX_REPO" "$LUMINA_SFX_COMMIT" >&2
-        safe_git -C "$TARGET_DIR" checkout --detach FETCH_HEAD >&2
+    if updatable_in_place; then
+        echo "game-sfx: existing checkout at $TARGET_DIR $VERIFY_REASON; fetching pinned commit..." >&2
+        safe_git -C "$TARGET_DIR" fetch --depth 1 origin "$LUMINA_SFX_COMMIT" >&2
+        safe_git -C "$TARGET_DIR" checkout -q --detach FETCH_HEAD >&2
     else
-        echo "game-sfx: error: $TARGET_DIR exists and is not a git checkout; refusing to overwrite." >&2
-        exit 1
+        if [ "$VERIFY_STATE" = "wrong_head" ]; then
+            VERIFY_REASON="$VERIFY_REASON and its origin is not $LUMINA_SFX_REPO"
+        fi
+        refuse_existing
     fi
 else
     parent_dir="$(dirname "$TARGET_DIR")"
@@ -191,16 +249,35 @@ else
     safe_git -C "$stage_dir" checkout -q --detach FETCH_HEAD >&2
 
     if ! verify_checkout "$stage_dir"; then
-        echo "game-sfx: error: fetched checkout failed pin verification (expected $LUMINA_SFX_COMMIT)." >&2
+        echo "game-sfx: error: fetched checkout failed pin verification: it $VERIFY_REASON." >&2
         exit 1
     fi
 
+    # Another run may have installed the cache while this one was cloning.
+    # Use that one if it verifies; the EXIT trap removes this run's copy.
+    if [ -e "$TARGET_DIR" ]; then
+        if verify_checkout "$TARGET_DIR"; then
+            echo "game-sfx: another run installed $TARGET_DIR meanwhile; using it" >&2
+            echo "game-sfx: ready $LUMINA_SFX_VERSION ($LUMINA_SFX_COMMIT) at $TARGET_DIR" >&2
+            echo "$TARGET_DIR"
+            exit 0
+        fi
+        refuse_existing
+    fi
+
     mv "$stage_dir" "$TARGET_DIR"
+    # If another run won the race in the moment before mv, mv nests this copy
+    # inside the other one; remove it.
+    nested="$TARGET_DIR/$(basename "$stage_dir")"
+    if [ -e "$nested" ]; then
+        rm -rf "$nested"
+        echo "game-sfx: another run installed $TARGET_DIR meanwhile; using it" >&2
+    fi
     trap - EXIT
 fi
 
 if ! verify_checkout "$TARGET_DIR"; then
-    echo "game-sfx: error: checkout at $TARGET_DIR failed verification for $LUMINA_SFX_COMMIT." >&2
+    echo "game-sfx: error: checkout at $TARGET_DIR failed verification: it $VERIFY_REASON." >&2
     exit 1
 fi
 
