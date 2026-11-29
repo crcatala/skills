@@ -225,7 +225,14 @@ class EnvAndCheckoutTests(unittest.TestCase):
             pinned_sha = make_fake_studio_repo(upstream)
             script = make_patched_script(tmp, pinned_sha)
             unrelated = tmp / "my-game"
-            unrelated_sha = make_fake_studio_repo(unrelated)
+            make_fake_studio_repo(unrelated)
+            # Same files, author and message as upstream: commits made in the
+            # same second would share a SHA, so give this repo its own commit.
+            (unrelated / "game.txt").write_text("my game\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(unrelated), "add", "game.txt"], check=True)
+            subprocess.run(["git", "-C", str(unrelated), "commit", "-q", "-m", "my game"], check=True)
+            unrelated_sha = subprocess.check_output(["git", "-C", str(unrelated), "rev-parse", "HEAD"], text=True).strip()
+            self.assertNotEqual(unrelated_sha, pinned_sha)
             env = self._env_with_fake_node(tmp, "v22.20.0")
             env["LUMINA_SFX_REPO"] = str(upstream)
             env["LUMINA_SFX_DIR"] = str(unrelated)
