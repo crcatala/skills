@@ -1,6 +1,6 @@
 ---
 name: grok-research
-description: Deep research via Grok 4.6 — agentic web + X (Twitter) search. The model autonomously plans searches, browses pages, follows up, and synthesizes comprehensive answers with inline citations. Use for research questions that need synthesized answers, multi-step investigation, real-time info, social sentiment, or travel/comparison planning.
+description: "Deep research report synthesized from web and X (Twitter) sources with inline citations, via Grok 4.6 on the xAI API. The model plans searches, browses pages, follows up and cross-checks. Use for research questions that need a synthesized answer: multi-step investigation, comparisons, current events, real-time info, overall sentiment as part of a wider question, or travel planning. Not for reading a specific X post, profile or thread, or for listing raw posts."
 compatibility: "Requires python3, network access, and XAI_API_KEY."
 ---
 
@@ -44,6 +44,11 @@ python3 {baseDir}/search.py "your research query"
 | `--profile general\|factual\|comparison\|news\|social\|literature` | Research policy; `general` verifies the premise and is the sensible default for most tasks |
 | `--format prose\|claims` | Output normal prose or a strict claims-and-evidence JSON object |
 | `--system "prompt"` | Additional system guidance appended to the selected profile |
+| `--x-handles a,b` | Only search X posts by these accounts (`@` optional) |
+| `--x-exclude-handles a,b` | Leave out X posts by these accounts (not with `--x-handles`) |
+| `--x-from YYYY-MM-DD` / `--x-to YYYY-MM-DD` | Limit X posts to a date range (both days included) |
+| `--x-media` | Let the model look at images and videos in X posts (more tokens) |
+| `--expand-x [N]` | After the answer, fetch the exact text of up to N cited X posts (default 10) |
 | `--verbose` | Show tool calls on stderr; reasoning totals remain in the footer |
 | `--json` | Output structured JSON (content, citations, usage, tool_calls) |
 
@@ -67,6 +72,9 @@ python3 {baseDir}/search.py "Compare Zed vs Cursor vs VS Code for AI coding 2026
 
 # Current events / news
 python3 {baseDir}/search.py "biggest news stories this week"
+
+# What specific accounts said, in a date range, with each cited post's exact text
+python3 {baseDir}/search.py "What have the Bun maintainers said about Node compatibility?" --tools x --x-handles jarredsumner,bunjavascript --x-from 2026-11-01 --expand-x
 
 # Use a comparison policy (the default general policy fits most research tasks)
 python3 {baseDir}/search.py "best terminal emulators 2026" --profile comparison --system "Focus on Linux."
@@ -103,6 +111,17 @@ Citations (45):
   https://example.com/source1
   ...
 ```
+
+### X posts
+
+X results arrive as Grok's synthesis plus `x.com/i/status/<id>` citations, not
+the posts themselves. `--expand-x` reads each cited post from the public FixTweet
+API (`api.fxtwitter.com`, no key) and prints its exact text, metrics and media
+links after the citations (`x_posts` in `--json`). Quote from that text, not
+from the synthesis. FixTweet is an unofficial service with no SLA: a post it
+cannot fetch is listed with the error, and the run still succeeds.
+
+The `--x-*` filters apply to X search only and need `--tools x` or `both`.
 
 ### Pricing
 

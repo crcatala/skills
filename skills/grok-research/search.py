@@ -8,11 +8,15 @@ and synthesizes a final answer with citations.
 """
 
 import argparse
+import datetime
 from importlib.metadata import PackageNotFoundError, version
 import json
 import os
+import re
 import sys
 import time
+import urllib.error
+import urllib.request
 from typing import Literal
 
 from pydantic import BaseModel, Field, HttpUrl
@@ -79,6 +83,151 @@ def final_content(response, content_chunks, output_format):
             return response_content
         return content_chunks[-1] if content_chunks else ""
     return "".join(content_chunks)
+
+
+HANDLE_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
+STATUS_URL_RE = re.compile(r"https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,15}|i/web)/status/(\d{1,25})")
+FIXTWEET_BASE = "https://api.fxtwitter.com"
+
+
+def parse_handles(value):
+    """Split a comma- or space-separated handle list; strip @; reject invalid names."""
+    handles = []
+    for raw in re.split(r"[,\s]+", value.strip()):
+        handle = raw.lstrip("@")
+        if not handle:
+            continue
+        if not HANDLE_RE.fullmatch(handle):
+            raise ValueError(f"not an X handle: {raw!r}")
+        if handle.lower() not in (h.lower() for h in handles):
+            handles.append(handle)
+    if not handles:
+        raise ValueError("no X handles given")
+    return handles
+
+
+def parse_day(value, end_of_day=False):
+    """YYYY-MM-DD as a datetime at the start (or, inclusively, the end) of that day."""
+    day = datetime.date.fromisoformat(value)
+    clock = datetime.time(23, 59, 59) if end_of_day else datetime.time()
+    return datetime.datetime.combine(day, clock)
+
+
+def x_search_options(args):
+    """Keyword arguments for xai_sdk.tools.x_search from the --x-* flags.
+
+    Raises ValueError with a user-facing message for invalid combinations.
+    """
+    options = {}
+    if args.x_handles and args.x_exclude_handles:
+        raise ValueError("--x-handles and --x-exclude-handles cannot be used together")
+    if args.x_handles:
+        options["allowed_x_handles"] = parse_handles(args.x_handles)
+    if args.x_exclude_handles:
+        options["excluded_x_handles"] = parse_handles(args.x_exclude_handles)
+    try:
+        if args.x_from:
+            options["from_date"] = parse_day(args.x_from)
+        if args.x_to:
+            options["to_date"] = parse_day(args.x_to, end_of_day=True)
+    except ValueError:
+        raise ValueError("--x-from and --x-to take dates as YYYY-MM-DD") from None
+    if "from_date" in options and "to_date" in options and options["from_date"] > options["to_date"]:
+        raise ValueError("--x-from is after --x-to")
+    if args.x_media:
+        options["enable_image_understanding"] = True
+        options["enable_video_understanding"] = True
+    if options and args.tools == "web":
+        raise ValueError("the --x-* options need X search; use --tools x or --tools both")
+    return options
+
+
+def x_status_ids(texts, limit):
+    """Ids of x.com/twitter.com status URLs found in texts, first seen first."""
+    ids = []
+    for text in texts:
+        for match in STATUS_URL_RE.finditer(str(text)):
+            if match.group(2) not in ids:
+                ids.append(match.group(2))
+            if len(ids) >= limit:
+                return ids
+    return ids
+
+
+def _fixtweet_open(url, timeout):
+    request = urllib.request.Request(url, headers={"User-Agent": "grok-research-skill/1.0"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.load(response)
+
+
+def fetch_x_post(status_id, opener=_fixtweet_open, sleep=time.sleep, attempts=3):
+    """One post from the public FixTweet API (api.fxtwitter.com), best effort.
+
+    FixTweet sometimes answers 404 for posts that exist, so 404s are retried.
+    Returns the post object, or raises RuntimeError with the last error.
+    """
+    last = "no response"
+    for attempt in range(attempts):
+        if attempt:
+            sleep(attempt)
+        try:
+            body = opener(f"{FIXTWEET_BASE}/status/{status_id}", 15)
+        except urllib.error.HTTPError as error:
+            last = f"HTTP {error.code}"
+            continue
+        except ValueError:
+            last = "not JSON"
+            continue
+        except OSError as error:
+            last = f"{type(error).__name__}: {error}"
+            continue
+        if isinstance(body, dict) and isinstance(body.get("tweet"), dict):
+            return body["tweet"]
+        last = body.get("message", "unexpected response") if isinstance(body, dict) else "unexpected response"
+    raise RuntimeError(last)
+
+
+def expand_x_posts(texts, limit, fetch=fetch_x_post):
+    """Exact text and metrics for each X post cited in texts."""
+    posts = []
+    for status_id in x_status_ids(texts, limit):
+        try:
+            tweet = fetch(status_id)
+        except RuntimeError as error:
+            posts.append({"id": status_id, "url": f"https://x.com/i/status/{status_id}", "error": str(error)})
+            continue
+        author = tweet.get("author") or {}
+        posts.append({
+            "id": status_id,
+            "url": tweet.get("url") or f"https://x.com/i/status/{status_id}",
+            "author": author.get("screen_name"),
+            "name": author.get("name"),
+            "created_at": tweet.get("created_at"),
+            "text": tweet.get("text"),
+            "likes": tweet.get("likes"),
+            "replies": tweet.get("replies"),
+            "reposts": tweet.get("retweets"),
+            "views": tweet.get("views"),
+            "media": [m.get("url") for m in ((tweet.get("media") or {}).get("all") or []) if m.get("url")],
+            "quote_url": (tweet.get("quote") or {}).get("url"),
+        })
+    return posts
+
+
+def format_x_posts(posts):
+    lines = [f"X posts ({len(posts)}), exact text from FixTweet:"]
+    for post in posts:
+        if "error" in post:
+            lines.append(f"\n  {post['url']}: could not fetch ({post['error']})")
+            continue
+        lines.append(f"\n  {post['name']} (@{post['author']}) · {post['created_at']} · {post['url']}")
+        lines.append(f"  likes {post['likes']} · replies {post['replies']} · reposts {post['reposts']} · views {post['views']}")
+        lines.extend("  > " + line for line in (post["text"] or "").splitlines() or [""])
+        for url in post["media"]:
+            lines.append(f"  media: {url}")
+        if post["quote_url"]:
+            lines.append(f"  quotes: {post['quote_url']}")
+    return "\n".join(lines)
 
 
 def version_at_least(installed_version, minimum_version):
@@ -200,6 +349,32 @@ def main():
         help="Optional system prompt appended to the selected research profile",
     )
     parser.add_argument(
+        "--x-handles",
+        metavar="HANDLES",
+        help="Only search X posts by these accounts (comma-separated, @ optional)",
+    )
+    parser.add_argument(
+        "--x-exclude-handles",
+        metavar="HANDLES",
+        help="Leave out X posts by these accounts (comma-separated; not with --x-handles)",
+    )
+    parser.add_argument("--x-from", metavar="YYYY-MM-DD", help="Only X posts from this date on")
+    parser.add_argument("--x-to", metavar="YYYY-MM-DD", help="Only X posts up to and including this date")
+    parser.add_argument(
+        "--x-media",
+        action="store_true",
+        help="Let the model look at images and videos in X posts (more tokens)",
+    )
+    parser.add_argument(
+        "--expand-x",
+        nargs="?",
+        type=int,
+        const=10,
+        default=0,
+        metavar="N",
+        help="After the answer, fetch the exact text of up to N cited X posts (default 10) from the public FixTweet API",
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Show tool calls on stderr; reasoning totals remain in the footer",
@@ -216,6 +391,10 @@ def main():
 
     if not args.no_reasoning:
         validate_reasoning_effort(parser, args.model, args.reasoning_effort)
+    try:
+        x_options = x_search_options(args)
+    except ValueError as error:
+        parser.error(str(error))
 
     api_key = os.environ.get("XAI_API_KEY")
     if not api_key:
@@ -233,7 +412,7 @@ def main():
     if args.tools in ("web", "both"):
         tools.append(web_search())
     if args.tools in ("x", "both"):
-        tools.append(x_search())
+        tools.append(x_search(**x_options))
 
     # Select model and reasoning effort. Older Grok models used separate
     # "-non-reasoning" slugs; current models use reasoning_effort instead.
@@ -343,6 +522,8 @@ def main():
     if response.server_side_tool_usage:
         tool_usage = dict(response.server_side_tool_usage)
 
+    x_posts = expand_x_posts([*citations, content], args.expand_x) if args.expand_x else None
+
     if args.json_output:
         output = {
             "model": model,
@@ -357,6 +538,8 @@ def main():
             "tool_calls": tool_calls_log,
             "elapsed_seconds": round(elapsed, 2),
         }
+        if x_posts is not None:
+            output["x_posts"] = x_posts
         print(json.dumps(output, indent=2, default=str))
     else:
         if args.output_format == "claims":
@@ -378,6 +561,10 @@ def main():
                 print(f"  {c}")
             if len(citations) > 20:
                 print(f"  ... and {len(citations) - 20} more")
+        if x_posts:
+            print("\n" + format_x_posts(x_posts))
+        elif x_posts is not None:
+            print("\nNo X post links were cited.")
 
 
 if __name__ == "__main__":
