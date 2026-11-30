@@ -7,6 +7,18 @@ separately unless they carry `metadata.version` for their own breaking changes.
 ## [Unreleased]
 
 ### Changed
+- `grok-research`: new Grok CLI backend. `--backend auto` (the default) runs research through the `grok` CLI
+  when it is signed in with grok.com, so usage counts against the plan's weekly limit instead of API credits,
+  and falls back to the xAI API when the CLI is missing or signed out (an unclear CLI state stops with exit 3
+  rather than moving the run to API credits); it also uses the API, and says why, for `--x-*` filters,
+  `--tools web` and models the CLI lacks. `--backend cli|api` forces one. `--check` shows what is ready;
+  `--check --check-tools` asks the CLI which tools it has; `--check` reports where a request with the given
+  options would go and points out per-model `api_key`/`env_key` lines in the Grok config. CLI runs are confined to web and X tools (denylist,
+  no subagents, memory or plan mode, Claude/Cursor compat scanners off, no `XAI_API_KEY`), support
+  `--format claims` through `--json-schema` (rejected without a completed search), fail when the run stops
+  without an answer after its last tool call (`narration` in `--json` keeps earlier text), and report token usage
+  and its API-price equivalent. `--json` gains `backend` (and `cost_usd_equivalent`, `session_id` on the CLI).
+  `--model` now defaults per backend; `--max-turns` must be 1 or more.
 - `grok-research`: X search filters `--x-handles`, `--x-exclude-handles`, `--x-from`, `--x-to` (whole UTC
   days, both included) and `--x-media` (image and video understanding), passed to xAI's `x_search` tool;
   invalid combinations are rejected before any API call. `--expand-x` (with `--expand-x-limit N`, default 10)

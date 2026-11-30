@@ -1,0 +1,226 @@
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from types import SimpleNamespace
+
+import grok_cli
+
+
+def completed(stdout="", stderr="", returncode=0):
+    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+def events(*items):
+    return "\n".join(json.dumps(item) for item in items) + "\n"
+
+
+WEB_CALL = {"type": "tool_call", "toolCallId": "a", "title": "Web search:", "kind": "search", "status": "in_progress",
+            "toolName": "Web search:", "rawInput": {"variant": "WebSearch", "backend": True}}
+WEB_DONE = {"type": "tool_call_update", "toolCallId": "a", "status": "completed",
+            "rawOutput": {"action": {"type": "search", "query": "sqlite latest release"}}}
+X_CALL = {"type": "tool_call", "toolCallId": "b", "title": "X search:", "kind": "search", "status": "in_progress",
+          "toolName": "X search:", "rawInput": {"variant": "XSearch", "backend": True}}
+X_DONE = {"type": "tool_call_update", "toolCallId": "b", "status": "completed",
+          "rawOutput": {"name": "x_keyword_search", "input": "{\"query\":\"from:NASA\",\"mode\":\"Latest\"}"}}
+FETCH_CALL = {"type": "tool_call", "toolCallId": "c", "title": "web_fetch", "kind": "web_fetch", "status": "pending",
+              "toolName": "web_fetch", "rawInput": {"url": "https://www.sqlite.org/download.html"}}
+END = {"type": "end", "stopReason": "end_turn", "sessionId": "s1",
+       "usage": {"input_tokens": 100, "cache_read_input_tokens": 50, "output_tokens": 20, "reasoning_tokens": 5,
+                 "total_tokens": 175},
+       "total_cost_usd": 0.42, "modelUsage": {"grok-4.7-build": {}}}
+
+STREAM = events(
+    {"type": "text", "data": "I'll check sqlite.org first."},
+    WEB_CALL, WEB_DONE,
+    {"type": "text", "data": "Now X."},
+    X_CALL, X_DONE, FETCH_CALL,
+    {"type": "thought", "data": "thinking"},
+    {"type": "text", "data": "The answer is "},
+    {"type": "text", "data": "[[1]](https://www.sqlite.org/download.html)."},
+    END,
+) + "not json\n"
+
+
+class ParseTests(unittest.TestCase):
+    def test_answer_is_text_after_last_tool_call(self):
+        parsed = grok_cli.parse_events(STREAM)
+        self.assertEqual(parsed["text"], "The answer is [[1]](https://www.sqlite.org/download.html).")
+        self.assertEqual(parsed["narration"], ["I'll check sqlite.org first.", "Now X."])
+
+    def test_tool_calls_get_specific_names_and_arguments(self):
+        calls = grok_cli.parse_events(STREAM)["tool_calls"]
+        self.assertEqual([c["name"] for c in calls], ["web_search", "x_keyword_search", "web_fetch"])
+        self.assertEqual(calls[0]["arguments"], {"query": "sqlite latest release"})
+        self.assertEqual(calls[1]["arguments"], {"query": "from:NASA", "mode": "Latest"})
+        self.assertEqual(calls[2]["arguments"], {"url": "https://www.sqlite.org/download.html"})
+        self.assertEqual(grok_cli.tool_usage(calls), {"web_search": 1, "x_keyword_search": 1, "web_fetch": 1})
+
+    def test_no_tool_calls_keeps_all_text(self):
+        parsed = grok_cli.parse_events(events({"type": "text", "data": "Just "}, {"type": "text", "data": "this."}, END))
+        self.assertEqual((parsed["text"], parsed["narration"], parsed["tool_calls"]), ("Just this.", [], []))
+
+    def test_stopping_after_a_tool_call_leaves_no_answer(self):
+        parsed = grok_cli.parse_events(events({"type": "text", "data": "I'll check sqlite.org first."}, WEB_CALL,
+                                              WEB_DONE, END))
+        self.assertEqual(parsed["text"], "")
+        self.assertEqual(parsed["narration"], ["I'll check sqlite.org first."])
+
+    def test_text_before_a_final_tool_call_is_kept_as_narration(self):
+        parsed = grok_cli.parse_events(events({"type": "text", "data": "The full answer."}, WEB_CALL,
+                                              {"type": "text", "data": "Done."}, END))
+        self.assertEqual(parsed["text"], "Done.")
+        self.assertEqual(parsed["narration"], ["The full answer."])
+
+    def test_missing_end_event(self):
+        self.assertIsNone(grok_cli.parse_events(events({"type": "text", "data": "x"}))["end"])
+        self.assertIsNone(grok_cli.parse_events("")["end"])
+
+    def test_research_calls_need_completion(self):
+        failed_fetch = {"type": "tool_call_update", "toolCallId": "c", "status": "failed"}
+        calls = grok_cli.parse_events(events(WEB_CALL, WEB_DONE, FETCH_CALL, failed_fetch, END))["tool_calls"]
+        self.assertEqual([c["name"] for c in grok_cli.research_calls(calls)], ["web_search"])
+        other = [{"name": "read_file", "status": "completed", "arguments": {}}]
+        self.assertEqual(grok_cli.research_calls(other), [])
+
+    def test_usage_model_and_links(self):
+        self.assertEqual(grok_cli.usage(END), {"prompt_tokens": 150, "completion_tokens": 20, "reasoning_tokens": 5,
+                                               "total_tokens": 175, "cached_prompt_text_tokens": 50})
+        self.assertEqual(grok_cli.model_used(END, None), "grok-4.7-build")
+        self.assertEqual(grok_cli.model_used({}, None), "CLI default")
+        self.assertEqual(grok_cli.markdown_links("[[1]](https://a.example/x) and [b](https://a.example/x) [c](ftp://no)"),
+                         ["https://a.example/x"])
+        self.assertEqual(grok_cli.markdown_links("[Rust](https://en.wikipedia.org/wiki/Rust_(programming_language)), more"),
+                         ["https://en.wikipedia.org/wiki/Rust_(programming_language)"])
+
+    def test_reported_tools(self):
+        self.assertEqual(grok_cli.reported_tools("web_search\n- x_user_search\n`open_page`\nSome sentence here."),
+                         {"web_search", "x_user_search", "open_page"})
+
+
+class CommandTests(unittest.TestCase):
+    def test_research_flags(self):
+        argv = grok_cli.command("grok", "q", "/tmp/w", rules="R", model="grok-4.6", effort="xhigh", max_turns=8,
+                                json_schema={"type": "object"})
+        denied = set(argv[argv.index("--disallowed-tools") + 1].split(","))
+        for tool in ["read_file", "list_dir", "grep", "write", "run_terminal_command", "search_tool", "use_tool",
+                     "workflow", "task", "image_gen"]:
+            self.assertIn(tool, denied)
+        self.assertFalse(denied & (grok_cli.WEB_TOOLS | grok_cli.X_TOOLS))
+        for flag in ["--no-subagents", "--no-memory", "--no-plan", "--always-approve"]:
+            self.assertIn(flag, argv)
+        self.assertNotIn("--disable-web-search", argv)
+        pairs = {argv[i]: argv[i + 1] for i in range(1, len(argv) - 1)}
+        self.assertEqual(pairs["--cwd"], "/tmp/w")
+        self.assertEqual(pairs["--output-format"], "streaming-json")
+        self.assertEqual(pairs["--rules"], "R")
+        self.assertEqual(pairs["--model"], "grok-4.6")
+        self.assertEqual(pairs["--reasoning-effort"], "xhigh")
+        self.assertEqual(pairs["--max-turns"], "8")
+        self.assertEqual(json.loads(pairs["--json-schema"]), {"type": "object"})
+
+    def test_x_only_removes_web(self):
+        argv = grok_cli.command("grok", "q", "/tmp/w", rules="", tools="x")
+        denied = set(argv[argv.index("--disallowed-tools") + 1].split(","))
+        self.assertTrue({"web_search", "web_fetch"} <= denied)
+        self.assertIn("--disable-web-search", argv)
+        self.assertEqual(grok_cli.expected_tools("x"), grok_cli.X_TOOLS)
+
+    def test_web_only_is_not_possible(self):
+        with self.assertRaisesRegex(ValueError, "cannot turn off X search"):
+            grok_cli.command("grok", "q", "/tmp/w", rules="", tools="web")
+
+    def test_optional_flags_are_omitted(self):
+        argv = grok_cli.command("grok", "q", "/tmp/w", rules="")
+        for flag in ["--rules", "--model", "--reasoning-effort", "--max-turns", "--json-schema"]:
+            self.assertNotIn(flag, argv)
+
+    def test_env_drops_api_key_and_turns_off_compat_scanners(self):
+        env = grok_cli.cli_env({"XAI_API_KEY": "secret", "PATH": "/usr/bin"})
+        self.assertNotIn("XAI_API_KEY", env)
+        self.assertEqual(env["GROK_CLAUDE_AGENTS_ENABLED"], "0")
+        self.assertEqual(env["GROK_CURSOR_RULES_ENABLED"], "0")
+        self.assertEqual(len(grok_cli.COMPAT_ENV), 10)
+
+
+MODELS_OUT = "You are logged in with grok.com.\n\nDefault model: grok-4.7\n\nAvailable models:\n  * grok-4.7 (default)\n  - grok-4.6\n"
+
+
+def runner(*results):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        result = results[min(len(calls), len(results)) - 1]
+        if isinstance(result, Exception):
+            raise result
+        return result
+    run.calls = calls
+    return run
+
+
+class StatusTests(unittest.TestCase):
+    def status(self, result):
+        return grok_cli.status("/bin/true", run=runner(result), env={"XAI_API_KEY": "k"})
+
+    def test_ready_with_models(self):
+        self.assertEqual(self.status(completed(MODELS_OUT)), (None, ["grok-4.7", "grok-4.6"], None))
+
+    def test_not_ready_states(self):
+        for result, message, kind in [
+            (completed("You are not authenticated.\n"), "not signed in", grok_cli.SIGNED_OUT),
+            (completed("You are not logged in.\n"), "not signed in", grok_cli.SIGNED_OUT),
+            (completed("You are using XAI_API_KEY.\n"), "could not tell", grok_cli.UNKNOWN),
+            (completed(MODELS_OUT, returncode=1), "could not tell", grok_cli.UNKNOWN),
+            (subprocess.TimeoutExpired("grok", 60), "timed out", grok_cli.UNKNOWN),
+        ]:
+            problem, _, got_kind = self.status(result)
+            self.assertIn(message, problem)
+            self.assertEqual(got_kind, kind, message)
+        problem, _, kind = grok_cli.status(None, run=runner(completed(MODELS_OUT)))
+        self.assertIn("install.sh", problem)
+        self.assertEqual(kind, grok_cli.MISSING)
+
+    def test_custom_credentials_in_config(self):
+        with tempfile.TemporaryDirectory() as home:
+            self.assertEqual(grok_cli.custom_credential_lines({"GROK_HOME": home}), [])
+            with open(os.path.join(home, "config.toml"), "w") as config:
+                config.write('[cli]\nx = 1\n[models.custom]\nenv_key = "MY_KEY"\n  api_key = "k"\n')
+            lines = grok_cli.custom_credential_lines({"GROK_HOME": home})
+            self.assertEqual([line.rsplit(":", 1)[1] for line in lines], ["4", "5"])
+
+    def test_check_runs_without_api_key(self):
+        run = runner(completed(MODELS_OUT))
+        grok_cli.status("/bin/true", run=run, env={"XAI_API_KEY": "k"})
+        self.assertNotIn("XAI_API_KEY", run.calls[0][1]["env"])
+
+
+class RunTests(unittest.TestCase):
+    def run_cli(self, result):
+        return grok_cli.run("/bin/true", "q", rules="R", runner=runner(result), env={"XAI_API_KEY": "k"})
+
+    def test_success(self):
+        run = runner(completed(STREAM))
+        parsed = grok_cli.run("/bin/true", "q", rules="R", runner=run, env={"XAI_API_KEY": "k"})
+        self.assertIn("The answer is", parsed["text"])
+        argv, kwargs = run.calls[0]
+        self.assertEqual(argv[argv.index("--cwd") + 1], kwargs["cwd"])
+        self.assertIn("grok-research-", kwargs["cwd"])
+        self.assertNotIn("XAI_API_KEY", kwargs["env"])
+
+    def test_failures(self):
+        for result, message, setup in [
+            (completed(STREAM, 'warning: --disallowed-tools "x" names no tool, so it removes nothing'), "withheld", False),
+            (completed(STREAM, 'warning: --tools "a", "b" name no tool, so other tools stay available'), "withheld", False),
+            (completed("", "Error: Not signed in.", 1), "not signed in", True),
+            (completed("", "boom", 2), "grok exited 2: boom", False),
+            (subprocess.TimeoutExpired("grok", 10), "did not finish", False),
+        ]:
+            with self.assertRaisesRegex(grok_cli.CliError, message) as caught:
+                self.run_cli(result)
+            self.assertEqual(caught.exception.setup, setup, message)
+
+
+if __name__ == "__main__":
+    unittest.main()
