@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """
-Grok Search — agentic web + X search via xAI's API.
+Grok Research — agentic web + X research with Grok.
 
-Uses Grok 4.6 with server-side web_search and x_search tools.
-The model autonomously decides how many searches to perform, follows links,
-and synthesizes a final answer with citations.
+Two backends: the Grok CLI (`grok`) on the user's grok.com sign-in, which
+counts against their plan's weekly usage, and the xAI API (XAI_API_KEY,
+billed per token) with server-side web_search and x_search tools. `auto`
+prefers the CLI. The model decides how many searches to perform, follows
+links, and synthesizes a final answer with citations.
 """
 
 import argparse
@@ -22,8 +24,11 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, HttpUrl
 
+import grok_cli
+
 
 MIN_XAI_SDK_VERSION = "1.19.0"
+DEFAULT_API_MODEL = "grok-4.6"
 
 PROFILE_PROMPTS = {
     "general": """Conduct a rigorous, decision-useful web research task. Verify named products, releases, people, organizations, and events before describing them. Prefer primary sources for factual claims, cross-check consequential facts, and distinguish confirmed facts from inference or disagreement. If the premise is unsupported, state precisely what was checked, what was not found, the search scope/date, and what would change the conclusion. Never treat an absence of search results alone as proof of nonexistence.""",
@@ -314,21 +319,349 @@ def ensure_sdk():
     return xai_sdk
 
 
+BACKEND_LABELS = {
+    "cli": "Grok CLI (grok.com sign-in; counts against the plan's weekly usage, not API credits)",
+    "api": "xAI API (XAI_API_KEY; billed per token and tool call)",
+}
+
+
+class BackendError(Exception):
+    def __init__(self, message, setup=False):
+        super().__init__(message)
+        self.setup = setup
+
+
+def api_only_reasons(args, x_options, cli_models):
+    """Why this request needs the API backend (empty when the CLI can serve it)."""
+    reasons = []
+    if x_options:
+        reasons.append("the --x-* filters are enforced only by the API's X search tool")
+    if args.tools == "web":
+        reasons.append("the Grok CLI cannot turn off X search (--tools web)")
+    if args.model and cli_models and args.model not in cli_models:
+        reasons.append(f"model {args.model} is not in the Grok CLI ({', '.join(cli_models)})")
+    return reasons
+
+
+def choose_backend(requested, *, api_only, cli_problem, has_key):
+    """Return (backend, note). Raise BackendError when nothing can serve the request.
+
+    auto prefers the Grok CLI (plan usage) and falls back to the API (credits).
+    """
+    if requested == "api" or (requested == "auto" and (api_only or cli_problem)):
+        if not has_key:
+            fixes = ["set XAI_API_KEY (https://console.x.ai/)"]
+            if requested == "auto" and cli_problem and not api_only:
+                fixes.insert(0, cli_problem)
+            raise BackendError("no backend available: " + "; or ".join(fixes), setup=True)
+        if requested == "api":
+            return "api", None
+        return "api", "; ".join(api_only) if api_only else f"Grok CLI unavailable: {cli_problem}"
+    if api_only:
+        raise BackendError("--backend cli cannot serve this request: " + "; ".join(api_only))
+    if cli_problem:
+        raise BackendError(cli_problem, setup=True)
+    return "cli", None
+
+
+def research_rules(args, backend):
+    parts = [PROFILE_PROMPTS["general"]]
+    if args.profile != "general":
+        parts.append(PROFILE_PROMPTS[args.profile])
+    if args.output_format == "claims":
+        parts.append(CLAIMS_SCHEMA_PROMPT)
+    if backend == "cli":
+        parts.append(grok_cli.CITATION_RULE)
+    if args.system:
+        parts.append(args.system)
+    return parts
+
+
+def run_api(args, query, model, reasoning_effort, x_options):
+    api_key = os.environ.get("XAI_API_KEY")
+    ensure_sdk()
+    from xai_sdk import Client
+    from xai_sdk.chat import user, system
+    from xai_sdk.tools import web_search, x_search
+
+    tools = []
+    if args.tools in ("web", "both"):
+        tools.append(web_search())
+    if args.tools in ("x", "both"):
+        tools.append(x_search(**x_options))
+
+    chat_kwargs = {
+        "model": model,
+        "tools": tools,
+        "include": ["inline_citations", "verbose_streaming"],
+        "reasoning_effort": reasoning_effort,
+    }
+    if args.max_turns is not None:
+        chat_kwargs["max_turns"] = args.max_turns
+    if args.output_format == "claims":
+        # The SDK converts this Pydantic model to xAI's constrained JSON schema.
+        chat_kwargs["response_format"] = ClaimsResponse
+
+    client = Client(api_key=api_key, timeout=3600)
+    chat = client.chat.create(**chat_kwargs)
+    # Apply premise verification and calibrated negative findings to every profile.
+    for rule in research_rules(args, "api"):
+        chat.append(system(rule))
+    chat.append(user(query))
+
+    start_time = time.time()
+    content_parts = []
+    tool_calls_log = []
+    try:
+        for response, chunk in chat.stream():
+            for tool_call in chunk.tool_calls:
+                tc_info = {"name": tool_call.function.name, "arguments": tool_call.function.arguments}
+                tool_calls_log.append(tc_info)
+                if args.verbose:
+                    print(f"\n  🔧 {tc_info['name']}: {tc_info['arguments']}", file=sys.stderr)
+            # Reasoning-token progress is intentionally not streamed: terminal
+            # redraws can become persistent context noise in agent harnesses.
+            if chunk.content:
+                content_parts.append(chunk.content)
+                if not args.json_output and args.output_format == "prose":
+                    print(chunk.content, end="", flush=True)
+    except Exception as e:
+        print(f"\nError: xAI API request failed: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    content = final_content(response, content_parts, args.output_format)
+    claims = None
+    if args.output_format == "claims":
+        if not content.strip():
+            fail_no_claims(args, len(tool_calls_log))
+        try:
+            claims = parse_claims(content)
+        except ValueError as error:
+            print(f"\nError: claims output failed schema validation: {error}", file=sys.stderr)
+            sys.exit(1)
+
+    return {
+        "backend": "api",
+        "model": model,
+        "content": content,
+        "claims": claims,
+        "citations": list(response.citations) if response.citations else [],
+        "usage": {
+            "prompt_tokens": response.usage.prompt_tokens,
+            "completion_tokens": response.usage.completion_tokens,
+            "reasoning_tokens": response.usage.reasoning_tokens,
+            "total_tokens": response.usage.total_tokens,
+            "cached_prompt_text_tokens": response.usage.cached_prompt_text_tokens,
+        },
+        "tool_usage": dict(response.server_side_tool_usage) if response.server_side_tool_usage else {},
+        "tool_calls": tool_calls_log,
+        "elapsed": time.time() - start_time,
+        "streamed": not args.json_output and args.output_format == "prose",
+    }
+
+
+def fail_no_claims(args, tool_call_count):
+    turn_hint = (
+        f" The run was capped at --max-turns {args.max_turns}; retry with a higher limit or omit the flag."
+        if args.max_turns is not None
+        else " Retry the request; no final structured content was returned."
+    )
+    print(
+        f"\nError: research returned no final claims response after {tool_call_count} tool calls.{turn_hint}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+
+def run_cli(args, query, grok, reasoning_effort, runner=None):
+    print(f"[grok-research] Backend: {BACKEND_LABELS['cli']}. This usually takes 1-3 minutes.", file=sys.stderr)
+    kwargs = {"runner": runner} if runner else {}
+    try:
+        run = grok_cli.run(
+            grok, query,
+            rules="\n\n".join(research_rules(args, "cli")),
+            tools=args.tools,
+            model=args.model,
+            effort=reasoning_effort,
+            max_turns=args.max_turns,
+            json_schema=ClaimsResponse.model_json_schema() if args.output_format == "claims" else None,
+            **kwargs,
+        )
+    except grok_cli.CliError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        sys.exit(3 if error.setup else 1)
+
+    end = run["end"]
+    calls = run["tool_calls"]
+    if args.verbose:
+        for call in calls:
+            print(f"  🔧 {call['name']}: {call['arguments']}", file=sys.stderr)
+    if end.get("stopReason") not in (None, "end_turn"):
+        print(f"[grok-research] Warning: the Grok CLI stopped with {end.get('stopReason')!r}; "
+              "the answer may be incomplete (raise --max-turns or omit it).", file=sys.stderr)
+
+    content = run["text"]
+    claims = None
+    if args.output_format == "claims":
+        if not calls:
+            print("\nError: the Grok CLI answered without searching, so the claims are unsupported. "
+                  "Retry, or use --backend api.", file=sys.stderr)
+            sys.exit(1)
+        structured = end.get("structuredOutput")
+        if structured is None:
+            fail_no_claims(args, len(calls))
+        try:
+            claims = ClaimsResponse.model_validate(structured).model_dump(mode="json")
+        except ValueError as error:
+            print(f"\nError: claims output failed schema validation: {error}", file=sys.stderr)
+            sys.exit(1)
+        content = json.dumps(structured)
+    elif not calls:
+        print("[grok-research] Warning: the Grok CLI answered without searching; treat the answer as unverified.",
+              file=sys.stderr)
+
+    citations = grok_cli.markdown_links(content)
+    if claims:
+        for claim in claims["claims"]:
+            for evidence in claim["evidence"]:
+                if evidence["url"] not in citations:
+                    citations.append(evidence["url"])
+
+    if not args.json_output and args.output_format == "prose":
+        print(content, end="", flush=True)
+    return {
+        "backend": "cli",
+        "model": grok_cli.model_used(end, args.model),
+        "content": content,
+        "claims": claims,
+        "citations": citations,
+        "usage": grok_cli.usage(end),
+        "tool_usage": grok_cli.tool_usage(calls),
+        "tool_calls": calls,
+        "elapsed": run["elapsed"],
+        "cost_usd_equivalent": end.get("total_cost_usd"),
+        "session_id": end.get("sessionId"),
+        "streamed": not args.json_output and args.output_format == "prose",
+    }
+
+
+def print_report(args, result, reasoning_effort):
+    x_posts = safe_expand_x_posts([*result["citations"], result["content"]], args.expand_x_limit) if args.expand_x else None
+    usage = result["usage"]
+    if args.json_output:
+        output = {
+            "backend": result["backend"],
+            "model": result["model"],
+            "reasoning_effort": reasoning_effort,
+            "profile": args.profile,
+            "output_format": args.output_format,
+            "content": result["content"],
+            "claims": result["claims"],
+            "citations": result["citations"],
+            "usage": usage,
+            "tool_usage": result["tool_usage"],
+            "tool_calls": result["tool_calls"],
+            "elapsed_seconds": round(result["elapsed"], 2),
+        }
+        if result["backend"] == "cli":
+            output["cost_usd_equivalent"] = result.get("cost_usd_equivalent")
+            output["session_id"] = result.get("session_id")
+        if x_posts is not None:
+            output["x_posts"] = x_posts
+        print(json.dumps(output, indent=2, default=str))
+        return
+
+    if args.output_format == "claims":
+        print(json.dumps(result["claims"], indent=2))
+    citations = result["citations"]
+    print(f"\n\n---")
+    print(f"Backend: {BACKEND_LABELS[result['backend']]}")
+    print(f"Model: {result['model']} | Profile: {args.profile} | Reasoning effort: {reasoning_effort} | Time: {result['elapsed']:.1f}s")
+    print(
+        f"Tokens — prompt: {usage['prompt_tokens']}, "
+        f"completion: {usage['completion_tokens']}, "
+        f"reasoning: {usage['reasoning_tokens']}, "
+        f"cached: {usage['cached_prompt_text_tokens']}"
+    )
+    if result.get("cost_usd_equivalent") is not None:
+        print(f"Usage at API prices: ${result['cost_usd_equivalent']:.2f} (counted against the plan's weekly usage)")
+    if result["tool_usage"]:
+        print(f"Tools used: {result['tool_usage']}")
+    if citations:
+        print(f"Citations ({len(citations)}):")
+        for c in citations[:20]:
+            print(f"  {c}")
+        if len(citations) > 20:
+            print(f"  ... and {len(citations) - 20} more")
+    if x_posts:
+        print("\n" + format_x_posts(x_posts))
+    elif x_posts is not None:
+        print("\nNo X post links were cited.")
+
+
+def print_check(args, grok, cli_problem, cli_models, has_key):
+    print(f"Grok CLI: {'ready (' + grok + ', signed in with grok.com)' if not cli_problem else cli_problem}")
+    if cli_models:
+        print(f"  models: {', '.join(cli_models)}")
+    print(f"xAI API: {'XAI_API_KEY is set' if has_key else 'XAI_API_KEY is not set'}")
+    try:
+        backend, _ = choose_backend("auto", api_only=[], cli_problem=cli_problem, has_key=has_key)
+        print(f"auto uses: {BACKEND_LABELS[backend]}")
+    except BackendError as error:
+        print(f"auto uses: nothing ({error})")
+        return 3
+    if not args.check_tools:
+        return 0
+    if cli_problem:
+        print("--check-tools needs the Grok CLI.")
+        return 3
+    try:
+        run = grok_cli.run(grok, grok_cli.TOOLS_PROMPT, rules="", tools=args.tools if args.tools != "web" else "both",
+                           max_turns=1)
+    except grok_cli.CliError as error:
+        print(f"Tool check failed: {error}")
+        return 3 if error.setup else 1
+    tools = grok_cli.reported_tools(run["text"])
+    expected = grok_cli.expected_tools(args.tools)
+    print(f"Grok tools under the research flags: {', '.join(sorted(tools)) or '(none reported)'}")
+    extra, missing = sorted(tools - expected), sorted(expected - tools)
+    if extra:
+        print(f"Not research tools, still available: {', '.join(extra)}. Add them to DENYLIST in grok_cli.py.")
+        return 1
+    if missing:
+        print(f"Research tools not reported: {', '.join(missing)}.")
+        return 1
+    print("Only the research tools are available.")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description="Agentic research using Grok 4.6 via xAI API (web + X search)"
+        description="Agentic web + X research with Grok: the Grok CLI on a grok.com sign-in, or the xAI API"
     )
-    parser.add_argument("query", nargs="+", help="Search query")
+    parser.add_argument("query", nargs="*", help="Research question")
+    parser.add_argument(
+        "--backend",
+        choices=["auto", "cli", "api"],
+        default="auto",
+        help="auto (default): the Grok CLI when it is signed in with grok.com, else the xAI API",
+    )
+    parser.add_argument("--check", action="store_true", help="Show which backends are ready and exit")
+    parser.add_argument(
+        "--check-tools",
+        action="store_true",
+        help="With --check: also ask the Grok CLI which tools it has under the research flags (one short run)",
+    )
     parser.add_argument(
         "--tools",
         choices=["web", "x", "both"],
         default="both",
-        help="Which search tools to enable (default: both)",
+        help="Which search tools to enable (default: both; web alone needs the API)",
     )
     parser.add_argument(
         "--model",
-        default="grok-4.6",
-        help="Model to use (default: grok-4.6)",
+        default=None,
+        help=f"Model to use (default: {DEFAULT_API_MODEL} on the API, the CLI's default on the CLI)",
     )
     parser.add_argument(
         "--reasoning-effort",
@@ -339,11 +672,11 @@ def main():
     parser.add_argument(
         "--no-reasoning",
         action="store_true",
-        help="Deprecated: use --reasoning-effort low. Current Grok 4.6 API cannot disable reasoning.",
+        help="Deprecated: use --reasoning-effort low. Current Grok models cannot disable reasoning.",
     )
     parser.add_argument(
         "--max-turns",
-        type=int,
+        type=positive_int,
         default=None,
         help="Max agentic turns (limits search depth)",
     )
@@ -369,19 +702,19 @@ def main():
     parser.add_argument(
         "--x-handles",
         metavar="HANDLES",
-        help="Only search X posts by these accounts (comma-separated, @ optional)",
+        help="Only search X posts by these accounts (comma-separated, @ optional; API backend)",
     )
     parser.add_argument(
         "--x-exclude-handles",
         metavar="HANDLES",
-        help="Leave out X posts by these accounts (comma-separated; not with --x-handles)",
+        help="Leave out X posts by these accounts (comma-separated; not with --x-handles; API backend)",
     )
-    parser.add_argument("--x-from", metavar="YYYY-MM-DD", help="Only X posts from this date on (UTC)")
-    parser.add_argument("--x-to", metavar="YYYY-MM-DD", help="Only X posts up to and including this date (UTC)")
+    parser.add_argument("--x-from", metavar="YYYY-MM-DD", help="Only X posts from this date on (UTC; API backend)")
+    parser.add_argument("--x-to", metavar="YYYY-MM-DD", help="Only X posts up to and including this date (UTC; API backend)")
     parser.add_argument(
         "--x-media",
         action="store_true",
-        help="Let the model look at images and videos in X posts (more tokens)",
+        help="Let the model look at images and videos in X posts (more tokens; API backend)",
     )
     parser.add_argument(
         "--expand-x",
@@ -404,188 +737,59 @@ def main():
         "--json",
         action="store_true",
         dest="json_output",
-        help="Output structured JSON (content, citations, usage, tool_calls)",
+        help="Output structured JSON (backend, content, citations, usage, tool_calls)",
     )
 
     args = parser.parse_args()
     query = " ".join(args.query)
+    if not query and not args.check:
+        parser.error("a research question is required")
+    if args.check_tools and not args.check:
+        parser.error("--check-tools needs --check")
 
-    if not args.no_reasoning:
-        validate_reasoning_effort(parser, args.model, args.reasoning_effort)
     try:
         x_options = x_search_options(args)
     except ValueError as error:
         parser.error(str(error))
 
-    api_key = os.environ.get("XAI_API_KEY")
-    if not api_key:
-        print("Error: XAI_API_KEY environment variable is required.", file=sys.stderr)
-        print("Get your API key at: https://console.x.ai/", file=sys.stderr)
-        sys.exit(1)
-
-    xai_sdk = ensure_sdk()
-    from xai_sdk import Client
-    from xai_sdk.chat import user, system
-    from xai_sdk.tools import web_search, x_search
-
-    # Build tool list
-    tools = []
-    if args.tools in ("web", "both"):
-        tools.append(web_search())
-    if args.tools in ("x", "both"):
-        tools.append(x_search(**x_options))
-
-    # Select model and reasoning effort. Older Grok models used separate
-    # "-non-reasoning" slugs; current models use reasoning_effort instead.
-    model = args.model
     reasoning_effort = args.reasoning_effort
     if args.no_reasoning:
         print(
-            "Warning: --no-reasoning is deprecated and Grok 4.6 cannot disable reasoning; "
+            "Warning: --no-reasoning is deprecated and current Grok models cannot disable reasoning; "
             "using --reasoning-effort low instead.",
             file=sys.stderr,
         )
         reasoning_effort = "low"
 
-    # Build chat kwargs
-    chat_kwargs = {
-        "model": model,
-        "tools": tools,
-        "include": ["inline_citations", "verbose_streaming"],
-        "reasoning_effort": reasoning_effort,
-    }
-    if args.max_turns is not None:
-        chat_kwargs["max_turns"] = args.max_turns
-    if args.output_format == "claims":
-        # The SDK converts this Pydantic model to xAI's constrained JSON schema.
-        chat_kwargs["response_format"] = ClaimsResponse
-
-    client = Client(api_key=api_key, timeout=3600)
-    chat = client.chat.create(**chat_kwargs)
-
-    # Apply premise verification and calibrated negative findings to every profile.
-    chat.append(system(PROFILE_PROMPTS["general"]))
-    if args.profile != "general":
-        chat.append(system(PROFILE_PROMPTS[args.profile]))
-    if args.output_format == "claims":
-        chat.append(system(CLAIMS_SCHEMA_PROMPT))
-    if args.system:
-        chat.append(system(args.system))
-
-    chat.append(user(query))
-
-    # Stream the response
-    start_time = time.time()
-    content_parts = []
-    tool_calls_log = []
+    has_key = bool(os.environ.get("XAI_API_KEY"))
+    grok, cli_problem, cli_models = None, None, []
+    if args.check or args.backend != "api":
+        grok = grok_cli.find_grok()
+        cli_problem, cli_models = grok_cli.status(grok)
+    if args.check:
+        sys.exit(print_check(args, grok, cli_problem, cli_models, has_key))
 
     try:
-        for response, chunk in chat.stream():
-            # Log tool calls
-            for tool_call in chunk.tool_calls:
-                tc_info = {
-                    "name": tool_call.function.name,
-                    "arguments": tool_call.function.arguments,
-                }
-                tool_calls_log.append(tc_info)
-                if args.verbose:
-                    print(
-                        f"\n  🔧 {tc_info['name']}: {tc_info['arguments']}",
-                        file=sys.stderr,
-                    )
-
-            # Collect content. Reasoning-token progress is intentionally not streamed:
-            # terminal redraws can become persistent context noise in agent harnesses.
-            if chunk.content:
-                content_parts.append(chunk.content)
-                if not args.json_output and args.output_format == "prose":
-                    print(chunk.content, end="", flush=True)
-    except Exception as e:
-        print(f"\nError: xAI API request failed: {e}", file=sys.stderr)
-        sys.exit(1)
-
-    elapsed = time.time() - start_time
-    content = final_content(response, content_parts, args.output_format)
-
-    claims = None
-    if args.output_format == "claims":
-        if not content.strip():
-            turn_hint = (
-                f" The run was capped at --max-turns {args.max_turns}; retry with a higher limit or omit the flag."
-                if args.max_turns is not None
-                else " Retry the request; no final structured content was returned."
-            )
-            print(
-                f"\nError: research returned no final claims response after {len(tool_calls_log)} tool calls.{turn_hint}",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        try:
-            claims = parse_claims(content)
-        except ValueError as error:
-            print(f"\nError: claims output failed schema validation: {error}", file=sys.stderr)
-            sys.exit(1)
-
-    # Gather citations
-    citations = list(response.citations) if response.citations else []
-
-    # Gather usage
-    usage = {
-        "prompt_tokens": response.usage.prompt_tokens,
-        "completion_tokens": response.usage.completion_tokens,
-        "reasoning_tokens": response.usage.reasoning_tokens,
-        "total_tokens": response.usage.total_tokens,
-        "cached_prompt_text_tokens": response.usage.cached_prompt_text_tokens,
-    }
-
-    # Gather tool usage
-    tool_usage = {}
-    if response.server_side_tool_usage:
-        tool_usage = dict(response.server_side_tool_usage)
-
-    x_posts = safe_expand_x_posts([*citations, content], args.expand_x_limit) if args.expand_x else None
-
-    if args.json_output:
-        output = {
-            "model": model,
-            "reasoning_effort": reasoning_effort,
-            "profile": args.profile,
-            "output_format": args.output_format,
-            "content": content,
-            "claims": claims,
-            "citations": citations,
-            "usage": usage,
-            "tool_usage": tool_usage,
-            "tool_calls": tool_calls_log,
-            "elapsed_seconds": round(elapsed, 2),
-        }
-        if x_posts is not None:
-            output["x_posts"] = x_posts
-        print(json.dumps(output, indent=2, default=str))
-    else:
-        if args.output_format == "claims":
-            print(json.dumps(claims, indent=2))
-        # Print footer with metadata
-        print(f"\n\n---")
-        print(f"Model: {model} | Profile: {args.profile} | Reasoning effort: {reasoning_effort} | Time: {elapsed:.1f}s")
-        print(
-            f"Tokens — prompt: {usage['prompt_tokens']}, "
-            f"completion: {usage['completion_tokens']}, "
-            f"reasoning: {usage['reasoning_tokens']}, "
-            f"cached: {usage['cached_prompt_text_tokens']}"
+        backend, note = choose_backend(
+            args.backend,
+            api_only=api_only_reasons(args, x_options, cli_models),
+            cli_problem=cli_problem,
+            has_key=has_key,
         )
-        if tool_usage:
-            print(f"Tools used: {tool_usage}")
-        if citations:
-            print(f"Citations ({len(citations)}):")
-            for c in citations[:20]:
-                print(f"  {c}")
-            if len(citations) > 20:
-                print(f"  ... and {len(citations) - 20} more")
-        if x_posts:
-            print("\n" + format_x_posts(x_posts))
-        elif x_posts is not None:
-            print("\nNo X post links were cited.")
+    except BackendError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        sys.exit(3 if error.setup else 2)
+
+    if backend == "api":
+        model = args.model or DEFAULT_API_MODEL
+        if not args.no_reasoning:
+            validate_reasoning_effort(parser, model, reasoning_effort)
+        label = f"[grok-research] Backend: {BACKEND_LABELS['api']}"
+        print(label + (f". Using it because {note}." if note else "."), file=sys.stderr)
+        result = run_api(args, query, model, reasoning_effort, x_options)
+    else:
+        result = run_cli(args, query, grok, reasoning_effort)
+    print_report(args, result, reasoning_effort)
 
 
 if __name__ == "__main__":

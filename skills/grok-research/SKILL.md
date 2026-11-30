@@ -1,28 +1,49 @@
 ---
 name: grok-research
-description: "Deep research report synthesized from web and X (Twitter) sources with inline citations, via Grok 4.6 on the xAI API. The model plans searches, browses pages, follows up and cross-checks. Use for research questions that need a synthesized answer: multi-step investigation, comparisons, current events, real-time info, overall sentiment as part of a wider question, or travel planning. Not for reading a specific X post, profile or thread, or for listing raw posts."
-compatibility: "Requires python3, network access, and XAI_API_KEY."
+description: "Deep research report synthesized from web and X (Twitter) sources with inline citations, by Grok through the Grok CLI (X Subscription usage) or the xAI API. The model plans searches, browses pages, follows up and cross-checks. Use for research questions that need a synthesized answer: multi-step investigation, comparisons, current events, real-time info, overall sentiment as part of a wider question, or travel planning. Not for reading a specific X post, profile or thread, or for listing raw posts."
+compatibility: "Requires python3, network access, and either the Grok CLI (`grok`) signed in with grok.com or XAI_API_KEY (preferably both)."
 ---
 
 # Grok Research
 
 In the commands below, `{baseDir}` is the directory containing this `SKILL.md`.
 
-Deep agentic research powered by Grok 4.6 via the xAI API. Unlike traditional search APIs that return raw links/snippets, Grok acts as an autonomous researcher — it plans a search strategy, browses pages, makes follow-up queries, cross-references sources, and returns a synthesized answer with inline citations.
+Deep agentic research with Grok. Unlike search APIs that return links and
+snippets, Grok acts as a researcher: it plans searches, reads pages, follows up,
+cross-checks sources and returns a synthesized answer with inline citations.
 
-**Cost**: depends on token volume and agentic tool calls. Use `--model grok-4.3` for a lower-cost alternative.
+## Backends
+
+| Backend | Billing | Model |
+|---|---|---|
+| `cli`: the Grok CLI (`grok`) signed in with grok.com | The plan's weekly usage (X Subscription), not API credits | The CLI's default (Grok 4.7) |
+| `api`: the xAI API with `XAI_API_KEY` | API credits, per token and per search | `grok-4.6` (or `--model grok-4.3`) |
+
+`--backend auto` (the default) uses the CLI when it is signed in with grok.com
+and otherwise the API. It also uses the API, and says why on stderr, for what
+only the API can do: the `--x-*` filters, `--tools web` (the CLI cannot turn
+off X search), and models the CLI does not offer. stderr names the backend on
+every run, and the footer repeats it. `--backend cli` or `--backend api` forces one.
+
+Check what is ready (free, no model call):
+
+```bash
+python3 {baseDir}/search.py --check
+```
 
 ## Setup
 
-1. Get an API key at https://console.x.ai/
-2. Add to your shell profile:
-   ```bash
-   export XAI_API_KEY="your-api-key-here"
-   ```
-3. Install or upgrade the SDK (the skill requires `xai-sdk` 1.19.0 or newer):
-   ```bash
-   pip install --upgrade 'xai-sdk>=1.19.0'
-   ```
+Either or both:
+
+- **Grok CLI** (preferred): `curl -fsSL https://x.ai/cli/install.sh | bash`, then
+  sign in once per machine with `grok login --device-auth` (SSH or no browser)
+  or `grok` (with a browser). Docs: https://docs.grok.com/build/overview
+- **xAI API**: get a key at https://console.x.ai/ and `export XAI_API_KEY=...`.
+  The first API run installs `xai-sdk` 1.19.0 or newer if needed
+  (`pip install --upgrade 'xai-sdk>=1.19.0'`).
+
+If neither is ready, the script exits 3 with what to do. Report that to the
+user; do not install or sign in for them.
 
 ## Usage
 
@@ -34,24 +55,27 @@ python3 {baseDir}/search.py "your research query"
 
 | Option | Description |
 |--------|-------------|
-| `--tools web` | Web search only (no X/Twitter) |
+| `--backend auto\|cli\|api` | Which backend runs the research (default `auto`, see above) |
+| `--check` | Show which backends are ready and which `auto` picks, then exit |
+| `--check --check-tools` | Also ask the Grok CLI which tools it has under the research flags (one short run); fails on any unexpected tool |
+| `--tools web` | Web search only (no X/Twitter; API backend) |
 | `--tools x` | X search only (no web) |
 | `--tools both` | Both web + X search (default) |
-| `--model MODEL` | Model to use (default: `grok-4.6`; use `grok-4.3` for lower cost) |
-| `--reasoning-effort low\|medium\|high\|xhigh` | Reasoning effort (default: `high`; `xhigh` requires Grok 4.6 or a newer compatible model) |
-| `--no-reasoning` | Deprecated compatibility flag; maps to `--reasoning-effort low` because Grok 4.6 cannot disable reasoning |
-| `--max-turns N` | Optional agentic-search cap (fewer turns = faster/cheaper); omit it for the provider default |
+| `--model MODEL` | Model (default: the CLI's default, or `grok-4.6` on the API; `grok-4.3` is API-only and cheaper) |
+| `--reasoning-effort low\|medium\|high\|xhigh` | Reasoning effort (default: `high`; `xhigh` requires Grok 4.6 or newer) |
+| `--no-reasoning` | Deprecated compatibility flag; maps to `--reasoning-effort low` because current Grok models cannot disable reasoning |
+| `--max-turns N` | Optional agentic-search cap (fewer turns = faster/cheaper); omit it for the default |
 | `--profile general\|factual\|comparison\|news\|social\|literature` | Research policy; `general` verifies the premise and is the sensible default for most tasks |
 | `--format prose\|claims` | Output normal prose or a strict claims-and-evidence JSON object |
 | `--system "prompt"` | Additional system guidance appended to the selected profile |
-| `--x-handles a,b` | Only search X posts by these accounts (`@` optional) |
-| `--x-exclude-handles a,b` | Leave out X posts by these accounts (not with `--x-handles`) |
-| `--x-from YYYY-MM-DD` / `--x-to YYYY-MM-DD` | Limit X posts to a date range (whole UTC days, both included) |
-| `--x-media` | Let the model look at images and videos in X posts (more tokens) |
+| `--x-handles a,b` | Only search X posts by these accounts (`@` optional; API backend) |
+| `--x-exclude-handles a,b` | Leave out X posts by these accounts (not with `--x-handles`; API backend) |
+| `--x-from YYYY-MM-DD` / `--x-to YYYY-MM-DD` | Limit X posts to a date range (whole UTC days, both included; API backend) |
+| `--x-media` | Let the model look at images and videos in X posts (more tokens; API backend) |
 | `--expand-x` | After the answer, fetch the text of cited X posts from FixTweet |
 | `--expand-x-limit N` | Most cited X posts `--expand-x` fetches (default 10) |
 | `--verbose` | Show tool calls on stderr; reasoning totals remain in the footer |
-| `--json` | Output structured JSON (content, citations, usage, tool_calls) |
+| `--json` | Output structured JSON (backend, content, citations, usage, tool_calls) |
 
 ### Examples
 
@@ -66,7 +90,7 @@ python3 {baseDir}/search.py "Python 3.13 new features" --tools web
 python3 {baseDir}/search.py "What are developers saying about Bun runtime?" --tools x
 
 # Travel planning
-python3 {baseDir}/search.py "10-day Japan trip April 2026, cherry blossoms, budget tips" --tools web
+python3 {baseDir}/search.py "10-day Japan trip April 2026, cherry blossoms, budget tips"
 
 # Comparison research
 python3 {baseDir}/search.py "Compare Zed vs Cursor vs VS Code for AI coding 2026"
@@ -74,7 +98,7 @@ python3 {baseDir}/search.py "Compare Zed vs Cursor vs VS Code for AI coding 2026
 # Current events / news
 python3 {baseDir}/search.py "biggest news stories this week"
 
-# What specific accounts said in a date range, with the text of each cited post
+# What specific accounts said in a date range, with the text of each cited post (API backend)
 python3 {baseDir}/search.py "What has this project announced about its next release?" --tools x --x-handles project_account,maintainer_account --x-from 2026-11-01 --expand-x
 
 # Use a comparison policy (the default general policy fits most research tasks)
@@ -84,10 +108,10 @@ python3 {baseDir}/search.py "best terminal emulators 2026" --profile comparison 
 python3 {baseDir}/search.py "Is Deno 3 released?" --profile factual --format claims
 
 # Quick, bounded factual lookup
-python3 {baseDir}/search.py "who won the Super Bowl?" --model grok-4.3 --max-turns 2
+python3 {baseDir}/search.py "who won the Super Bowl?" --max-turns 3
 
-# Lower reasoning effort for faster/cheaper research
-python3 {baseDir}/search.py "summarize latest AI model releases" --reasoning-effort low --max-turns 2
+# Lower reasoning effort for faster research
+python3 {baseDir}/search.py "summarize latest AI model releases" --reasoning-effort low --max-turns 3
 
 # Structured JSON output (for piping/processing)
 python3 {baseDir}/search.py "Anthropic Claude latest updates" --json
@@ -97,25 +121,48 @@ python3 {baseDir}/search.py "Anthropic Claude latest updates" --json
 
 The default `general` profile first verifies the premise of the request. It reports unsupported or negative findings with search scope and uncertainty rather than treating missing results as proof of nonexistence.
 
-**Turn guidance:** omit `--max-turns` for normal, comparative, or claims-and-evidence research—the provider can use the depth it needs. Use `2-3` only for a simple, known-answer lookup. For premise verification or `--format claims`, use at least `6` if you need a cap; `8-12` is safer for comparisons or disputed/negative findings.
+**Turn guidance:** omit `--max-turns` for normal, comparative, or claims-and-evidence research—the model can use the depth it needs. Use `2-3` only for a simple, known-answer lookup. For premise verification or `--format claims`, use at least `6` if you need a cap; `8-12` is safer for comparisons or disputed/negative findings.
 
-The default prose format streams a synthesized answer with `[[1]](url)` style inline citations, followed by metadata. `--format claims` returns a JSON object with precise claims, confidence, source-by-source support, and limitations. The CLI rejects malformed claims output, including empty claims arrays, missing evidence, invalid confidence/source types, empty fields, and non-HTTP(S) source URLs.
+The default prose format gives a synthesized answer with `[[1]](url)` style inline citations, followed by metadata. The API backend streams it; the CLI backend prints it when the run ends (usually 1-3 minutes). `--format claims` returns a JSON object with precise claims, confidence, source-by-source support, and limitations. Malformed claims output is rejected, including empty claims arrays, missing evidence, invalid confidence/source types, empty fields, and non-HTTP(S) source URLs. On the CLI, claims from a run that made no searches are rejected too.
 
 ```
 [Synthesized answer with inline citations...]
 
 ---
-Model: grok-4.6 | Reasoning effort: high | Time: 42.3s
-Tokens — prompt: 17000, completion: 1800, reasoning: 1500, cached: 9000
-Tools used: {'SERVER_SIDE_TOOL_WEB_SEARCH': 8, 'SERVER_SIDE_TOOL_X_SEARCH': 2}
-Citations (45):
+Backend: Grok CLI (grok.com sign-in; counts against the plan's weekly usage, not API credits)
+Model: grok-4.7-build | Profile: general | Reasoning effort: high | Time: 65.5s
+Tokens — prompt: 211970, completion: 4366, reasoning: 2274, cached: 116992
+Usage at API prices: $0.44 (counted against the plan's weekly usage)
+Tools used: {'web_search': 7, 'x_keyword_search': 5, 'web_fetch': 2}
+Citations (13):
   https://example.com/source1
   ...
 ```
 
+The API backend's footer names `xAI API` and its tool counts
+(`SERVER_SIDE_TOOL_WEB_SEARCH` and so on); it has no usage line. CLI citations
+are the links in the answer (and the evidence URLs in claims); API citations
+are every source the search tools returned.
+
+### How the CLI backend is run
+
+The Grok CLI is a coding agent, so research runs are confined: headless (`-p`)
+in a fresh temporary directory, with `--always-approve`; every built-in tool
+except web search, page fetching and the four X tools removed
+(`--disallowed-tools`: files, shell, MCP access, subagents, workflows, media
+generation); subagents, memory and plan mode off; and the CLI's loading of
+Claude Code and Cursor instructions, rules, hooks, MCP servers and skills
+turned off. Grok runs without `XAI_API_KEY`, because the CLI prefers that key
+over the grok.com sign-in and would bill the API instead.
+
+The denylist is the only way to confine the CLI (its `--tools` allowlist does
+not accept the search tool names), so a newer CLI could add a tool it misses.
+Run `--check --check-tools` after updating the CLI. If the CLI warns that a
+denylist name matches no tool, the result is withheld.
+
 ### X posts
 
-X results arrive as Grok's synthesis plus `x.com/i/status/<id>` citations, not
+X results arrive as Grok's synthesis plus `x.com/.../status/<id>` citations, not
 the posts themselves. `--expand-x` reads each cited post from the public FixTweet
 API (`api.fxtwitter.com`, no key) and prints its text, metrics and media links
 after the citations (`x_posts` in `--json`). The text is the post as shown on
@@ -123,9 +170,16 @@ X: `t.co` links are expanded and trailing media links are left out. Quote from
 that text, not from the synthesis. FixTweet is an unofficial service with no SLA: a post it
 cannot fetch is listed with the error, and the run still succeeds.
 
-The `--x-*` filters apply to X search only and need `--tools x` or `both`.
+The `--x-*` filters apply to X search only, need `--tools x` or `both`, and run
+on the API backend.
 
 ### Pricing
+
+CLI backend: counted against the plan's weekly usage (`/usage` inside an
+interactive `grok` session shows it). The footer's "Usage at API prices" is
+what the run would have cost on the API.
+
+API backend:
 
 - **Grok 4.6 tokens**: $2.00/1M input, $0.50/1M cached input, $6.00/1M output
 - **Grok 4.3 tokens**: $1.25/1M input, $0.20/1M cached input, $2.50/1M output
