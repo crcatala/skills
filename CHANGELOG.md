@@ -7,6 +7,13 @@ separately unless they carry `metadata.version` for their own breaking changes.
 ## [Unreleased]
 
 ### Changed
+- `grok-research`: X search filters `--x-handles`, `--x-exclude-handles`, `--x-from`, `--x-to` (whole UTC
+  days, both included) and `--x-media` (image and video understanding), passed to xAI's `x_search` tool;
+  invalid combinations are rejected before any API call. `--expand-x` (with `--expand-x-limit N`, default 10)
+  fetches the text, metrics and media of cited X posts from the public FixTweet API (`x_posts` in `--json`);
+  a post it cannot fetch is listed with the error, and a failed lookup never discards the research answer.
+  The description now excludes reading a specific post, profile or thread, or listing raw posts, so those
+  requests route elsewhere.
 - `independent-pr-review`: new `antigravity` harness that runs Google's Antigravity CLI in print mode
   (`--model`, `--effort`, two turns in one conversation), and a built-in `antigravity-neon` preset
   (`gemini-4-neon`, medium). The CLI is found through `ANTIGRAVITY_CLI`, `agy` or `antigravity` on `PATH`,

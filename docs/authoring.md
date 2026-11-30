@@ -78,6 +78,25 @@ its own directory. Refer to bundled files by relative path from the skill root,
 one level deep. In command examples, `{baseDir}` means the directory containing
 `SKILL.md`; say so once near the top of the skill.
 
+## Referring to other skills
+
+Never link to or import from another skill's directory. A skill may name
+another skill only:
+
+- as a declared requirement, in `compatibility` (for example `qa-verify-pr`
+  requires `agent-browser`), when there is no way to work without it; or
+- as an optional pointer with a standalone fallback in the same sentence:
+  "use the `x` skill if it is available; otherwise …".
+
+Prefer neither. To keep overlapping skills apart, describe each one's scope
+boundary in its `description` in general terms ("Not for reading a specific X
+post"), so the boundary still holds when the other skill is not installed, or a
+different skill covers that ground. When two skills need the same small helper,
+copy it into both rather than sending the agent from one skill to the other.
+
+Check that overlapping descriptions still route requests as intended with the
+prompts in [routing-checks.md](routing-checks.md) after changing a description.
+
 ## Requirements and dependencies
 
 - Declare them in `compatibility`, then add a short "Requirements" or
