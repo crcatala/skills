@@ -12,6 +12,7 @@ Standard library only.
 """
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -28,10 +29,23 @@ FIXTWEET_BASE = "https://api.fxtwitter.com"
 USER_AGENT = "x-search-skill/1.0"
 FETCH_ATTEMPTS = 3
 
-# Built-in Grok CLI tools the search runs without: shell, file edits,
-# subagents and the web. Only Grok's X tools remain useful.
-GROK_DENYLIST = "write,search_replace,run_terminal_cmd,task,web_search,web_fetch"
+# Every built-in Grok CLI tool except the four X tools, as listed by grok 1.0.96.
+# The CLI's --tools allowlist does not accept the X tool names, so a denylist is
+# the only way to confine it. A denylist lets through any tool a newer CLI adds:
+# `x.py check --tools` lists what is left so drift can be caught.
+GROK_DENYLIST = ",".join([
+    "write", "search_replace", "read_file", "list_dir", "grep",              # files
+    "run_terminal_cmd", "run_terminal_command", "kill_command_or_subagent",  # shell
+    "get_command_or_subagent_output", "monitor", "task", "workflow",         # processes, subagents
+    "search_tool", "use_tool",                                               # MCP servers
+    "web_search", "web_fetch",                                               # web
+    "image_gen", "image_edit", "image_to_video", "reference_to_video",       # media generation
+    "todo_write", "enter_plan_mode", "exit_plan_mode", "ask_user_question", "send_feedback",
+])
+GROK_FEATURE_FLAGS = ["--no-subagents", "--no-memory", "--no-plan", "--disable-web-search"]
+X_TOOLS = {"x_keyword_search", "x_semantic_search", "x_user_search", "x_thread_fetch"}
 GROK_CHECK_TIMEOUT = 60
+UNKNOWN_TOOL_RE = re.compile(r"names? no tool")
 
 EXIT_FAILED = 1
 EXIT_SETUP = 3
@@ -76,10 +90,10 @@ def status_ids_in(text, limit):
     """Status ids of x.com/twitter.com post URLs in text, first seen first."""
     ids = []
     for match in STATUS_URL_RE.finditer(text):
-        if match.group(2) not in ids:
-            ids.append(match.group(2))
         if len(ids) >= limit:
             break
+        if match.group(2) not in ids:
+            ids.append(match.group(2))
     return ids
 
 
@@ -89,6 +103,16 @@ def _open(url, timeout):
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.load(response)
+
+
+def _error_message(error):
+    """The `message` of a FixTweet JSON error body, else the HTTP reason."""
+    try:
+        body = json.loads(error.read() or b"{}")
+    except (ValueError, OSError, http.client.HTTPException):
+        body = None
+    message = body.get("message") if isinstance(body, dict) else None
+    return message or error.reason
 
 
 def fixtweet(path, key, *, opener=_open, sleep=time.sleep, attempts=FETCH_ATTEMPTS, timeout=15):
@@ -105,17 +129,14 @@ def fixtweet(path, key, *, opener=_open, sleep=time.sleep, attempts=FETCH_ATTEMP
         try:
             body = opener(url, timeout)
         except urllib.error.HTTPError as error:
-            try:
-                last = f"HTTP {error.code}: {json.loads(error.read() or b'{}').get('message') or error.reason}"
-            except ValueError:
-                last = f"HTTP {error.code}: {error.reason}"
+            last = f"HTTP {error.code}: {_error_message(error)}"
             if error.code in (400, 401, 403):
                 break
             continue
         except ValueError:
             last = "FixTweet answered with a page, not JSON"
             continue
-        except (urllib.error.URLError, TimeoutError, OSError) as error:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:
             last = f"{type(error).__name__}: {error}"
             continue
         if isinstance(body, dict) and isinstance(body.get(key), dict):
@@ -247,9 +268,9 @@ def grok_problem(grok, *, run=subprocess.run, env=None):
     except OSError as error:
         return f"Could not run the Grok CLI at {grok}: {error}"
     output = f"{result.stdout}\n{result.stderr}"
-    if re.search(r"not authenticated|not signed in", output, re.I):
+    if re.search(r"not authenticated|not signed in|not logged in", output, re.I):
         return f"Grok CLI is not signed in. {LOGIN_HINT}"
-    if re.search(r"logged in", output, re.I):
+    if result.returncode == 0 and re.search(r"\blogged in with\b", output, re.I):
         return None
     first = next((line for line in output.splitlines() if line.strip()), "no output")
     return f"Could not tell whether the Grok CLI is signed in (`grok models` exited {result.returncode}: {first})."
@@ -289,18 +310,22 @@ def grok_command(grok, prompt, cwd, max_turns):
         "--always-approve",  # headless: nobody can approve a tool call
         "--max-turns", str(max_turns),
         "--disallowed-tools", GROK_DENYLIST,
+        *GROK_FEATURE_FLAGS,
         "--output-format", "plain",
     ]
 
 
-def run_grok(prompt, args, *, run=subprocess.run, env=None):
+SEARCH_NOTICE = ("[x-search] Searching X with the Grok CLI (grok.com sign-in, X Subscription usage). "
+                 "This usually takes 1-2 minutes.")
+
+
+def run_grok(prompt, args, *, run=subprocess.run, env=None, notice=SEARCH_NOTICE):
     grok = find_grok(env)
     problem = grok_problem(grok, run=run, env=env)
     if problem:
         print(f"[x-search] {problem}", file=sys.stderr)
         return EXIT_SETUP, ""
-    print("[x-search] Searching X with the Grok CLI (grok.com sign-in, X Subscription usage). "
-          "This usually takes 1-2 minutes.", file=sys.stderr)
+    print(notice, file=sys.stderr)
     with tempfile.TemporaryDirectory(prefix="x-search-") as cwd:
         try:
             result = run(
@@ -312,7 +337,7 @@ def run_grok(prompt, args, *, run=subprocess.run, env=None):
                   "or raise --timeout.", file=sys.stderr)
             return EXIT_FAILED, ""
     stderr = result.stderr.strip()
-    if re.search(r"names no tool", stderr):
+    if UNKNOWN_TOOL_RE.search(stderr):
         print(f"[x-search] The Grok CLI did not recognise part of the tool denylist, so those tools stayed "
               f"available and the result is withheld. Update this skill's GROK_DENYLIST.\n{stderr}", file=sys.stderr)
         return EXIT_FAILED, ""
@@ -328,11 +353,11 @@ def run_grok(prompt, args, *, run=subprocess.run, env=None):
 
 
 def print_verified(text, limit, fetch=get_post):
-    """Re-read each post Grok cited through FixTweet and print its exact text."""
+    """Re-read each post Grok cited through FixTweet and print its text as shown on X."""
     ids = status_ids_in(text, limit)
     if not ids:
         return
-    print(f"\n---\nExact text of {len(ids)} cited post{'s' if len(ids) > 1 else ''} from FixTweet "
+    print(f"\n---\nText of {len(ids)} cited post{'s' if len(ids) > 1 else ''} as shown on X, from FixTweet "
           "(trust this over the summary above):\n")
     for status_id in ids:
         try:
@@ -406,7 +431,34 @@ def cmd_thread(args):
     return code
 
 
-def cmd_check(_args):
+TOOLS_PROMPT = "Do not call any tool. List the exact name of every tool available to you, one per line, nothing else."
+
+
+def reported_tools(output):
+    return {line.strip(" -*`") for line in output.splitlines() if re.fullmatch(r"[\s\-*`]*[a-z][a-z0-9_]*[`]*", line)}
+
+
+def check_tools(args, *, run=subprocess.run, env=None):
+    """Ask Grok, under the search flags, which tools it has; fail if any is not an X tool."""
+    code, output = run_grok(TOOLS_PROMPT, args, run=run, env=env,
+                            notice="[x-search] Asking Grok which tools it has under the search flags...")
+    if code:
+        return code
+    tools = reported_tools(output)
+    extra = sorted(tools - X_TOOLS)
+    missing = sorted(X_TOOLS - tools)
+    print(f"Grok tools under the search flags: {', '.join(sorted(tools)) or '(none reported)'}")
+    if extra:
+        print(f"Not X tools, still available: {', '.join(extra)}. Add them to GROK_DENYLIST in x.py.")
+        return EXIT_FAILED
+    if missing:
+        print(f"X tools not reported: {', '.join(missing)}. Searches may fail.")
+        return EXIT_FAILED
+    print("Only the X tools are available.")
+    return 0
+
+
+def cmd_check(args):
     grok = find_grok()
     problem = grok_problem(grok)
     if problem:
@@ -414,7 +466,14 @@ def cmd_check(_args):
         print("post and profile still work (FixTweet needs no sign-in).")
         return EXIT_SETUP
     print(f"Grok CLI: ready ({grok}, signed in with grok.com).")
-    return 0
+    return check_tools(args) if args.tools else 0
+
+
+def positive_int(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
 
 
 def build_parser():
@@ -433,10 +492,13 @@ def build_parser():
 
     def grok_options(command):
         command.add_argument("--verify", action="store_true",
-                             help="Re-read each cited post through FixTweet and print its exact text")
-        command.add_argument("--verify-limit", type=int, default=10, help="Most posts to re-read (default 10)")
-        command.add_argument("--max-turns", type=int, default=12, help="Grok agent turn cap (default 12)")
-        command.add_argument("--timeout", type=int, default=600, help="Seconds to wait for Grok (default 600)")
+                             help="Re-read each cited post through FixTweet and print its text as shown on X")
+        command.add_argument("--verify-limit", type=positive_int, default=10, help="Most posts to re-read (default 10)")
+        grok_limits(command)
+
+    def grok_limits(command):
+        command.add_argument("--max-turns", type=positive_int, default=12, help="Grok agent turn cap (default 12)")
+        command.add_argument("--timeout", type=positive_int, default=600, help="Seconds to wait for Grok (default 600)")
 
     search = sub.add_parser("search", help="Search X with the Grok CLI")
     search.add_argument("question", nargs="+")
@@ -445,12 +507,15 @@ def build_parser():
 
     thread = sub.add_parser("thread", help="A post with its parents and replies, via the Grok CLI")
     thread.add_argument("target", metavar="URL_OR_ID")
-    thread.add_argument("--replies", type=int, default=10, help="Most replies to report (default 10)")
+    thread.add_argument("--replies", type=positive_int, default=10, help="Most replies to report (default 10)")
     thread.add_argument("--question", help="What to answer about the thread")
     grok_options(thread)
     thread.set_defaults(func=cmd_thread)
 
     check = sub.add_parser("check", help="Is the Grok CLI installed and signed in?")
+    check.add_argument("--tools", action="store_true",
+                       help="Also ask Grok which tools it has under the search flags (one short Grok run)")
+    grok_limits(check)
     check.set_defaults(func=cmd_check)
     return parser
 

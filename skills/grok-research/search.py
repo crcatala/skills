@@ -9,6 +9,7 @@ and synthesizes a final answer with citations.
 
 import argparse
 import datetime
+import http.client
 from importlib.metadata import PackageNotFoundError, version
 import json
 import os
@@ -90,6 +91,13 @@ STATUS_URL_RE = re.compile(r"https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([A-
 FIXTWEET_BASE = "https://api.fxtwitter.com"
 
 
+def positive_int(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
+
+
 def parse_handles(value):
     """Split a comma- or space-separated handle list; strip @; reject invalid names."""
     handles = []
@@ -106,11 +114,13 @@ def parse_handles(value):
     return handles
 
 
-def parse_day(value, end_of_day=False):
-    """YYYY-MM-DD as a datetime at the start (or, inclusively, the end) of that day."""
+def parse_day(value, through=False):
+    """Midnight UTC at the start of YYYY-MM-DD, or with through=True at the start of
+    the next day, so that an exclusive upper bound still includes the whole day."""
     day = datetime.date.fromisoformat(value)
-    clock = datetime.time(23, 59, 59) if end_of_day else datetime.time()
-    return datetime.datetime.combine(day, clock)
+    if through:
+        day += datetime.timedelta(days=1)
+    return datetime.datetime.combine(day, datetime.time(), tzinfo=datetime.timezone.utc)
 
 
 def x_search_options(args):
@@ -129,10 +139,10 @@ def x_search_options(args):
         if args.x_from:
             options["from_date"] = parse_day(args.x_from)
         if args.x_to:
-            options["to_date"] = parse_day(args.x_to, end_of_day=True)
+            options["to_date"] = parse_day(args.x_to, through=True)
     except ValueError:
         raise ValueError("--x-from and --x-to take dates as YYYY-MM-DD") from None
-    if "from_date" in options and "to_date" in options and options["from_date"] > options["to_date"]:
+    if "from_date" in options and "to_date" in options and options["from_date"] >= options["to_date"]:
         raise ValueError("--x-from is after --x-to")
     if args.x_media:
         options["enable_image_understanding"] = True
@@ -147,10 +157,10 @@ def x_status_ids(texts, limit):
     ids = []
     for text in texts:
         for match in STATUS_URL_RE.finditer(str(text)):
-            if match.group(2) not in ids:
-                ids.append(match.group(2))
             if len(ids) >= limit:
                 return ids
+            if match.group(2) not in ids:
+                ids.append(match.group(2))
     return ids
 
 
@@ -178,7 +188,7 @@ def fetch_x_post(status_id, opener=_fixtweet_open, sleep=time.sleep, attempts=3)
         except ValueError:
             last = "not JSON"
             continue
-        except OSError as error:
+        except (OSError, http.client.HTTPException) as error:
             last = f"{type(error).__name__}: {error}"
             continue
         if isinstance(body, dict) and isinstance(body.get("tweet"), dict):
@@ -193,11 +203,8 @@ def expand_x_posts(texts, limit, fetch=fetch_x_post):
     for status_id in x_status_ids(texts, limit):
         try:
             tweet = fetch(status_id)
-        except RuntimeError as error:
-            posts.append({"id": status_id, "url": f"https://x.com/i/status/{status_id}", "error": str(error)})
-            continue
-        author = tweet.get("author") or {}
-        posts.append({
+            author = tweet.get("author") or {}
+            post = {
             "id": status_id,
             "url": tweet.get("url") or f"https://x.com/i/status/{status_id}",
             "author": author.get("screen_name"),
@@ -210,15 +217,26 @@ def expand_x_posts(texts, limit, fetch=fetch_x_post):
             "views": tweet.get("views"),
             "media": [m.get("url") for m in ((tweet.get("media") or {}).get("all") or []) if m.get("url")],
             "quote_url": (tweet.get("quote") or {}).get("url"),
-        })
+            }
+        except Exception as error:  # a bad lookup must not cost the finished research answer
+            post = {"id": status_id, "url": f"https://x.com/i/status/{status_id}", "error": str(error) or type(error).__name__}
+        posts.append(post)
     return posts
 
 
+def safe_expand_x_posts(texts, limit, expand=expand_x_posts):
+    """expand_x_posts, but any failure becomes one error entry instead of an exception."""
+    try:
+        return expand(texts, limit)
+    except Exception as error:
+        return [{"id": None, "url": None, "error": f"could not expand X posts: {error or type(error).__name__}"}]
+
+
 def format_x_posts(posts):
-    lines = [f"X posts ({len(posts)}), exact text from FixTweet:"]
+    lines = [f"X posts ({len(posts)}), text as shown on X, from FixTweet:"]
     for post in posts:
         if "error" in post:
-            lines.append(f"\n  {post['url']}: could not fetch ({post['error']})")
+            lines.append(f"\n  {post['url'] or 'X posts'}: could not fetch ({post['error']})")
             continue
         lines.append(f"\n  {post['name']} (@{post['author']}) · {post['created_at']} · {post['url']}")
         lines.append(f"  likes {post['likes']} · replies {post['replies']} · reposts {post['reposts']} · views {post['views']}")
@@ -358,8 +376,8 @@ def main():
         metavar="HANDLES",
         help="Leave out X posts by these accounts (comma-separated; not with --x-handles)",
     )
-    parser.add_argument("--x-from", metavar="YYYY-MM-DD", help="Only X posts from this date on")
-    parser.add_argument("--x-to", metavar="YYYY-MM-DD", help="Only X posts up to and including this date")
+    parser.add_argument("--x-from", metavar="YYYY-MM-DD", help="Only X posts from this date on (UTC)")
+    parser.add_argument("--x-to", metavar="YYYY-MM-DD", help="Only X posts up to and including this date (UTC)")
     parser.add_argument(
         "--x-media",
         action="store_true",
@@ -367,12 +385,15 @@ def main():
     )
     parser.add_argument(
         "--expand-x",
-        nargs="?",
-        type=int,
-        const=10,
-        default=0,
+        action="store_true",
+        help="After the answer, fetch the text of cited X posts from the public FixTweet API",
+    )
+    parser.add_argument(
+        "--expand-x-limit",
+        type=positive_int,
+        default=10,
         metavar="N",
-        help="After the answer, fetch the exact text of up to N cited X posts (default 10) from the public FixTweet API",
+        help="Most cited X posts --expand-x fetches (default 10)",
     )
     parser.add_argument(
         "--verbose",
@@ -522,7 +543,7 @@ def main():
     if response.server_side_tool_usage:
         tool_usage = dict(response.server_side_tool_usage)
 
-    x_posts = expand_x_posts([*citations, content], args.expand_x) if args.expand_x else None
+    x_posts = safe_expand_x_posts([*citations, content], args.expand_x_limit) if args.expand_x else None
 
     if args.json_output:
         output = {

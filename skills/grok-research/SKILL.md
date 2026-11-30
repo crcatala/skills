@@ -46,9 +46,10 @@ python3 {baseDir}/search.py "your research query"
 | `--system "prompt"` | Additional system guidance appended to the selected profile |
 | `--x-handles a,b` | Only search X posts by these accounts (`@` optional) |
 | `--x-exclude-handles a,b` | Leave out X posts by these accounts (not with `--x-handles`) |
-| `--x-from YYYY-MM-DD` / `--x-to YYYY-MM-DD` | Limit X posts to a date range (both days included) |
+| `--x-from YYYY-MM-DD` / `--x-to YYYY-MM-DD` | Limit X posts to a date range (whole UTC days, both included) |
 | `--x-media` | Let the model look at images and videos in X posts (more tokens) |
-| `--expand-x [N]` | After the answer, fetch the exact text of up to N cited X posts (default 10) |
+| `--expand-x` | After the answer, fetch the text of cited X posts from FixTweet |
+| `--expand-x-limit N` | Most cited X posts `--expand-x` fetches (default 10) |
 | `--verbose` | Show tool calls on stderr; reasoning totals remain in the footer |
 | `--json` | Output structured JSON (content, citations, usage, tool_calls) |
 
@@ -73,8 +74,8 @@ python3 {baseDir}/search.py "Compare Zed vs Cursor vs VS Code for AI coding 2026
 # Current events / news
 python3 {baseDir}/search.py "biggest news stories this week"
 
-# What specific accounts said, in a date range, with each cited post's exact text
-python3 {baseDir}/search.py "What have the Bun maintainers said about Node compatibility?" --tools x --x-handles jarredsumner,bunjavascript --x-from 2026-11-01 --expand-x
+# What specific accounts said in a date range, with the text of each cited post
+python3 {baseDir}/search.py "What has this project announced about its next release?" --tools x --x-handles project_account,maintainer_account --x-from 2026-11-01 --expand-x
 
 # Use a comparison policy (the default general policy fits most research tasks)
 python3 {baseDir}/search.py "best terminal emulators 2026" --profile comparison --system "Focus on Linux."
@@ -116,9 +117,10 @@ Citations (45):
 
 X results arrive as Grok's synthesis plus `x.com/i/status/<id>` citations, not
 the posts themselves. `--expand-x` reads each cited post from the public FixTweet
-API (`api.fxtwitter.com`, no key) and prints its exact text, metrics and media
-links after the citations (`x_posts` in `--json`). Quote from that text, not
-from the synthesis. FixTweet is an unofficial service with no SLA: a post it
+API (`api.fxtwitter.com`, no key) and prints its text, metrics and media links
+after the citations (`x_posts` in `--json`). The text is the post as shown on
+X: `t.co` links are expanded and trailing media links are left out. Quote from
+that text, not from the synthesis. FixTweet is an unofficial service with no SLA: a post it
 cannot fetch is listed with the error, and the run still succeeds.
 
 The `--x-*` filters apply to X search only and need `--tools x` or `both`.
