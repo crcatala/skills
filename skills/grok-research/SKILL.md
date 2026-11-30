@@ -19,17 +19,25 @@ cross-checks sources and returns a synthesized answer with inline citations.
 | `cli`: the Grok CLI (`grok`) signed in with grok.com | The plan's weekly usage (X Subscription), not API credits | The CLI's default (Grok 4.7) |
 | `api`: the xAI API with `XAI_API_KEY` | API credits, per token and per search | `grok-4.6` (or `--model grok-4.3`) |
 
-`--backend auto` (the default) uses the CLI when it is signed in with grok.com
-and otherwise the API. It also uses the API, and says why on stderr, for what
-only the API can do: the `--x-*` filters, `--tools web` (the CLI cannot turn
-off X search), and models the CLI does not offer. stderr names the backend on
+`--backend auto` (the default) uses the CLI when it is signed in with grok.com,
+and the API when the CLI is not installed or is signed out. It also uses the
+API, and says why on stderr, for what only the API can do: the `--x-*`
+filters, `--tools web` (the CLI cannot turn off X search), and models the CLI
+does not offer. When the CLI's state is unclear (`grok models` timed out or
+said something unexpected), `auto` stops with exit 3 instead of moving the run
+to API credits; retry, or pass `--backend api`. stderr names the backend on
 every run, and the footer repeats it. `--backend cli` or `--backend api` forces one.
 
-Check what is ready (free, no model call):
+Check what is ready, and where a request with given options would go (free,
+no model call):
 
 ```bash
-python3 {baseDir}/search.py --check
+python3 {baseDir}/search.py --check [--tools web] [--x-handles ...]
 ```
+
+A per-model `api_key` or `env_key` in the Grok config (`~/.grok/config.toml`)
+takes precedence over the grok.com sign-in for that model, so runs with it
+bill that key; `--check` points out such lines.
 
 ## Setup
 
@@ -43,7 +51,11 @@ Either or both:
   (`pip install --upgrade 'xai-sdk>=1.19.0'`).
 
 If neither is ready, the script exits 3 with what to do. Report that to the
-user; do not install or sign in for them.
+user; do not install or sign in for them. The script installs its Python
+packages (`pydantic`, and `xai-sdk` for the API) with pip on first use.
+
+CLI runs print nothing until they finish, usually in 1-3 minutes and at most
+an hour. Give the command a timeout of at least 10 minutes.
 
 ## Usage
 
@@ -123,7 +135,7 @@ The default `general` profile first verifies the premise of the request. It repo
 
 **Turn guidance:** omit `--max-turns` for normal, comparative, or claims-and-evidence research—the model can use the depth it needs. Use `2-3` only for a simple, known-answer lookup. For premise verification or `--format claims`, use at least `6` if you need a cap; `8-12` is safer for comparisons or disputed/negative findings.
 
-The default prose format gives a synthesized answer with `[[1]](url)` style inline citations, followed by metadata. The API backend streams it; the CLI backend prints it when the run ends (usually 1-3 minutes). `--format claims` returns a JSON object with precise claims, confidence, source-by-source support, and limitations. Malformed claims output is rejected, including empty claims arrays, missing evidence, invalid confidence/source types, empty fields, and non-HTTP(S) source URLs. On the CLI, claims from a run that made no searches are rejected too.
+The default prose format gives a synthesized answer with `[[1]](url)` style inline citations, followed by metadata. The API backend streams it; the CLI backend prints it when the run ends. `--format claims` returns a JSON object with precise claims, confidence, source-by-source support, and limitations. Malformed claims output is rejected, including empty claims arrays, missing evidence, invalid confidence/source types, empty fields, and non-HTTP(S) source URLs. On the CLI, claims from a run without a completed search are rejected too, and so is a run that stops without writing an answer after its last tool call (exit 1).
 
 ```
 [Synthesized answer with inline citations...]
@@ -144,6 +156,14 @@ The API backend's footer names `xAI API` and its tool counts
 are the links in the answer (and the evidence URLs in claims); API citations
 are every source the search tools returned.
 
+`--json` has the same top-level keys on both backends, plus `backend`. They differ in detail:
+
+| Field | CLI | API |
+|---|---|---|
+| `tool_usage` keys | Tool names: `web_search`, `web_fetch`, `x_keyword_search`, ... | `SERVER_SIDE_TOOL_WEB_SEARCH`, `SERVER_SIDE_TOOL_X_SEARCH`, ... |
+| `tool_calls[].arguments` | An object (query, url, mode, ...), plus `status` | A JSON string |
+| Extra keys | `cost_usd_equivalent`, `session_id`, `narration` (text written before tool calls) | none |
+
 ### How the CLI backend is run
 
 The Grok CLI is a coding agent, so research runs are confined: headless (`-p`)
@@ -159,6 +179,12 @@ The denylist is the only way to confine the CLI (its `--tools` allowlist does
 not accept the search tool names), so a newer CLI could add a tool it misses.
 Run `--check --check-tools` after updating the CLI. If the CLI warns that a
 denylist name matches no tool, the result is withheld.
+
+What remains: Grok reads web pages and X posts it did not choose, and could be
+steered into further searches or fetches by them; it has no file, shell, MCP or
+subagent tools to act on anything else. The CLI's own hooks (`~/.grok/hooks`)
+cannot be turned off per run and still fire; they are commands the user
+configured, and Grok has no tool to add one.
 
 ### X posts
 

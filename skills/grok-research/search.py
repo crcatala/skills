@@ -22,9 +22,32 @@ import urllib.error
 import urllib.request
 from typing import Literal
 
-from pydantic import BaseModel, Field, HttpUrl
+def _import_pydantic():
+    """Import pydantic v2, installing it on first use (the CLI backend needs no xai-sdk to bring it)."""
+    try:
+        import pydantic
+        if int(pydantic.VERSION.split(".")[0]) >= 2:
+            return pydantic
+    except ImportError:
+        pass
+    import subprocess
+    print("[grok-research] Installing pydantic>=2...", file=sys.stderr)
+    try:
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "--upgrade", "pydantic>=2"],
+                              stdout=subprocess.DEVNULL)
+    except (subprocess.CalledProcessError, OSError) as error:
+        print(f"Error: could not install pydantic ({error}). Try: pip install 'pydantic>=2'", file=sys.stderr)
+        sys.exit(1)
+    import importlib
+    importlib.invalidate_caches()
+    import pydantic
+    return pydantic
 
-import grok_cli
+
+_pydantic = _import_pydantic()
+BaseModel, Field, HttpUrl = _pydantic.BaseModel, _pydantic.Field, _pydantic.HttpUrl
+
+import grok_cli  # noqa: E402  (bundled next to this script)
 
 
 MIN_XAI_SDK_VERSION = "1.19.0"
@@ -343,15 +366,24 @@ def api_only_reasons(args, x_options, cli_models):
     return reasons
 
 
-def choose_backend(requested, *, api_only, cli_problem, has_key):
+def choose_backend(requested, *, api_only, cli_problem, cli_kind=None, has_key):
     """Return (backend, note). Raise BackendError when nothing can serve the request.
 
-    auto prefers the Grok CLI (plan usage) and falls back to the API (credits).
+    auto prefers the Grok CLI (plan usage). It falls back to the API (credits)
+    for API-only requests and when the CLI is missing or signed out, but not
+    when the CLI's state is unclear: that is an error, so a timeout never
+    moves a run to API credits.
     """
+    if requested == "auto" and not api_only and cli_problem and cli_kind not in (grok_cli.MISSING, grok_cli.SIGNED_OUT):
+        raise BackendError(f"{cli_problem}. Retry, or pass --backend api to use API credits.", setup=True)
     if requested == "api" or (requested == "auto" and (api_only or cli_problem)):
         if not has_key:
+            if api_only:
+                raise BackendError("this request needs the xAI API because " + "; ".join(api_only)
+                                   + ", and XAI_API_KEY is not set (https://console.x.ai/). "
+                                   "Without those options it can run on the Grok CLI.", setup=True)
             fixes = ["set XAI_API_KEY (https://console.x.ai/)"]
-            if requested == "auto" and cli_problem and not api_only:
+            if requested == "auto" and cli_problem:
                 fixes.insert(0, cli_problem)
             raise BackendError("no backend available: " + "; or ".join(fixes), setup=True)
         if requested == "api":
@@ -456,7 +488,6 @@ def run_api(args, query, model, reasoning_effort, x_options):
         "tool_usage": dict(response.server_side_tool_usage) if response.server_side_tool_usage else {},
         "tool_calls": tool_calls_log,
         "elapsed": time.time() - start_time,
-        "streamed": not args.json_output and args.output_format == "prose",
     }
 
 
@@ -493,9 +524,14 @@ def run_cli(args, query, grok, reasoning_effort, runner=None):
 
     end = run["end"]
     calls = run["tool_calls"]
+    searched = grok_cli.research_calls(calls)
     if args.verbose:
         for call in calls:
-            print(f"  🔧 {call['name']}: {call['arguments']}", file=sys.stderr)
+            print(f"  🔧 {call['name']} ({call.get('status')}): {call['arguments']}", file=sys.stderr)
+    if end is None:
+        print("Error: the Grok CLI output ended without a final event, so the run did not finish. Retry.",
+              file=sys.stderr)
+        sys.exit(1)
     if end.get("stopReason") not in (None, "end_turn"):
         print(f"[grok-research] Warning: the Grok CLI stopped with {end.get('stopReason')!r}; "
               "the answer may be incomplete (raise --max-turns or omit it).", file=sys.stderr)
@@ -503,7 +539,7 @@ def run_cli(args, query, grok, reasoning_effort, runner=None):
     content = run["text"]
     claims = None
     if args.output_format == "claims":
-        if not calls:
+        if not searched:
             print("\nError: the Grok CLI answered without searching, so the claims are unsupported. "
                   "Retry, or use --backend api.", file=sys.stderr)
             sys.exit(1)
@@ -516,9 +552,20 @@ def run_cli(args, query, grok, reasoning_effort, runner=None):
             print(f"\nError: claims output failed schema validation: {error}", file=sys.stderr)
             sys.exit(1)
         content = json.dumps(structured)
-    elif not calls:
-        print("[grok-research] Warning: the Grok CLI answered without searching; treat the answer as unverified.",
-              file=sys.stderr)
+    else:
+        if not content:
+            hint = (f" It wrote {len(run['narration'])} progress note(s) before its last tool call; "
+                    "--json includes them as narration." if run["narration"] else "")
+            stop = end.get("stopReason")
+            print(f"Error: the Grok CLI stopped (stopReason {stop!r}) without writing an answer after its last "
+                  f"tool call.{hint} Retry, or raise --max-turns.", file=sys.stderr)
+            if args.json_output:
+                print(json.dumps({"backend": "cli", "error": "no answer", "narration": run["narration"],
+                                  "tool_calls": calls, "session_id": end.get("sessionId")}, indent=2, default=str))
+            sys.exit(1)
+        if not searched:
+            print("[grok-research] Warning: the Grok CLI answered without a completed search; "
+                  "treat the answer as unverified.", file=sys.stderr)
 
     citations = grok_cli.markdown_links(content)
     if claims:
@@ -541,7 +588,7 @@ def run_cli(args, query, grok, reasoning_effort, runner=None):
         "elapsed": run["elapsed"],
         "cost_usd_equivalent": end.get("total_cost_usd"),
         "session_id": end.get("sessionId"),
-        "streamed": not args.json_output and args.output_format == "prose",
+        "narration": run["narration"],
     }
 
 
@@ -566,6 +613,7 @@ def print_report(args, result, reasoning_effort):
         if result["backend"] == "cli":
             output["cost_usd_equivalent"] = result.get("cost_usd_equivalent")
             output["session_id"] = result.get("session_id")
+            output["narration"] = result.get("narration", [])
         if x_posts is not None:
             output["x_posts"] = x_posts
         print(json.dumps(output, indent=2, default=str))
@@ -599,16 +647,20 @@ def print_report(args, result, reasoning_effort):
         print("\nNo X post links were cited.")
 
 
-def print_check(args, grok, cli_problem, cli_models, has_key):
+def print_check(args, grok, cli_problem, cli_kind, cli_models, has_key, x_options, credential_lines=()):
     print(f"Grok CLI: {'ready (' + grok + ', signed in with grok.com)' if not cli_problem else cli_problem}")
     if cli_models:
         print(f"  models: {', '.join(cli_models)}")
+    for line in credential_lines:
+        print(f"  note: {line} sets a per-model api_key/env_key; runs with that model bill that key, not the plan")
     print(f"xAI API: {'XAI_API_KEY is set' if has_key else 'XAI_API_KEY is not set'}")
+    api_only = api_only_reasons(args, x_options, cli_models)
     try:
-        backend, _ = choose_backend("auto", api_only=[], cli_problem=cli_problem, has_key=has_key)
-        print(f"auto uses: {BACKEND_LABELS[backend]}")
+        backend, note = choose_backend(args.backend, api_only=api_only, cli_problem=cli_problem, cli_kind=cli_kind,
+                                       has_key=has_key)
+        print(f"{args.backend} uses, for these options: {BACKEND_LABELS[backend]}" + (f" (because {note})" if note else ""))
     except BackendError as error:
-        print(f"auto uses: nothing ({error})")
+        print(f"{args.backend} uses, for these options: nothing ({error})")
         return 3
     if not args.check_tools:
         return 0
@@ -762,18 +814,20 @@ def main():
         reasoning_effort = "low"
 
     has_key = bool(os.environ.get("XAI_API_KEY"))
-    grok, cli_problem, cli_models = None, None, []
+    grok, cli_problem, cli_kind, cli_models = None, None, None, []
     if args.check or args.backend != "api":
         grok = grok_cli.find_grok()
-        cli_problem, cli_models = grok_cli.status(grok)
+        cli_problem, cli_models, cli_kind = grok_cli.status(grok)
     if args.check:
-        sys.exit(print_check(args, grok, cli_problem, cli_models, has_key))
+        sys.exit(print_check(args, grok, cli_problem, cli_kind, cli_models, has_key, x_options,
+                             grok_cli.custom_credential_lines()))
 
     try:
         backend, note = choose_backend(
             args.backend,
             api_only=api_only_reasons(args, x_options, cli_models),
             cli_problem=cli_problem,
+            cli_kind=cli_kind,
             has_key=has_key,
         )
     except BackendError as error:

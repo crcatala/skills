@@ -30,6 +30,13 @@ DENYLIST = [
 FEATURE_FLAGS = ["--no-subagents", "--no-memory", "--no-plan"]
 WEB_TOOLS = {"web_search", "web_fetch", "open_page", "open_page_with_find"}
 X_TOOLS = {"x_keyword_search", "x_semantic_search", "x_user_search", "x_thread_fetch"}
+# Names a research tool call can carry in the event stream (an X search whose
+# update never arrived keeps its variant name, x_search).
+RESEARCH_CALLS = WEB_TOOLS | X_TOOLS | {"x_search"}
+
+# status() kinds. auto falls back to the API only for MISSING and SIGNED_OUT;
+# an UNKNOWN state is an error, so a network blip never moves a run to API credits.
+MISSING, SIGNED_OUT, UNKNOWN = "missing", "signed_out", "unknown"
 
 # Keep the user's Claude Code and Cursor instructions, rules, hooks, MCP
 # servers and skills out of research runs.
@@ -81,24 +88,41 @@ def cli_env(env=None):
 
 
 def status(grok, *, run=subprocess.run, env=None):
-    """(problem, models): problem is None when the CLI is signed in with grok.com."""
+    """(problem, models, kind): problem and kind are None when the CLI is signed in with grok.com."""
     if not grok:
-        return f"Grok CLI (`grok`) not found; {INSTALL_HINT}, or set GROK_CLI to its path", []
+        return f"Grok CLI (`grok`) not found; {INSTALL_HINT}, or set GROK_CLI to its path", [], MISSING
     try:
         result = run([grok, "models"], env=cli_env(env), stdin=subprocess.DEVNULL, capture_output=True,
                      text=True, timeout=CHECK_TIMEOUT, cwd=tempfile.gettempdir())
     except subprocess.TimeoutExpired:
-        return f"`grok models` timed out after {CHECK_TIMEOUT}s; check the network", []
+        return f"`grok models` timed out after {CHECK_TIMEOUT}s; check the network", [], UNKNOWN
     except OSError as error:
-        return f"could not run the Grok CLI at {grok}: {error}", []
+        return f"could not run the Grok CLI at {grok}: {error}", [], UNKNOWN
     output = f"{result.stdout}\n{result.stderr}"
     models = re.findall(r"^\s*[*-]\s+([A-Za-z0-9._-]+)", result.stdout, re.M)
     if NOT_SIGNED_IN_RE.search(output):
-        return f"the Grok CLI is not signed in; {LOGIN_HINT}", models
+        return f"the Grok CLI is not signed in; {LOGIN_HINT}", models, SIGNED_OUT
     if result.returncode == 0 and re.search(r"\blogged in with\b", output, re.I):
-        return None, models
+        return None, models, None
     first = next((line for line in output.splitlines() if line.strip()), "no output")
-    return f"could not tell whether the Grok CLI is signed in (`grok models` exited {result.returncode}: {first})", models
+    return (f"could not tell whether the Grok CLI is signed in (`grok models` exited {result.returncode}: {first})",
+            models, UNKNOWN)
+
+
+def custom_credential_lines(env=None):
+    """Lines of the Grok config that set a per-model api_key or env_key.
+
+    Those take precedence over the grok.com sign-in for that model, so a run
+    with it bills that key instead of the plan.
+    """
+    env = os.environ if env is None else env
+    config = Path(env.get("GROK_HOME") or Path.home() / ".grok") / "config.toml"
+    try:
+        text = config.read_text()
+    except OSError:
+        return []
+    return [f"{config}:{number}" for number, line in enumerate(text.splitlines(), 1)
+            if re.match(r"\s*(api_key|env_key)\s*=", line)]
 
 
 def command(grok, prompt, cwd, *, rules, tools="both", model=None, effort=None, max_turns=None, json_schema=None):
@@ -168,10 +192,11 @@ def _update_call(call, event):
 def parse_events(stdout):
     """Collect the answer, tool calls and the end event from streaming-json output.
 
-    Text the model writes between tool calls ("I'll check the docs first") is
-    progress narration; the answer is the text after the last tool call.
+    Text the model writes before a tool call ("I'll check the docs first") is
+    narration, kept separately; the answer is the text after the last tool
+    call, and empty when the run stopped right after one.
     """
-    segments, calls, by_id, end = [[]], [], {}, None
+    narration, current, calls, by_id, end = [], [], [], {}, None
     for line in stdout.splitlines():
         line = line.strip()
         if not line:
@@ -182,7 +207,7 @@ def parse_events(stdout):
             continue
         kind = event.get("type")
         if kind == "text" and isinstance(event.get("data"), str):
-            segments[-1].append(event["data"])
+            current.append(event["data"])
         elif kind == "tool_call":
             call = {"name": tool_name(event), "arguments": dict(event.get("rawInput") or {}), "status": event.get("status")}
             for key in ("variant", "backend"):
@@ -190,22 +215,28 @@ def parse_events(stdout):
             calls.append(call)
             if event.get("toolCallId"):
                 by_id[event["toolCallId"]] = call
-            if segments[-1]:
-                segments.append([])
+            if "".join(current).strip():
+                narration.append("".join(current).strip())
+            current = []
         elif kind == "tool_call_update" and event.get("toolCallId") in by_id:
             _update_call(by_id[event["toolCallId"]], event)
         elif kind == "end":
             end = event
-    texts = ["".join(segment).strip() for segment in segments]
-    last = max((i for i, text in enumerate(texts) if text), default=None)
-    return {"text": texts[last] if last is not None else "",
-            "narration": [text for text in texts[:last or 0] if text],
-            "tool_calls": calls, "end": end or {}}
+    return {"text": "".join(current).strip(), "narration": narration, "tool_calls": calls, "end": end}
+
+
+def research_calls(calls):
+    """Tool calls that searched or fetched and completed."""
+    return [call for call in calls if call["name"] in RESEARCH_CALLS and call.get("status") == "completed"]
 
 
 def usage(end):
-    """API-shaped token usage from the CLI's end event."""
-    u = end.get("usage") or {}
+    """API-shaped token usage from the CLI's end event.
+
+    The CLI's input_tokens excludes cache reads (input + cache_read equals the
+    session's inputTokens in `grok usage <session>`), so prompt_tokens is the sum.
+    """
+    u = (end or {}).get("usage") or {}
     cached = u.get("cache_read_input_tokens", 0) or 0
     return {
         "prompt_tokens": (u.get("input_tokens", 0) or 0) + cached,
@@ -217,7 +248,7 @@ def usage(end):
 
 
 def model_used(end, fallback):
-    models = list((end.get("modelUsage") or {}).keys())
+    models = list(((end or {}).get("modelUsage") or {}).keys())
     return ", ".join(models) if models else (fallback or "CLI default")
 
 
@@ -231,7 +262,8 @@ def tool_usage(calls):
 def markdown_links(text):
     """http(s) URLs from markdown links, first seen first."""
     urls = []
-    for url in re.findall(r"\]\((https?://[^)\s]+)\)", text or ""):
+    # One level of balanced parentheses, as in https://en.wikipedia.org/wiki/Rust_(programming_language)
+    for url in re.findall(r"\]\((https?://(?:[^()\s]|\([^()\s]*\))+)\)", text or ""):
         if url not in urls:
             urls.append(url)
     return urls

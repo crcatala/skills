@@ -1,6 +1,7 @@
 import io
 import json
 import unittest
+import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
 from types import SimpleNamespace
 
@@ -146,8 +147,11 @@ class ExpandXTests(unittest.TestCase):
 
 
 class BackendChoiceTests(unittest.TestCase):
-    def choose(self, requested="auto", api_only=(), cli_problem=None, has_key=True):
-        return search.choose_backend(requested, api_only=list(api_only), cli_problem=cli_problem, has_key=has_key)
+    def choose(self, requested="auto", api_only=(), cli_problem=None, has_key=True, cli_kind=None):
+        if cli_problem and cli_kind is None:
+            cli_kind = search.grok_cli.SIGNED_OUT
+        return search.choose_backend(requested, api_only=list(api_only), cli_problem=cli_problem, cli_kind=cli_kind,
+                                     has_key=has_key)
 
     def test_auto_prefers_cli(self):
         self.assertEqual(self.choose(), ("cli", None))
@@ -156,6 +160,21 @@ class BackendChoiceTests(unittest.TestCase):
     def test_auto_falls_back_to_api_with_reason(self):
         self.assertEqual(self.choose(cli_problem="not signed in"), ("api", "Grok CLI unavailable: not signed in"))
         self.assertEqual(self.choose(api_only=["filters"]), ("api", "filters"))
+
+    def test_unclear_cli_state_never_falls_back_to_api(self):
+        with self.assertRaises(search.BackendError) as caught:
+            self.choose(cli_problem="`grok models` timed out", cli_kind=search.grok_cli.UNKNOWN)
+        self.assertTrue(caught.exception.setup)
+        self.assertIn("--backend api", str(caught.exception))
+        self.assertEqual(self.choose(cli_problem="not found", cli_kind=search.grok_cli.MISSING)[0], "api")
+        # API-only requests do not depend on the CLI's state.
+        self.assertEqual(self.choose(api_only=["filters"], cli_problem="timed out", cli_kind=search.grok_cli.UNKNOWN)[0], "api")
+
+    def test_api_only_without_key_names_the_reason(self):
+        with self.assertRaises(search.BackendError) as caught:
+            self.choose(api_only=["the --x-* filters are enforced only by the API's X search tool"], has_key=False)
+        self.assertIn("--x-*", str(caught.exception))
+        self.assertIn("Grok CLI", str(caught.exception))
 
     def test_nothing_available_names_both_fixes(self):
         with self.assertRaises(search.BackendError) as caught:
@@ -209,6 +228,7 @@ def cli_stream(*items):
 
 SEARCH_CALL = {"type": "tool_call", "toolCallId": "a", "kind": "search", "toolName": "Web search:",
                "rawInput": {"variant": "WebSearch", "backend": True}}
+SEARCH_DONE = {"type": "tool_call_update", "toolCallId": "a", "status": "completed"}
 
 
 def end_event(**extra):
@@ -225,7 +245,7 @@ class RunCliTests(unittest.TestCase):
         return result, out.getvalue(), err.getvalue()
 
     def test_prose_prints_answer_and_collects_citations(self):
-        stdout = cli_stream({"type": "text", "data": "Checking."}, SEARCH_CALL,
+        stdout = cli_stream({"type": "text", "data": "Checking."}, SEARCH_CALL, SEARCH_DONE,
                             {"type": "text", "data": "Answer [[1]](https://example.com/a)."}, end_event(total_cost_usd=0.3))
         result, out, err = self.run_cli(stdout)
         self.assertEqual(out, "Answer [[1]](https://example.com/a).")
@@ -236,7 +256,7 @@ class RunCliTests(unittest.TestCase):
 
     def test_prose_without_searching_warns(self):
         _, _, err = self.run_cli(cli_stream({"type": "text", "data": "From memory."}, end_event()))
-        self.assertIn("without searching", err)
+        self.assertIn("without a completed search", err)
 
     def test_claims_need_searches(self):
         stdout = cli_stream(end_event(structuredOutput=json.loads(VALID_CLAIMS)))
@@ -244,8 +264,34 @@ class RunCliTests(unittest.TestCase):
             self.run_cli(stdout, output_format="claims")
         self.assertEqual(caught.exception.code, 1)
 
+    def test_claims_with_only_a_failed_search_are_rejected(self):
+        failed = {"type": "tool_call_update", "toolCallId": "a", "status": "failed"}
+        stdout = cli_stream(SEARCH_CALL, failed, end_event(structuredOutput=json.loads(VALID_CLAIMS)))
+        with self.assertRaises(SystemExit) as caught:
+            self.run_cli(stdout, output_format="claims")
+        self.assertEqual(caught.exception.code, 1)
+
+    def test_no_answer_after_last_tool_call_fails(self):
+        stdout = cli_stream({"type": "text", "data": "Checking first."}, SEARCH_CALL, SEARCH_DONE, end_event(stopReason="max_turns"))
+        with self.assertRaises(SystemExit) as caught:
+            self.run_cli(stdout)
+        self.assertEqual(caught.exception.code, 1)
+
+    def test_no_answer_json_keeps_narration(self):
+        stdout = cli_stream({"type": "text", "data": "Checking first."}, SEARCH_CALL, SEARCH_DONE, end_event())
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err), self.assertRaises(SystemExit):
+            search.run_cli(cli_args(json_output=True), "q", "/bin/true", "high",
+                           runner=lambda argv, **kw: SimpleNamespace(returncode=0, stdout=stdout, stderr=""))
+        self.assertEqual(json.loads(out.getvalue())["narration"], ["Checking first."])
+
+    def test_missing_end_event_fails(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.run_cli(cli_stream({"type": "text", "data": "Partial"}))
+        self.assertEqual(caught.exception.code, 1)
+
     def test_claims_come_from_structured_output(self):
-        stdout = cli_stream({"type": "text", "data": '{"claims": "placeholder"}'}, SEARCH_CALL,
+        stdout = cli_stream({"type": "text", "data": '{"claims": "placeholder"}'}, SEARCH_CALL, SEARCH_DONE,
                             end_event(structuredOutput=json.loads(VALID_CLAIMS)))
         result, out, _ = self.run_cli(stdout, output_format="claims")
         self.assertEqual(result["claims"]["claims"][0]["confidence"], "high")
@@ -253,14 +299,71 @@ class RunCliTests(unittest.TestCase):
         self.assertEqual(out, "")
 
     def test_invalid_claims_fail(self):
-        stdout = cli_stream(SEARCH_CALL, end_event(structuredOutput={"claims": [], "limitations": []}))
+        stdout = cli_stream(SEARCH_CALL, SEARCH_DONE, end_event(structuredOutput={"claims": [], "limitations": []}))
         with self.assertRaises(SystemExit):
             self.run_cli(stdout, output_format="claims")
 
     def test_stopped_early_warns(self):
-        stdout = cli_stream(SEARCH_CALL, {"type": "text", "data": "Partial."}, end_event(stopReason="max_turns"))
+        stdout = cli_stream(SEARCH_CALL, SEARCH_DONE, {"type": "text", "data": "Partial."}, end_event(stopReason="max_turns"))
         _, _, err = self.run_cli(stdout)
         self.assertIn("may be incomplete", err)
+
+
+
+class MainTests(unittest.TestCase):
+    """main() wiring: routing, --check and exit codes, with the CLI probe faked."""
+
+    def main(self, argv, status=(None, ["grok-4.7", "grok-4.6"], None), env=None, credential_lines=()):
+        out, err = io.StringIO(), io.StringIO()
+        env = {"XAI_API_KEY": "k"} if env is None else env
+        with unittest.mock.patch.object(search.sys, "argv", ["search.py", *argv]), \
+                unittest.mock.patch.dict(search.os.environ, env, clear=True), \
+                unittest.mock.patch.object(search.grok_cli, "find_grok", return_value="/bin/grok"), \
+                unittest.mock.patch.object(search.grok_cli, "status", return_value=status) as probe, \
+                unittest.mock.patch.object(search.grok_cli, "custom_credential_lines", return_value=list(credential_lines)), \
+                unittest.mock.patch.object(search, "run_cli", side_effect=SystemExit("run_cli")), \
+                unittest.mock.patch.object(search, "run_api", side_effect=SystemExit("run_api")), \
+                redirect_stdout(out), redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+            search.main()
+        return caught.exception.code, out.getvalue(), err.getvalue(), probe
+
+    def test_check_reports_routing_for_the_given_options(self):
+        code, out, _, _ = self.main(["--check"])
+        self.assertEqual(code, 0)
+        self.assertIn("auto uses, for these options: Grok CLI", out)
+        code, out, _, _ = self.main(["--check", "--tools", "web"])
+        self.assertEqual(code, 0)
+        self.assertIn("auto uses, for these options: xAI API", out)
+        self.assertIn("--tools web", out)
+
+    def test_check_notes_per_model_credentials(self):
+        _, out, _, _ = self.main(["--check"], credential_lines=["/h/.grok/config.toml:4"])
+        self.assertIn("config.toml:4 sets a per-model api_key/env_key", out)
+
+    def test_check_exit_3_when_nothing_is_ready(self):
+        code, out, _, _ = self.main(["--check"], status=("not found", [], search.grok_cli.MISSING), env={})
+        self.assertEqual(code, 3)
+        self.assertIn("nothing", out)
+
+    def test_exit_codes(self):
+        code, _, err, _ = self.main(["q", "--backend", "cli", "--tools", "web"])
+        self.assertEqual(code, 2)
+        self.assertIn("cannot serve", err)
+        code, _, err, _ = self.main(["q"], status=("`grok models` timed out", [], search.grok_cli.UNKNOWN))
+        self.assertEqual(code, 3)
+        self.assertIn("--backend api", err)
+
+    def test_backend_api_skips_the_cli_probe(self):
+        code, _, _, probe = self.main(["q", "--backend", "api"])
+        self.assertEqual(code, "run_api")
+        probe.assert_not_called()
+        code, _, _, _ = self.main(["q"])
+        self.assertEqual(code, "run_cli")
+
+    def test_question_required_without_check(self):
+        with redirect_stderr(io.StringIO()):
+            code, _, _, _ = self.main([])
+        self.assertEqual(code, 2)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
 import json
+import os
 import subprocess
+import tempfile
 import unittest
 from types import SimpleNamespace
 
@@ -59,6 +61,29 @@ class ParseTests(unittest.TestCase):
         parsed = grok_cli.parse_events(events({"type": "text", "data": "Just "}, {"type": "text", "data": "this."}, END))
         self.assertEqual((parsed["text"], parsed["narration"], parsed["tool_calls"]), ("Just this.", [], []))
 
+    def test_stopping_after_a_tool_call_leaves_no_answer(self):
+        parsed = grok_cli.parse_events(events({"type": "text", "data": "I'll check sqlite.org first."}, WEB_CALL,
+                                              WEB_DONE, END))
+        self.assertEqual(parsed["text"], "")
+        self.assertEqual(parsed["narration"], ["I'll check sqlite.org first."])
+
+    def test_text_before_a_final_tool_call_is_kept_as_narration(self):
+        parsed = grok_cli.parse_events(events({"type": "text", "data": "The full answer."}, WEB_CALL,
+                                              {"type": "text", "data": "Done."}, END))
+        self.assertEqual(parsed["text"], "Done.")
+        self.assertEqual(parsed["narration"], ["The full answer."])
+
+    def test_missing_end_event(self):
+        self.assertIsNone(grok_cli.parse_events(events({"type": "text", "data": "x"}))["end"])
+        self.assertIsNone(grok_cli.parse_events("")["end"])
+
+    def test_research_calls_need_completion(self):
+        failed_fetch = {"type": "tool_call_update", "toolCallId": "c", "status": "failed"}
+        calls = grok_cli.parse_events(events(WEB_CALL, WEB_DONE, FETCH_CALL, failed_fetch, END))["tool_calls"]
+        self.assertEqual([c["name"] for c in grok_cli.research_calls(calls)], ["web_search"])
+        other = [{"name": "read_file", "status": "completed", "arguments": {}}]
+        self.assertEqual(grok_cli.research_calls(other), [])
+
     def test_usage_model_and_links(self):
         self.assertEqual(grok_cli.usage(END), {"prompt_tokens": 150, "completion_tokens": 20, "reasoning_tokens": 5,
                                                "total_tokens": 175, "cached_prompt_text_tokens": 50})
@@ -66,6 +91,8 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(grok_cli.model_used({}, None), "CLI default")
         self.assertEqual(grok_cli.markdown_links("[[1]](https://a.example/x) and [b](https://a.example/x) [c](ftp://no)"),
                          ["https://a.example/x"])
+        self.assertEqual(grok_cli.markdown_links("[Rust](https://en.wikipedia.org/wiki/Rust_(programming_language)), more"),
+                         ["https://en.wikipedia.org/wiki/Rust_(programming_language)"])
 
     def test_reported_tools(self):
         self.assertEqual(grok_cli.reported_tools("web_search\n- x_user_search\n`open_page`\nSome sentence here."),
@@ -138,19 +165,30 @@ class StatusTests(unittest.TestCase):
         return grok_cli.status("/bin/true", run=runner(result), env={"XAI_API_KEY": "k"})
 
     def test_ready_with_models(self):
-        self.assertEqual(self.status(completed(MODELS_OUT)), (None, ["grok-4.7", "grok-4.6"]))
+        self.assertEqual(self.status(completed(MODELS_OUT)), (None, ["grok-4.7", "grok-4.6"], None))
 
     def test_not_ready_states(self):
-        for result, message in [
-            (completed("You are not authenticated.\n"), "not signed in"),
-            (completed("You are not logged in.\n"), "not signed in"),
-            (completed("You are using XAI_API_KEY.\n"), "could not tell"),
-            (completed(MODELS_OUT, returncode=1), "could not tell"),
-            (subprocess.TimeoutExpired("grok", 60), "timed out"),
+        for result, message, kind in [
+            (completed("You are not authenticated.\n"), "not signed in", grok_cli.SIGNED_OUT),
+            (completed("You are not logged in.\n"), "not signed in", grok_cli.SIGNED_OUT),
+            (completed("You are using XAI_API_KEY.\n"), "could not tell", grok_cli.UNKNOWN),
+            (completed(MODELS_OUT, returncode=1), "could not tell", grok_cli.UNKNOWN),
+            (subprocess.TimeoutExpired("grok", 60), "timed out", grok_cli.UNKNOWN),
         ]:
-            self.assertIn(message, self.status(result)[0])
-        problem, _ = grok_cli.status(None, run=runner(completed(MODELS_OUT)))
+            problem, _, got_kind = self.status(result)
+            self.assertIn(message, problem)
+            self.assertEqual(got_kind, kind, message)
+        problem, _, kind = grok_cli.status(None, run=runner(completed(MODELS_OUT)))
         self.assertIn("install.sh", problem)
+        self.assertEqual(kind, grok_cli.MISSING)
+
+    def test_custom_credentials_in_config(self):
+        with tempfile.TemporaryDirectory() as home:
+            self.assertEqual(grok_cli.custom_credential_lines({"GROK_HOME": home}), [])
+            with open(os.path.join(home, "config.toml"), "w") as config:
+                config.write('[cli]\nx = 1\n[models.custom]\nenv_key = "MY_KEY"\n  api_key = "k"\n')
+            lines = grok_cli.custom_credential_lines({"GROK_HOME": home})
+            self.assertEqual([line.rsplit(":", 1)[1] for line in lines], ["4", "5"])
 
     def test_check_runs_without_api_key(self):
         run = runner(completed(MODELS_OUT))
