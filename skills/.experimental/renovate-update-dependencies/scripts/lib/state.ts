@@ -143,12 +143,12 @@ export function isValidPrPhase(phase: string): phase is PrPhase {
 }
 
 export function prKey(repo: string, prNumber: number): string {
-  const safeRepo = repo.replace(/[^a-zA-Z0-9._-]/g, "__");
+  const safeRepo = repo.toLowerCase().replace(/[^a-z0-9._-]/g, "__");
   return `${safeRepo}__${prNumber}`;
 }
 
 export function holdKey(repo: string, prNumber: number): string {
-  return `${repo}#${prNumber}`;
+  return `${repo.toLowerCase()}#${prNumber}`;
 }
 
 export function formatHoldMarker(headSha: string): string {

@@ -8,6 +8,7 @@ import {
   UsageError,
 } from "../lib/args.ts";
 import { loadConfig } from "../lib/config.ts";
+import { defaultCommandRunner } from "../lib/exec.ts";
 import { detectRepoFromCwd, repoRootForTarget } from "../lib/git.ts";
 import {
   checkHarnessReadiness,
@@ -17,7 +18,7 @@ import {
   type HarnessReadiness,
   type HarnessSpec,
 } from "../lib/harnesses.ts";
-import { parseVerifierOutput } from "../lib/security.ts";
+import { isFullCommitSha, parseVerifierOutput } from "../lib/security.ts";
 import {
   prDirPath,
   readPrState,
@@ -213,66 +214,72 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
       options.runDir && options.repo && options.prNumber !== undefined
         ? readPrState(options.runDir, options.repo, options.prNumber)
         : null;
-    const targetSha = options.headSha ?? existingState?.headSha ?? parsed.headSha;
+    const targetSha = options.headSha ?? existingState?.headSha;
+
+    const failVerifier = (error: string) => ({
+      ok: false,
+      role: options.role,
+      harness: res.harness,
+      model: res.model,
+      effort: res.effort,
+      exitCode: 1,
+      timedOut: false,
+      durationMs: res.durationMs,
+      sessionId: res.sessionId,
+      logFile: res.logFile,
+      outputFile: res.outputFile,
+      error,
+    });
 
     if (!parsed.verdict) {
-      return {
-        ok: false,
-        role: options.role,
-        harness: res.harness,
-        model: res.model,
-        effort: res.effort,
-        exitCode: 1,
-        timedOut: false,
-        durationMs: res.durationMs,
-        sessionId: res.sessionId,
-        logFile: res.logFile,
-        outputFile: res.outputFile,
-        error: `Blind Verifier output failed validation: ${parsed.error ?? "missing VERDICT line"}`,
-      };
+      return failVerifier(
+        `Blind Verifier output failed validation: ${parsed.error ?? "missing VERDICT line"}`,
+      );
     }
 
-    if (
-      targetSha &&
-      parsed.headSha &&
-      !targetSha.toLowerCase().startsWith(parsed.headSha.toLowerCase()) &&
-      !parsed.headSha.toLowerCase().startsWith(targetSha.toLowerCase())
-    ) {
-      return {
-        ok: false,
-        role: options.role,
-        harness: res.harness,
-        model: res.model,
-        effort: res.effort,
-        exitCode: 1,
-        timedOut: false,
-        durationMs: res.durationMs,
-        sessionId: res.sessionId,
-        logFile: res.logFile,
-        outputFile: res.outputFile,
-        error: `Blind Verifier HEAD_SHA mismatch: expected ${targetSha}, output reviewed ${parsed.headSha}`,
-      };
+    if (!parsed.headSha || !isFullCommitSha(parsed.headSha)) {
+      return failVerifier(
+        "Blind Verifier output must include a full 40-character HEAD_SHA: line matching the reviewed commit.",
+      );
+    }
+
+    if (targetSha) {
+      if (!isFullCommitSha(targetSha)) {
+        return failVerifier(
+          `Invalid expected head SHA "${targetSha}" (expected full 40-character hex commit SHA).`,
+        );
+      }
+      if (parsed.headSha.toLowerCase() !== targetSha.toLowerCase()) {
+        return failVerifier(
+          `Blind Verifier HEAD_SHA mismatch: expected ${targetSha}, output reviewed ${parsed.headSha}`,
+        );
+      }
+
+      // Verify the worktree HEAD actually points to the exact SHA being approved.
+      const headRes = await defaultCommandRunner("git", ["rev-parse", "HEAD"], {
+        cwd: options.worktreeDir,
+      });
+      const worktreeHead = headRes.stdout.trim().toLowerCase();
+      if (headRes.exitCode !== 0 || !isFullCommitSha(worktreeHead)) {
+        return failVerifier(
+          `Unable to verify worktree HEAD in ${options.worktreeDir}: ${(headRes.stderr || `exit ${headRes.exitCode}`).trim()}`,
+        );
+      }
+      if (worktreeHead !== targetSha.toLowerCase()) {
+        return failVerifier(
+          `Worktree HEAD mismatch during verification: worktree is at ${worktreeHead}, expected ${targetSha}.`,
+        );
+      }
     }
 
     if (options.runDir && options.repo && options.prNumber !== undefined) {
       if (!targetSha) {
-        return {
-          ok: false,
-          role: options.role,
-          harness: res.harness,
-          model: res.model,
-          effort: res.effort,
-          exitCode: 1,
-          timedOut: false,
-          durationMs: res.durationMs,
-          sessionId: res.sessionId,
-          logFile: res.logFile,
-          outputFile: res.outputFile,
-          error:
-            "Blind Verifier persistence requires --head-sha (or headSha already recorded in state.json).",
-        };
+        return failVerifier(
+          "Blind Verifier persistence requires --head-sha <40-char-sha> (or headSha already recorded in state.json).",
+        );
       }
 
+      const normalizedSha = targetSha.toLowerCase();
       const mdPath =
         outputFile ?? verifierMdPath(options.runDir, options.repo, options.prNumber);
       if (!existsSync(mdPath)) {
@@ -281,7 +288,7 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
 
       verifier = {
         verdict: parsed.verdict,
-        headSha: targetSha,
+        headSha: normalizedSha,
         harness: res.harness,
         ...(res.model ? { model: res.model } : {}),
         ...(res.effort ? { effort: res.effort } : {}),
@@ -293,7 +300,7 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
       writeVerifierRecord(options.runDir, options.repo, options.prNumber, verifier);
       upsertPrState(options.runDir, options.repo, options.prNumber, {
         verifierVerdict: verifier.verdict,
-        verifierApprovedSha: verifier.verdict === "APPROVE" ? targetSha : null,
+        verifierApprovedSha: verifier.verdict === "APPROVE" ? normalizedSha : null,
         verifierHarness: res.harness,
         ...(res.model ? { verifierModel: res.model } : {}),
         message: `Blind verifier: ${verifier.verdict}${parsed.summary ? ` — ${parsed.summary}` : ""}`,
@@ -345,7 +352,7 @@ export async function cliSpawn(argv: string[]): Promise<void> {
         "  cli.ts spawn --role <worker|verifier|triage> --worktree <path> --prompt-file <path> [options]",
         "",
         "Options:",
-        "  --check                         Verify harness CLI availability & authentication",
+        "  --check                         Verify harness CLI availability (and Antigravity CLI sign-in)",
         "  --role <worker|verifier|triage> Agent role (default config lookup)",
         "  --spec <harness[:model[:effort]]> Override configured harness (codex, claude, pi, antigravity)",
         "  --worktree <path>               Isolated worktree working directory",

@@ -174,4 +174,29 @@ describe("hold index and markers", () => {
     const index = readHoldIndex(stateRoot);
     assert.equal(Object.keys(index).length, 18);
   });
+
+  test("treats repo slugs case-insensitively in prKey, holdKey, PR state, and local holds", () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({
+      stateRoot,
+      mode: "dry-run",
+      repos: ["Acme/App"],
+      configSources: [],
+      keepRuns: 5,
+    });
+    upsertPrState(runDir, "Acme/App", 7, {
+      phase: "migrating",
+      edited: true,
+    });
+    assert.equal(readPrState(runDir, "acme/app", 7)?.edited, true);
+
+    recordLocalHold(stateRoot, {
+      repo: "Acme/App",
+      prNumber: 7,
+      headSha: "a".repeat(40),
+      reason: "case test",
+      heldAt: "2026-12-02T10:00:00Z",
+    });
+    assert.equal(getLocalHold(stateRoot, "acme/app", 7)?.reason, "case test");
+  });
 });

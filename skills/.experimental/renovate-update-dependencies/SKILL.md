@@ -63,17 +63,21 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
 2. **Cooldown & Action age**: Honor `renovate/stability-days` and server-verified
    SHA-pinned Action ages (re-checked at merge time) unless `--ignore-cooldown`
    is explicitly passed.
-3. **Isolation & secret scrubbing**: Always work in ephemeral bare-mirror
-   worktrees with `ignoreScripts: true`. Spawned external harnesses run with
-   repo/registry/SSH tokens stripped and never push or merge directly.
+3. **Worktree separation & env scrubbing**: Always work in ephemeral
+   bare-mirror worktrees with `ignoreScripts: true`. Spawned external harnesses
+   run with repo/registry/SSH **environment variables** scrubbed (this is
+   environment cleanup, not OS/filesystem sandboxing—host files under `HOME`
+   such as `~/.config/gh` or `~/.ssh` remain readable unless run inside a
+   container/VM). Workers never push or merge directly.
 4. **State-backed Blind Verifier**: Whenever source, config, or test files are
    modified (or GitHub shows non-Renovate commits on the PR), a fresh-context
    Blind Verifier must review `git diff`, breaking changes, and proof—without
-   the worker's narrative rationale—and persist `VERDICT: APPROVE` for the exact
-   `headSha` into `prs/<id>/verifier.json`.
+   the worker's narrative rationale—and persist `VERDICT: APPROVE` with the
+   exact 40-character `HEAD_SHA:` into `prs/<id>/verifier.json`.
 5. **State-backed SHA-pinned merge**: Always merge via `scripts/cli.ts safe-merge --run-dir <runDir>`,
-   which validates persisted `verifier.json`, `diffScope`, live target-branch
-   baseline CI, merge-time Action age, exact `headSha`, and required checks.
+   which validates persisted PR state, `diffScope.headSha` + `forbiddenTouches`,
+   `verifier.json` + `verifier.md`, live target-branch baseline CI, merge-time
+   Action age, non-fork PR status, exact `headSha`, and required checks.
 6. **Local-only GitHub trail by default**: Keep briefs, proofs, and holds in
    the XDG state dir unless `github.post_comments` is explicitly enabled.
 
@@ -125,9 +129,10 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
 
    ```bash
    node {baseDir}/scripts/cli.ts workspace prepare \
-     --repo <repo> --run-id <runId> --pr <num> --head-ref <headRef>
+     --repo <repo> --run-id <runId> --run-dir <runDir> --pr <num> --head-ref <headRef>
    node {baseDir}/scripts/cli.ts workspace rebase \
-     --worktree <worktreeDir> --base-ref <baseRef>
+     --worktree <worktreeDir> --base-ref <baseRef> \
+     --run-dir <runDir> --repo <repo> --pr <num>
    ```
 
    Record the post-rebase `rebasedBaseSha` (or `prepare`'s `headSha` if no

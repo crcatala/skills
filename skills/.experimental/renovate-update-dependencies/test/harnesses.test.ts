@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -181,6 +182,27 @@ esac
   });
 });
 
+function initTempGitWorktree(dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+  };
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir, env: gitEnv });
+  writeFileSync(join(dir, "index.ts"), "export const v = 1;\n");
+  execFileSync("git", ["add", "-A"], { cwd: dir, env: gitEnv });
+  execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir, env: gitEnv });
+  return execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: dir,
+    env: gitEnv,
+    encoding: "utf8",
+  }).trim();
+}
+
 describe("invokeHarness and runSpawn with fake CLIs", () => {
   test("invokes codex, claude, pi, and antigravity headlessly, streams logs, scrubs secrets, and persists verifier verdicts", async () => {
     const tmp = mkTemp();
@@ -188,15 +210,18 @@ describe("invokeHarness and runSpawn with fake CLIs", () => {
     const worktree = join(tmp, "wt");
     const stateRoot = join(tmp, "state");
     mkdirSync(binDir, { recursive: true });
-    mkdirSync(worktree, { recursive: true });
+    const actualSha = initTempGitWorktree(worktree);
 
     const envLog = join(tmp, "env-leak.log");
+    const stdinLog = join(tmp, "stdin-len.log");
 
-    // 1. Fake codex CLI (checks secret scrubbing, writes -o file, emits thread.started JSONL)
+    // 1. Fake codex CLI (reads prompt from stdin via `-`, checks secret scrubbing, writes -o file)
     writeExecutable(
       join(binDir, "codex"),
       `#!/usr/bin/env bash
 echo "GH=\${GH_TOKEN:-clean} NPM=\${NPM_TOKEN:-clean} IGNORE=\${npm_config_ignore_scripts:-unset}" >> "${envLog}"
+stdin_bytes="$(wc -c | tr -d ' ')"
+echo "codex:\${stdin_bytes}" >> "${stdinLog}"
 out=""
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi
@@ -204,26 +229,31 @@ while [ "$#" -gt 0 ]; do
 done
 echo '{"type":"thread.started","thread_id":"thr-codex-1"}'
 echo "streaming codex progress" >&2
-printf 'VERDICT: APPROVE\nHEAD_SHA: ${SHA}\nSUMMARY: Codex verified all call sites.\n' > "$out"
+printf 'VERDICT: APPROVE\nHEAD_SHA: ${actualSha}\nSUMMARY: Codex verified all call sites.\n' > "$out"
 `,
     );
 
-    // 2. Fake claude CLI (verifies CLAUDECODE scrubbed & parses --output-format json)
+    // 2. Fake claude CLI (verifies CLAUDECODE scrubbed, keeps CLAUDE_CODE_OAUTH_TOKEN, reads stdin)
     writeExecutable(
       join(binDir, "claude"),
       `#!/usr/bin/env bash
 if [ -n "\${CLAUDECODE:-}" ]; then echo "nested session leaked" >&2; exit 9; fi
+if [ "\${CLAUDE_CODE_OAUTH_TOKEN:-}" != "sk-ant-oat-allowed" ]; then echo "oauth token stripped" >&2; exit 8; fi
+stdin_bytes="$(wc -c | tr -d ' ')"
+echo "claude:\${stdin_bytes}" >> "${stdinLog}"
 echo "claude working" >&2
 cat <<'JSON'
-{"is_error":false,"result":"VERDICT: CHANGES_REQUESTED\\nHEAD_SHA: ${SHA}\\nSUMMARY: Missing call site.\\n- [blocking] src/index.ts:12 — Unmigrated option\\n"}
+{"is_error":false,"result":"VERDICT: CHANGES_REQUESTED\\nHEAD_SHA: ${actualSha}\\nSUMMARY: Missing call site.\\n- [blocking] src/index.ts:12 — Unmigrated option\\n"}
 JSON
 `,
     );
 
-    // 3. Fake pi CLI
+    // 3. Fake pi CLI (reads prompt from stdin)
     writeExecutable(
       join(binDir, "pi"),
       `#!/usr/bin/env bash
+stdin_bytes="$(wc -c | tr -d ' ')"
+echo "pi:\${stdin_bytes}" >> "${stdinLog}"
 printf 'Worker finished migration via pi.\n'
 `,
     );
@@ -235,7 +265,7 @@ printf 'Worker finished migration via pi.\n'
 if [ "$1" = "--help" ]; then echo "--print"; exit 0; fi
 if [ "$1" = "models" ]; then echo "gemini-4-neon"; exit 0; fi
 cat <<'JSON'
-{"conversation_id":"conv-agy-1","status":"SUCCESS","response":"VERDICT: APPROVE\\nHEAD_SHA: ${SHA}\\nSUMMARY: Antigravity approved.\\n"}
+{"conversation_id":"conv-agy-1","status":"SUCCESS","response":"VERDICT: APPROVE\\nHEAD_SHA: ${actualSha}\\nSUMMARY: Antigravity approved.\\n"}
 JSON
 `,
     );
@@ -248,6 +278,7 @@ JSON
       NPM_TOKEN: "npm_must_be_scrubbed",
       CLAUDECODE: "1",
       ANTHROPIC_API_KEY: "sk-ant-allowed",
+      CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-allowed",
     };
 
     const { runDir } = initRun({
@@ -258,11 +289,12 @@ JSON
       keepRuns: 5,
     });
 
-    // Worker on pi -> streams to worker.log
+    // Worker on pi -> streams to worker.log, supports >128 KiB prompts over stdin
+    const bigPrompt = `Migrate package:\n${"x".repeat(160 * 1024)}`;
     const piRes = await runSpawn({
       role: "worker",
       worktreeDir: worktree,
-      prompt: "Migrate package",
+      prompt: bigPrompt,
       spec: parseHarnessSpec("pi:anthropic/claude-sonnet-5-5:medium"),
       runDir,
       repo: "acme/app",
@@ -273,16 +305,16 @@ JSON
     assert.match(piRes.logFile, /worker\.log$/);
     assert.match(readFileSync(piRes.logFile, "utf8"), /Worker finished migration via pi/);
 
-    // Verifier on claude -> CHANGES_REQUESTED clears verifierApprovedSha
+    // Verifier on claude -> CHANGES_REQUESTED clears verifierApprovedSha; large stdin prompt works
     const claudeRes = await runSpawn({
       role: "verifier",
       worktreeDir: worktree,
-      prompt: "Audit diff",
+      prompt: bigPrompt,
       spec: parseHarnessSpec("claude:claude-fable-5-2:medium"),
       runDir,
       repo: "acme/app",
       prNumber: 1,
-      headSha: SHA,
+      headSha: actualSha,
       env: testEnv,
     });
     assert.equal(claudeRes.ok, true, claudeRes.error);
@@ -294,21 +326,25 @@ JSON
     const codexRes = await runSpawn({
       role: "verifier",
       worktreeDir: worktree,
-      prompt: "Audit diff round 2",
+      prompt: bigPrompt,
       spec: parseHarnessSpec("codex:gpt-6.2-sol:high"),
       runDir,
       repo: "acme/app",
       prNumber: 1,
-      headSha: SHA,
+      headSha: actualSha,
       env: testEnv,
     });
     assert.equal(codexRes.ok, true, codexRes.error);
     assert.equal(codexRes.sessionId, "thr-codex-1");
     assert.equal(codexRes.verifier?.verdict, "APPROVE");
-    assert.equal(readVerifierRecord(runDir, "acme/app", 1)?.headSha, SHA);
+    assert.equal(readVerifierRecord(runDir, "acme/app", 1)?.headSha, actualSha);
     assert.equal(existsSync(verifierMdPath(runDir, "acme/app", 1)), true);
-    assert.equal(readPrState(runDir, "acme/app", 1)?.verifierApprovedSha, SHA);
+    assert.equal(readPrState(runDir, "acme/app", 1)?.verifierApprovedSha, actualSha);
     assert.match(readFileSync(envLog, "utf8"), /GH=clean NPM=clean IGNORE=true/);
+    const stdinText = readFileSync(stdinLog, "utf8");
+    assert.match(stdinText, /pi:163857/);
+    assert.match(stdinText, /claude:163857/);
+    assert.match(stdinText, /codex:163857/);
 
     // Verifier on antigravity -> APPROVE
     const agyRes = await runSpawn({
@@ -319,12 +355,100 @@ JSON
       runDir,
       repo: "acme/app",
       prNumber: 2,
-      headSha: SHA,
+      headSha: actualSha,
       env: testEnv,
     });
     assert.equal(agyRes.ok, true, agyRes.error);
     assert.equal(agyRes.sessionId, "conv-agy-1");
     assert.equal(agyRes.verifier?.verdict, "APPROVE");
+
+    // Oversized arg on antigravity returns ok: false cleanly instead of throwing E2BIG
+    const agyBig = await runSpawn({
+      role: "worker",
+      worktreeDir: worktree,
+      prompt: "z".repeat(200 * 1024),
+      spec: parseHarnessSpec("antigravity:gemini-4-neon:high"),
+      runDir,
+      repo: "acme/app",
+      prNumber: 3,
+      env: testEnv,
+    });
+    assert.equal(agyBig.ok, false);
+    assert.match(agyBig.error ?? "", /Failed to spawn antigravity|E2BIG|ENAMETOOLONG/i);
+
+    // Worktree HEAD mismatch rejects verifier approval
+    const wrongSha = "f".repeat(40);
+    const wrongHeadRes = await runSpawn({
+      role: "verifier",
+      worktreeDir: worktree,
+      prompt: "Audit diff",
+      spec: parseHarnessSpec("codex:gpt-6.2-sol:high"),
+      runDir,
+      repo: "acme/app",
+      prNumber: 4,
+      headSha: wrongSha,
+      env: testEnv,
+    });
+    assert.equal(wrongHeadRes.ok, false);
+    assert.match(wrongHeadRes.error ?? "", /HEAD_SHA mismatch/);
+  });
+
+  test("rejects verifier output missing HEAD_SHA or when worktree HEAD does not match", async () => {
+    const tmp = mkTemp();
+    const binDir = join(tmp, "bin");
+    const worktree = join(tmp, "wt");
+    const stateRoot = join(tmp, "state");
+    mkdirSync(binDir, { recursive: true });
+    const actualSha = initTempGitWorktree(worktree);
+
+    writeExecutable(
+      join(binDir, "pi"),
+      `#!/usr/bin/env bash
+if [ "\${FAKE_MODE:-missing-sha}" = "missing-sha" ]; then
+  printf 'VERDICT: APPROVE\nSUMMARY: Forgot HEAD_SHA\n'
+else
+  printf 'VERDICT: APPROVE\nHEAD_SHA: ${"b".repeat(40)}\n'
+fi
+`,
+    );
+
+    const { runDir } = initRun({
+      stateRoot,
+      mode: "dry-run",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 5,
+    });
+    const baseEnv = { PATH: `${binDir}:/usr/bin:/bin`, HOME: tmp, XDG_CONFIG_HOME: tmp };
+
+    const noSha = await runSpawn({
+      role: "verifier",
+      worktreeDir: worktree,
+      prompt: "review",
+      spec: { harness: "pi" },
+      runDir,
+      repo: "acme/app",
+      prNumber: 1,
+      headSha: actualSha,
+      env: { ...baseEnv, FAKE_MODE: "missing-sha" },
+    });
+    assert.equal(noSha.ok, false);
+    assert.match(noSha.error ?? "", /full 40-character HEAD_SHA/);
+
+    // Verifier claims HEAD_SHA=bbbb... matching --head-sha, but worktree HEAD is actualSha!
+    const wtMismatch = await runSpawn({
+      role: "verifier",
+      worktreeDir: worktree,
+      prompt: "review",
+      spec: { harness: "pi" },
+      runDir,
+      repo: "acme/app",
+      prNumber: 1,
+      headSha: "b".repeat(40),
+      env: { ...baseEnv, FAKE_MODE: "wrong-wt" },
+    });
+    assert.equal(wtMismatch.ok, false);
+    assert.match(wtMismatch.error ?? "", /Worktree HEAD mismatch/);
   });
 
   test("enforces wall-clock timeout on a hanging harness process", async () => {

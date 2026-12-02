@@ -29,6 +29,7 @@ const SHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 function makePrStatus(overrides: {
   headSha?: string;
   state?: string;
+  isCrossRepository?: boolean;
   mergeable?: string;
   mergeStateStatus?: string;
   requiresApprovingReviews?: boolean;
@@ -74,6 +75,7 @@ function makePrStatus(overrides: {
           number: 5,
           state: overrides.state ?? "OPEN",
           isDraft: false,
+          isCrossRepository: overrides.isCrossRepository ?? false,
           baseRefName: "main",
           baseRef: {
             target: {
@@ -109,6 +111,7 @@ function seedVerifierApproval(
   prNumber: number,
   sha: string,
   verdict: "APPROVE" | "CHANGES_REQUESTED" = "APPROVE",
+  diffScopeSha: string = sha,
 ): void {
   const dir = prDirPath(runDir, repo, prNumber);
   mkdirSync(dir, { recursive: true });
@@ -129,8 +132,16 @@ function seedVerifierApproval(
   });
   upsertPrState(runDir, repo, prNumber, {
     phase: "verifying",
-    headSha: sha,
+    headSha: diffScopeSha,
     edited: true,
+    diffScope: {
+      baseSha: "0".repeat(40),
+      headSha: diffScopeSha,
+      changedFiles: ["src/index.ts"],
+      hasEdits: true,
+      forbiddenTouches: [],
+      checkedAt: "2026-12-02T10:00:00.000Z",
+    },
     verifierVerdict: verdict,
     verifierApprovedSha: verdict === "APPROVE" ? sha : null,
   });
@@ -205,6 +216,8 @@ describe("runSafeMerge", () => {
       "acme/app",
       5,
       "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "APPROVE",
+      SHA,
     );
 
     const runner: CommandRunner = async () => {
@@ -220,7 +233,7 @@ describe("runSafeMerge", () => {
     assert.match(res.reason ?? "", /Blind Verifier approval is required/);
   });
 
-  test("detects non-Renovate commits on GitHub even when --edited is false and rejects without persisted verifier approval", async () => {
+  test("rejects when --run-dir has no persisted state for the PR", async () => {
     const stateRoot = mkTemp();
     const { runDir } = initRun({
       stateRoot,
@@ -229,11 +242,61 @@ describe("runSafeMerge", () => {
       configSources: [],
       keepRuns: 5,
     });
+    const runner: CommandRunner = async () => {
+      throw new Error("Should reject before calling GitHub");
+    };
+    const res = await runSafeMerge({ ...baseOptions, runDir, runner });
+    assert.equal(res.action, "rejected");
+    assert.match(res.reason ?? "", /No persisted PR state found/);
+  });
+
+  test("rejects edited PR when diffScope.headSha is stale", async () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({
+      stateRoot,
+      mode: "autonomous",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 5,
+    });
+    seedVerifierApproval(runDir, "acme/app", 5, SHA, "APPROVE", "9".repeat(40));
+
+    const runner: CommandRunner = async () => {
+      throw new Error("Should reject before calling GitHub");
+    };
+    const res = await runSafeMerge({ ...baseOptions, runDir, runner });
+    assert.equal(res.action, "rejected");
+    assert.match(res.reason ?? "", /Recorded diffScope\.headSha/);
+  });
+
+  test("detects non-Renovate commits on GitHub (and spoofed author names) even when --edited is false", async () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({
+      stateRoot,
+      mode: "autonomous",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 5,
+    });
+    upsertPrState(runDir, "acme/app", 5, {
+      phase: "queued",
+      headSha: SHA,
+      edited: false,
+      diffScope: {
+        baseSha: "0".repeat(40),
+        headSha: SHA,
+        changedFiles: [],
+        hasEdits: false,
+        forbiddenTouches: [],
+        checkedAt: "2026-12-02T10:00:00.000Z",
+      },
+    });
     const { runner, merged } = statusRunner(
       makePrStatus({
         commitAuthors: [
           { login: "renovate", name: "renovate[bot]" },
-          { login: "worker-bot", name: "Worker" },
+          // Spoofed display name with no renovate login!
+          { login: null, name: "renovate[bot]" },
         ],
       }),
     );
@@ -246,6 +309,16 @@ describe("runSafeMerge", () => {
     });
     assert.equal(res.action, "rejected");
     assert.match(res.reason ?? "", /detected non-Renovate commit/);
+    assert.equal(merged(), false);
+  });
+
+  test("rejects cross-repository fork PRs", async () => {
+    const { runner, merged } = statusRunner(
+      makePrStatus({ isCrossRepository: true }),
+    );
+    const res = await runSafeMerge({ ...baseOptions, runner });
+    assert.equal(res.action, "rejected");
+    assert.match(res.reason ?? "", /cross-repository fork/);
     assert.equal(merged(), false);
   });
 
@@ -308,6 +381,8 @@ describe("runSafeMerge", () => {
     assert.equal(res.outcome, "migrated-merged");
     assert.equal(res.commentPosted, false);
     assert.equal(called, false);
+    // Dry-run outcome is persisted for report.md / report.html
+    assert.equal(readPrState(runDir, "acme/app", 5)?.phase, "dry-run-verified");
   });
 
   test("rejects when remote headSha changed on GitHub", async () => {
@@ -485,6 +560,11 @@ describe("runSafeMerge", () => {
       repos: ["acme/app"],
       configSources: [],
       keepRuns: 5,
+    });
+    upsertPrState(runDir, "acme/app", 5, {
+      phase: "queued",
+      headSha: SHA,
+      edited: false,
     });
     const { runner, merged } = statusRunner(makePrStatus());
     const res = await runSafeMerge({ ...baseOptions, runDir, runner });

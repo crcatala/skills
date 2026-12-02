@@ -21,6 +21,7 @@ describe("buildScrubbedEnv", () => {
     AWS_SECRET_ACCESS_KEY: "aws_secret",
     CUSTOM_SERVICE_TOKEN: "custom_secret",
     ANTHROPIC_API_KEY: "sk-ant-test",
+    CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-test",
     OPENAI_API_KEY: "sk-openai-test",
     GEMINI_API_KEY: "gemini-test",
     CLAUDECODE: "1",
@@ -48,6 +49,7 @@ describe("buildScrubbedEnv", () => {
       "AWS_SECRET_ACCESS_KEY",
       "CUSTOM_SERVICE_TOKEN",
       "ANTHROPIC_API_KEY",
+      "CLAUDE_CODE_OAUTH_TOKEN",
       "OPENAI_API_KEY",
       "GEMINI_API_KEY",
     ]) {
@@ -55,9 +57,10 @@ describe("buildScrubbedEnv", () => {
     }
   });
 
-  test("harness mode strips repo secrets and Claude nested-session markers while keeping LLM API keys", () => {
+  test("harness mode strips repo secrets and Claude nested-session markers while keeping LLM API keys and CLAUDE_CODE_OAUTH_TOKEN", () => {
     const clean = buildScrubbedEnv(sampleEnv, { mode: "harness" });
     assert.equal(clean.ANTHROPIC_API_KEY, "sk-ant-test");
+    assert.equal(clean.CLAUDE_CODE_OAUTH_TOKEN, "sk-ant-oat-test");
     assert.equal(clean.OPENAI_API_KEY, "sk-openai-test");
     assert.equal(clean.GEMINI_API_KEY, "gemini-test");
 
@@ -166,5 +169,9 @@ describe("parseVerifierOutput", () => {
     );
     assert.equal(ambiguous.verdict, null);
     assert.match(ambiguous.error ?? "", /Ambiguous/);
+
+    const shortSha = parseVerifierOutput("VERDICT: APPROVE\nHEAD_SHA: abc1234\n");
+    assert.equal(shortSha.verdict, null);
+    assert.match(shortSha.error ?? "", /Invalid HEAD_SHA/);
   });
 });

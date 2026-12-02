@@ -1,5 +1,13 @@
-import { getBoolFlag, getListFlag, getNumberFlag, getStringFlag, parseArgs } from "../lib/args.ts";
+import {
+  getBoolFlag,
+  getListFlag,
+  getNumberFlag,
+  getStringFlag,
+  parseArgs,
+  UsageError,
+} from "../lib/args.ts";
 import { getCacheRoot, loadConfig } from "../lib/config.ts";
+import { assertCommandOk, defaultCommandRunner } from "../lib/exec.ts";
 import {
   cleanupWorktree,
   detectRepoFromCwd,
@@ -47,15 +55,15 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
         "Usage: cli.ts workspace <prepare|rebase|push|cleanup|diff-scope> [options]",
         "",
         "Subcommands:",
-        "  prepare     --repo <o/r> --run-id <id> --pr <n> --head-ref <branch> [--remote-url <url>]",
-        "  rebase      --worktree <path> --base-ref <branch> [--no-abort-on-conflict]",
-        "  push        --worktree <path> --head-ref <branch> [--run-dir <dir> --repo <o/r> --pr <n>] [--force-with-lease] [--mode <mode>]",
-        "              Refuses to push in plan-only/dry-run modes or when forbidden paths were touched.",
+        "  prepare     --repo <o/r> --run-id <id> --pr <n> --head-ref <branch> [--run-dir <dir>] [--remote-url <url>]",
+        "  rebase      --worktree <path> --base-ref <branch> [--run-dir <dir> --repo <o/r> --pr <n>] [--no-abort-on-conflict]",
+        "  push        --run-dir <dir> --repo <o/r> --pr <n> --worktree <path> --head-ref <branch> [--force-with-lease] [--mode <mode>]",
+        "              Refuses to push in plan-only/dry-run modes, to mismatched/base branches, or without a matching clean diff-scope.",
         "  cleanup     --repo <o/r> --worktree <path> [--branch <name>]",
         "  diff-scope  --worktree <path> --base-sha <sha> [--repo <o/r>] [--run-dir <dir> --pr <n>] [--forbid <glob>]",
         "              --base-sha must be an ancestor of HEAD: after `rebase`, pass the headSha it returned.",
         "              --forbid adds to the configured policy.forbid_paths; it never replaces them.",
-        "              With --run-dir, --repo, and --pr, persists diffScope and edited state into state.json.",
+        "              With --run-dir, --repo, and --pr, persists diffScope and monotonic edited state into state.json.",
       ].join("\n"),
     );
     return;
@@ -69,8 +77,9 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
       const runId = getStringFlag(flags, "run-id");
       const prNumber = getNumberFlag(flags, "pr");
       const headRef = getStringFlag(flags, "head-ref");
+      const runDir = getStringFlag(flags, "run-dir");
       if (!repo || !runId || prNumber === undefined || !headRef) {
-        throw new Error(
+        throw new UsageError(
           "workspace prepare requires --repo, --run-id, --pr, and --head-ref",
         );
       }
@@ -81,6 +90,14 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
         headRef,
         remoteUrl: getStringFlag(flags, "remote-url"),
       });
+      if (runDir) {
+        const existing = readPrState(runDir, repo, prNumber);
+        upsertPrState(runDir, repo, prNumber, {
+          headRef: existing?.headRef ?? headRef,
+          worktreeBaseSha: result.headSha,
+          headSha: result.headSha,
+        });
+      }
       console.log(JSON.stringify(result, null, 2));
       return;
     }
@@ -88,13 +105,27 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
     case "rebase": {
       const worktreeDir = getStringFlag(flags, "worktree");
       const baseRef = getStringFlag(flags, "base-ref");
+      const runDir = getStringFlag(flags, "run-dir");
+      const repo = getStringFlag(flags, "repo");
+      const prNumber = getNumberFlag(flags, "pr");
       if (!worktreeDir || !baseRef) {
-        throw new Error("workspace rebase requires --worktree and --base-ref");
+        throw new UsageError("workspace rebase requires --worktree and --base-ref");
       }
       const abortOnConflict = getBoolFlag(flags, "abort-on-conflict") ?? true;
       const result = await rebaseWorktreeOntoBase(worktreeDir, baseRef, {
         abortOnConflict,
       });
+      if (
+        result.status === "clean" &&
+        runDir &&
+        repo &&
+        prNumber !== undefined
+      ) {
+        upsertPrState(runDir, repo, prNumber, {
+          worktreeBaseSha: result.headSha,
+          headSha: result.headSha,
+        });
+      }
       console.log(JSON.stringify(result, null, 2));
       return;
     }
@@ -102,34 +133,30 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
     case "push": {
       const worktreeDir = getStringFlag(flags, "worktree");
       const headRef = getStringFlag(flags, "head-ref");
-      if (!worktreeDir || !headRef) {
-        throw new Error("workspace push requires --worktree and --head-ref");
-      }
       const repo = getStringFlag(flags, "repo");
       const prNumber = getNumberFlag(flags, "pr");
       const runDir = getStringFlag(flags, "run-dir");
+      if (!runDir || !repo || prNumber === undefined || !worktreeDir || !headRef) {
+        throw new UsageError(
+          "workspace push requires --run-dir, --repo, --pr, --worktree, and --head-ref",
+        );
+      }
+
+      const meta = readRunMeta(runDir);
+      if (!meta) {
+        throw new Error(`No run.json found in run directory ${runDir}`);
+      }
+
+      // Use run.json's recorded mode by default; an explicit CLI mode flag can
+      // only tighten it, never weaken it.
       const modeFlag = getBoolFlag(flags, "plan-only")
         ? "plan-only"
         : getBoolFlag(flags, "dry-run")
           ? "dry-run"
           : (getStringFlag(flags, "mode") as ExecutionMode | undefined);
-
-      const detected = await detectRepoFromCwd(process.cwd());
-      const cfg = loadConfig({
-        configPath: getStringFlag(flags, "config"),
-        repo,
-        repoRoot: repo ? repoRootForTarget(detected, repo) : undefined,
-        cliOverrides: modeFlag ? { mode: modeFlag } : undefined,
-      });
-
-      let effectiveMode = cfg.orchestration.mode;
-      if (runDir) {
-        const meta = readRunMeta(runDir);
-        if (!meta) {
-          throw new Error(`No run.json found in run directory ${runDir}`);
-        }
-        effectiveMode = mostRestrictiveMode(effectiveMode, meta.mode);
-      }
+      const effectiveMode = modeFlag
+        ? mostRestrictiveMode(meta.mode, modeFlag)
+        : meta.mode;
 
       if (effectiveMode === "plan-only" || effectiveMode === "dry-run") {
         console.log(
@@ -147,25 +174,61 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
         return;
       }
 
-      if (runDir && repo && prNumber !== undefined) {
-        const state = readPrState(runDir, repo, prNumber);
-        if (state?.diffScope?.forbiddenTouches?.length) {
-          throw new Error(
-            `Refusing to push: forbidden path(s) modified: ${state.diffScope.forbiddenTouches.join(", ")}`,
-          );
-        }
+      const state = readPrState(runDir, repo, prNumber);
+      if (!state) {
+        throw new Error(
+          `Refusing to push: no persisted PR state found in ${runDir} for ${repo}#${prNumber}.`,
+        );
+      }
+      if (!state.headRef) {
+        throw new Error(
+          `Refusing to push: no recorded headRef in state.json for ${repo}#${prNumber}. Run discover --run-dir or workspace prepare --run-dir first.`,
+        );
+      }
+      if (headRef !== state.headRef) {
+        throw new Error(
+          `Refusing to push: --head-ref "${headRef}" does not match recorded PR headRef "${state.headRef}".`,
+        );
+      }
+      if (state.baseRef && headRef === state.baseRef) {
+        throw new Error(
+          `Refusing to push: target branch "${headRef}" matches the PR base branch "${state.baseRef}".`,
+        );
+      }
+
+      const headRes = await defaultCommandRunner("git", ["rev-parse", "HEAD"], {
+        cwd: worktreeDir,
+      });
+      const currentHeadSha = assertCommandOk(
+        "git",
+        ["rev-parse", "HEAD"],
+        headRes,
+      ).trim();
+
+      if (!state.diffScope) {
+        throw new Error(
+          `Refusing to push: no diffScope recorded for ${repo}#${prNumber}. Run workspace diff-scope --run-dir first.`,
+        );
+      }
+      if (state.diffScope.headSha !== currentHeadSha) {
+        throw new Error(
+          `Refusing to push: worktree HEAD (${currentHeadSha}) does not match last checked diffScope.headSha (${state.diffScope.headSha}). Re-run workspace diff-scope --run-dir.`,
+        );
+      }
+      if (state.diffScope.forbiddenTouches.length > 0) {
+        throw new Error(
+          `Refusing to push: forbidden path(s) modified: ${state.diffScope.forbiddenTouches.join(", ")}`,
+        );
       }
 
       const pushed = await pushWorktreeBranch(worktreeDir, headRef, {
         forceWithLease: getBoolFlag(flags, "force-with-lease") ?? false,
       });
 
-      if (runDir && repo && prNumber !== undefined) {
-        upsertPrState(runDir, repo, prNumber, {
-          headSha: pushed.headSha,
-          message: `Pushed ${pushed.headSha.slice(0, 7)} to ${headRef}`,
-        });
-      }
+      upsertPrState(runDir, repo, prNumber, {
+        headSha: pushed.headSha,
+        message: `Pushed ${pushed.headSha.slice(0, 7)} to ${headRef}`,
+      });
 
       console.log(JSON.stringify({ ...pushed, mode: effectiveMode }, null, 2));
       return;
@@ -175,7 +238,7 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
       const repo = getStringFlag(flags, "repo");
       const worktreeDir = getStringFlag(flags, "worktree");
       if (!repo || !worktreeDir) {
-        throw new Error("workspace cleanup requires --repo and --worktree");
+        throw new UsageError("workspace cleanup requires --repo and --worktree");
       }
       await cleanupWorktree(repo, worktreeDir, {
         cacheRoot,
@@ -189,7 +252,9 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
       const worktreeDir = getStringFlag(flags, "worktree");
       const baseSha = getStringFlag(flags, "base-sha");
       if (!worktreeDir || !baseSha) {
-        throw new Error("workspace diff-scope requires --worktree and --base-sha");
+        throw new UsageError(
+          "workspace diff-scope requires --worktree and --base-sha",
+        );
       }
       const repo = getStringFlag(flags, "repo");
       const runDir = getStringFlag(flags, "run-dir");
@@ -205,19 +270,37 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
       const forbidPaths = Array.from(
         new Set([...cfg.policy.forbid_paths, ...explicitForbid]),
       );
+
+      if (runDir && repo && prNumber !== undefined) {
+        const existing = readPrState(runDir, repo, prNumber);
+        const anchoredBase =
+          existing?.worktreeBaseSha ?? existing?.diffScope?.baseSha;
+        if (anchoredBase && baseSha !== anchoredBase) {
+          throw new Error(
+            `--base-sha ${baseSha} does not match recorded base SHA ${anchoredBase} for ${repo}#${prNumber}. ` +
+              "Refusing to advance diff-scope base (pass --run-dir to workspace rebase if you rebased).",
+          );
+        }
+      }
+
       const result = await inspectWorktreeDiff(worktreeDir, baseSha, {
         forbidPaths,
       });
 
       if (runDir && repo && prNumber !== undefined) {
+        const existing = readPrState(runDir, repo, prNumber);
+        // `edited` is monotonic: once edits are recorded on a PR, re-running
+        // diff-scope cannot clear it back to false.
+        const monotonicEdited = Boolean(existing?.edited || result.hasEdits);
         upsertPrState(runDir, repo, prNumber, {
           headSha: result.headSha,
-          edited: result.hasEdits,
+          worktreeBaseSha: existing?.worktreeBaseSha ?? baseSha,
+          edited: monotonicEdited,
           diffScope: {
             baseSha,
             headSha: result.headSha,
             changedFiles: result.changedFiles,
-            hasEdits: result.hasEdits,
+            hasEdits: monotonicEdited,
             forbiddenTouches: result.forbiddenTouches,
             checkedAt: new Date().toISOString(),
           },
@@ -229,6 +312,6 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
     }
 
     default:
-      throw new Error(`Unknown workspace subcommand: ${action}`);
+      throw new UsageError(`Unknown workspace subcommand: ${action}`);
   }
 }

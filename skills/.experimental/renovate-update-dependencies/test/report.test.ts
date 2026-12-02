@@ -210,4 +210,51 @@ describe("generateReport", () => {
     // Self-contained: no external stylesheet/script links
     assert.doesNotMatch(html, /https?:\/\/cdn\./i);
   });
+
+  test("renders dry-run-verified and in-progress PRs and blocks javascript: proof links", () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({
+      stateRoot,
+      mode: "dry-run",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 5,
+      now: new Date("2026-12-02T10:00:00Z"),
+    });
+
+    upsertPrState(runDir, "acme/app", 7, {
+      phase: "dry-run-verified",
+      title: "chore(deps): update eslint to v10",
+      url: "https://github.com/acme/app/pull/7",
+      edited: true,
+      refactorSummary: "Updated flat config",
+      proofFiles: ["javascript:alert(1)", "proof/missing-trace.txt"],
+    });
+    upsertPrState(runDir, "acme/app", 8, {
+      phase: "migrating",
+      title: "chore(deps): update typescript to v6",
+      message: "Still running typecheck",
+    });
+
+    const res = generateReport({
+      runDir,
+      now: new Date("2026-12-02T10:05:00Z"),
+    });
+    assert.equal(res.counts.dryRunVerified, 1);
+    assert.equal(res.counts.inProgress, 1);
+    assert.match(res.scoreboard, /Dry-Run Verified: 1/);
+    assert.match(res.scoreboard, /In Progress: 1/);
+
+    const md = readFileSync(res.mdPath, "utf8");
+    assert.match(md, /## Dry-Run Verified \(Would Merge\)/);
+    assert.match(md, /acme\/app#7/);
+    assert.match(md, /### In Progress \/ Unfinished PRs/);
+    assert.match(md, /acme\/app#8/);
+    assert.doesNotMatch(md, /\]\(javascript:/i);
+
+    const html = readFileSync(res.htmlPath, "utf8");
+    assert.match(html, /Dry-Run Verified \(Would Merge\)/);
+    assert.match(html, /In Progress \/ Unfinished PRs/);
+    assert.doesNotMatch(html, /href="javascript:/i);
+  });
 });

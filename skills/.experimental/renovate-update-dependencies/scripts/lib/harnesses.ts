@@ -481,8 +481,10 @@ export async function invokeHarness(
       : undefined;
 
   let args: string[];
+  let stdinPrompt: string | null = null;
   switch (spec.harness) {
     case "codex":
+      // Pass prompt on stdin via `-` to avoid Linux's 128 KiB single-argv E2BIG limit.
       args = [
         "exec",
         "--dangerously-bypass-approvals-and-sandbox",
@@ -491,10 +493,12 @@ export async function invokeHarness(
         ...(spec.effort ? ["-c", `model_reasoning_effort="${spec.effort}"`] : []),
         "-o",
         codexOutPath!,
-        options.prompt,
+        "-",
       ];
+      stdinPrompt = options.prompt;
       break;
     case "claude":
+      // `claude -p` reads the prompt from stdin when no positional prompt is given.
       args = [
         "-p",
         "--dangerously-skip-permissions",
@@ -504,18 +508,19 @@ export async function invokeHarness(
         sessionId,
         ...(spec.model ? ["--model", spec.model] : []),
         ...(spec.effort ? ["--effort", spec.effort] : []),
-        options.prompt,
       ];
+      stdinPrompt = options.prompt;
       break;
     case "pi":
+      // `pi -p` reads piped stdin when no positional message is passed.
       args = [
         "-p",
         "--session-id",
         `renovate-deps-${sessionId}`,
         ...(spec.model ? ["--model", spec.model] : []),
         ...(spec.effort ? ["--thinking", spec.effort] : []),
-        options.prompt,
       ];
+      stdinPrompt = options.prompt;
       break;
     case "antigravity":
       args = [
@@ -541,18 +546,50 @@ export async function invokeHarness(
     stderr: string;
     exitCode: number;
     timedOut: boolean;
+    spawnError?: string;
   }>((resolve) => {
-    const child = spawn(cliPath, args, {
-      cwd: options.cwd,
-      env: scrubbedEnv,
-      detached: process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(cliPath, args, {
+        cwd: options.cwd,
+        env: scrubbedEnv,
+        detached: process.platform !== "win32",
+        stdio: [stdinPrompt !== null ? "pipe" : "ignore", "pipe", "pipe"],
+      });
+    } catch (err) {
+      const msg = (err as Error).message || String(err);
+      logStream.write(`\n[spawn error] ${msg}\n`);
+      logStream.end(() => {
+        resolve({
+          stdout: "",
+          stderr: msg,
+          exitCode: 1,
+          timedOut: false,
+          spawnError: msg,
+        });
+      });
+      return;
+    }
 
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let settled = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (result: {
+      stdout: string;
+      stderr: string;
+      exitCode: number;
+      timedOut: boolean;
+      spawnError?: string;
+    }) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      logStream.end(() => resolve(result));
+    };
 
     const timer =
       timeoutMs > 0
@@ -571,6 +608,13 @@ export async function invokeHarness(
         : undefined;
     timer?.unref();
 
+    if (stdinPrompt !== null && child.stdin) {
+      child.stdin.on("error", () => {
+        // Child may exit before consuming all of stdin (EPIPE).
+      });
+      child.stdin.end(stdinPrompt, "utf8");
+    }
+
     child.stdout?.on("data", (chunk: Buffer) => {
       const text = chunk.toString("utf8");
       stdout += text;
@@ -583,32 +627,47 @@ export async function invokeHarness(
     });
 
     child.on("error", (err) => {
-      if (timer) clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
       logStream.write(`\n[spawn error] ${err.message}\n`);
-      logStream.end(() => {
-        resolve({ stdout, stderr: stderr || err.message, exitCode: 127, timedOut });
+      finish({
+        stdout,
+        stderr: stderr || err.message,
+        exitCode: 127,
+        timedOut,
+        spawnError: err.message,
       });
     });
 
     child.on("close", (code) => {
-      if (timer) clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
       logStream.write(
         `\n=== exited ${timedOut ? 124 : (code ?? 1)} at ${new Date().toISOString()} ===\n`,
       );
-      logStream.end(() => {
-        resolve({
-          stdout,
-          stderr,
-          exitCode: timedOut ? 124 : (code ?? 1),
-          timedOut,
-        });
+      finish({
+        stdout,
+        stderr,
+        exitCode: timedOut ? 124 : (code ?? 1),
+        timedOut,
       });
     });
   });
 
   const durationMs = Date.now() - startedAt;
+
+  if (execRes.spawnError) {
+    return {
+      ok: false,
+      harness: spec.harness,
+      model: spec.model,
+      effort: spec.effort,
+      cliPath,
+      exitCode: execRes.exitCode,
+      timedOut: false,
+      durationMs,
+      outputText: "",
+      logFile: options.logFile,
+      outputFile: options.outputFile,
+      error: `Failed to spawn ${spec.harness}: ${execRes.spawnError} (see ${options.logFile})`,
+    };
+  }
 
   if (execRes.timedOut) {
     return {

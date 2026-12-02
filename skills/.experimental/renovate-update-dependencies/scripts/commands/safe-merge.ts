@@ -18,6 +18,7 @@ import {
   postPrComment,
   verifyPinnedActionAges,
 } from "../lib/github.ts";
+import { isFullCommitSha, parseVerifierOutput } from "../lib/security.ts";
 import {
   readDiscoveryResult,
   readPrState,
@@ -97,6 +98,7 @@ function checkPersistedVerifierApproval(
   expectedHeadSha: string,
   state: PrStateRecord | null,
 ): { ok: boolean; reason?: string; record?: VerifierRecord } {
+  const targetSha = expectedHeadSha.toLowerCase();
   if (!runDir) {
     return {
       ok: false,
@@ -117,13 +119,13 @@ function checkPersistedVerifierApproval(
       reason: `Blind Verifier verdict is ${record.verdict} (APPROVE required for SHA ${expectedHeadSha}).`,
     };
   }
-  if (record.headSha !== expectedHeadSha) {
+  if (!isFullCommitSha(record.headSha) || record.headSha.toLowerCase() !== targetSha) {
     return {
       ok: false,
       reason: `Blind Verifier approval is required for edited PR at SHA ${expectedHeadSha} (recorded approval is for ${record.headSha}).`,
     };
   }
-  if (state && state.verifierApprovedSha !== expectedHeadSha) {
+  if (state && state.verifierApprovedSha?.toLowerCase() !== targetSha) {
     return {
       ok: false,
       reason: `PR state verifierApprovedSha (${state.verifierApprovedSha ?? "none"}) does not match expected SHA ${expectedHeadSha}.`,
@@ -136,7 +138,39 @@ function checkPersistedVerifierApproval(
       reason: `Blind Verifier markdown artifact missing or empty at ${mdPath}.`,
     };
   }
+  const parsedMd = parseVerifierOutput(readFileSync(mdPath, "utf8"));
+  if (parsedMd.verdict !== "APPROVE") {
+    return {
+      ok: false,
+      reason: `Blind Verifier markdown artifact at ${mdPath} does not contain VERDICT: APPROVE (${parsedMd.error ?? parsedMd.verdict ?? "missing"}).`,
+    };
+  }
+  if (!parsedMd.headSha || parsedMd.headSha.toLowerCase() !== targetSha) {
+    return {
+      ok: false,
+      reason: `Blind Verifier markdown artifact at ${mdPath} HEAD_SHA (${parsedMd.headSha ?? "missing"}) does not match expected SHA ${expectedHeadSha}.`,
+    };
+  }
   return { ok: true, record };
+}
+
+function checkPersistedDiffScope(
+  state: PrStateRecord | null,
+  expectedHeadSha: string,
+  requirePresent: boolean,
+): string | null {
+  if (!state?.diffScope) {
+    return requirePresent
+      ? `Edited PR requires a recorded workspace diff-scope matching SHA ${expectedHeadSha}.`
+      : null;
+  }
+  if (state.diffScope.forbiddenTouches.length > 0) {
+    return `Forbidden path(s) modified in worktree: ${state.diffScope.forbiddenTouches.join(", ")}.`;
+  }
+  if (state.diffScope.headSha.toLowerCase() !== expectedHeadSha.toLowerCase()) {
+    return `Recorded diffScope.headSha (${state.diffScope.headSha}) does not match expected SHA ${expectedHeadSha}; re-run workspace diff-scope --run-dir.`;
+  }
+  return null;
 }
 
 function persistedBaselineForRepo(
@@ -161,7 +195,7 @@ export async function runSafeMerge(
   const runner = rawOptions.runner ?? defaultCommandRunner;
 
   // The run's recorded mode is binding: a dry-run started with
-  // `init-run --mode dry-run` stays a dry-run even if this call omits --dry-run.
+  // `init-run --mode dry-run` stays a dry-run even if this call passes autonomous.
   let mode = rawOptions.mode;
   if (rawOptions.runDir) {
     const meta = readRunMeta(rawOptions.runDir);
@@ -188,17 +222,26 @@ export async function runSafeMerge(
     };
   }
 
-  // Hydrate persisted state from runDir.
-  const state = options.runDir
-    ? readPrState(options.runDir, options.repo, options.prNumber)
-    : null;
-
-  // Gate 0: Reject immediately if persisted diff-scope recorded forbidden path touches.
-  if (state?.diffScope?.forbiddenTouches?.length) {
+  if (!isFullCommitSha(options.expectedHeadSha)) {
     return {
       ...base,
       action: "rejected",
-      reason: `Forbidden path(s) modified in worktree: ${state.diffScope.forbiddenTouches.join(", ")}.`,
+      reason: `Invalid expectedHeadSha "${options.expectedHeadSha}" (expected full 40-character hex commit SHA).`,
+      commentPosted: false,
+    };
+  }
+
+  // Hydrate persisted state from runDir; fail closed if --run-dir was supplied
+  // but no PR state exists (prevents case mismatch or unrecorded PRs from
+  // silently appearing unedited).
+  const state = options.runDir
+    ? readPrState(options.runDir, options.repo, options.prNumber)
+    : null;
+  if (options.runDir && !state) {
+    return {
+      ...base,
+      action: "rejected",
+      reason: `No persisted PR state found in ${options.runDir} for ${options.repo}#${options.prNumber}; run discover --run-dir or emit first.`,
       commentPosted: false,
     };
   }
@@ -210,6 +253,21 @@ export async function runSafeMerge(
       state?.diffScope?.hasEdits ||
       state?.hasExternalCommits,
   );
+
+  // Gate 0: Enforce persisted diff-scope (forbidden paths & exact headSha match).
+  const diffScopeErr = checkPersistedDiffScope(
+    state,
+    options.expectedHeadSha,
+    Boolean(options.runDir && localEdited),
+  );
+  if (diffScopeErr) {
+    return {
+      ...base,
+      action: "rejected",
+      reason: diffScopeErr,
+      commentPosted: false,
+    };
+  }
 
   // Gate 1: Blind Verifier sign-off required on every PR with code/config/test edits.
   if (localEdited && options.requireBlindVerifierOnEdits) {
@@ -246,7 +304,18 @@ export async function runSafeMerge(
   }
 
   // Gate 2: Dry-run never mutates GitHub (no comment, no merge), even if checks would pass.
+  // Persist dry-run-verified phase so report.md/report.html capture dry-run outcomes.
   if (options.mode === "dry-run") {
+    if (options.runDir) {
+      upsertPrState(options.runDir, options.repo, options.prNumber, {
+        phase: "dry-run-verified",
+        headSha: options.expectedHeadSha,
+        edited: localEdited,
+        message: localEdited
+          ? "Dry-run verified (would migrate-merge)"
+          : "Dry-run verified (would merge cleanly)",
+      });
+    }
     return {
       ...base,
       action: "dry-run-verified",
@@ -256,8 +325,8 @@ export async function runSafeMerge(
     };
   }
 
-  // Gate 3: Verify live PR state, exact headSha, external commits, stability-days,
-  // live base-branch baseline CI subtraction, and CI checks.
+  // Gate 3: Verify live PR state, exact headSha, fork status, external commits,
+  // stability-days, live base-branch baseline CI subtraction, and CI checks.
   const fallbackBaseline = persistedBaselineForRepo(
     options.runDir,
     options.repo,
@@ -276,6 +345,10 @@ export async function runSafeMerge(
     commentPosted: false,
   });
 
+  if (live.isCrossRepository) {
+    return reject("Refusing to merge cross-repository fork pull request.");
+  }
+
   if (live.state !== "OPEN") {
     return reject(`PR is not open (state=${live.state}).`);
   }
@@ -284,7 +357,7 @@ export async function runSafeMerge(
     return reject("PR is marked as draft.");
   }
 
-  if (live.headSha !== options.expectedHeadSha) {
+  if (live.headSha.toLowerCase() !== options.expectedHeadSha.toLowerCase()) {
     return reject(
       `Head SHA changed on GitHub (expected ${options.expectedHeadSha}, observed ${live.headSha}). Re-verify before merging.`,
     );
@@ -292,6 +365,16 @@ export async function runSafeMerge(
 
   // Authoritative edited check: combine persisted state with live GitHub commit authors.
   const edited = localEdited || live.hasExternalCommits;
+  if (edited) {
+    const liveDiffErr = checkPersistedDiffScope(
+      state,
+      options.expectedHeadSha,
+      Boolean(options.runDir),
+    );
+    if (liveDiffErr) {
+      return reject(liveDiffErr);
+    }
+  }
   if (edited && options.requireBlindVerifierOnEdits) {
     const verification = checkPersistedVerifierApproval(
       options.runDir,
@@ -495,6 +578,7 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
         "",
         "Gates read persisted state (run.json, state.json, verifier.json, discovery.json) and live",
         "GitHub PR/base-branch status rather than trusting caller-supplied verifier or baseline flags.",
+        "When --mode is omitted, the mode recorded in run.json applies.",
         "",
         "Options:",
         "  --run-dir <path>                Run directory (required; binding mode + verifier/diff state)",
@@ -524,6 +608,11 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
     );
   }
 
+  const meta = readRunMeta(runDir);
+  if (!meta) {
+    throw new Error(`No run.json found in run directory ${runDir}`);
+  }
+
   const modeFlag = getBoolFlag(flags, "plan-only")
     ? "plan-only"
     : getBoolFlag(flags, "dry-run")
@@ -547,6 +636,12 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
     },
   });
 
+  // Honor run.json's mode when no explicit CLI mode flag is passed; an explicit
+  // flag can only tighten it (never escalate a dry-run run to autonomous).
+  const effectiveMode = modeFlag
+    ? mostRestrictiveMode(meta.mode, modeFlag)
+    : meta.mode;
+
   const commentFile = getStringFlag(flags, "comment-file");
   let commentBody: string | undefined;
   if (commentFile) {
@@ -560,7 +655,7 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
     repo,
     prNumber,
     expectedHeadSha,
-    mode: cfg.orchestration.mode,
+    mode: effectiveMode,
     mergeStrategy: cfg.policy.merge_strategy,
     edited: getBoolFlag(flags, "edited") ?? false,
     requireBlindVerifierOnEdits: cfg.policy.require_blind_verifier_on_edits,

@@ -15,6 +15,7 @@ export type PrPhase =
   | "proving"
   | "verifying"
   | "ci-wait"
+  | "dry-run-verified"
   | "merged-clean"
   | "migrated-merged"
   | "ready-for-human-merge"
@@ -31,6 +32,7 @@ export const VALID_PR_PHASES: ReadonlySet<PrPhase> = new Set<PrPhase>([
   "proving",
   "verifying",
   "ci-wait",
+  "dry-run-verified",
   "merged-clean",
   "migrated-merged",
   "ready-for-human-merge",
@@ -322,6 +324,8 @@ export interface PrStateRecord {
   baseRef?: string;
   headSha?: string;
   discoveredHeadSha?: string;
+  /** Recorded base SHA of the ephemeral worktree (from prepare or rebase) used to anchor diff-scope. */
+  worktreeBaseSha?: string;
   phase: PrPhase;
   track?: PrTrack;
   priority?: PrPriority;

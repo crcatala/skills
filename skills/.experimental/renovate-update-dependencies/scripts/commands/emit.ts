@@ -9,7 +9,7 @@ import {
   UsageError,
 } from "../lib/args.ts";
 import { getStateRoot } from "../lib/config.ts";
-import { parseVerifierOutput } from "../lib/security.ts";
+import { isFullCommitSha, parseVerifierOutput } from "../lib/security.ts";
 import {
   formatHoldMarker,
   isValidPrPhase,
@@ -148,11 +148,12 @@ export async function cliEmit(argv: string[]): Promise<void> {
   let verifierRecord: VerifierRecord | undefined;
 
   if (verifierVerdictRaw !== undefined || verifierFileFlag !== undefined) {
-    if (!headSha) {
+    if (!headSha || !isFullCommitSha(headSha)) {
       throw new UsageError(
-        "Recording a verifier verdict requires --head-sha <exact-sha>",
+        "Recording a verifier verdict requires --head-sha <full-40-char-sha>",
       );
     }
+    const normalizedHeadSha = headSha.toLowerCase();
     const normalizedExpected = verifierVerdictRaw
       ? (verifierVerdictRaw
           .toUpperCase()
@@ -187,13 +188,14 @@ export async function cliEmit(argv: string[]): Promise<void> {
         `Verifier verdict mismatch: flag says ${normalizedExpected}, but ${sourceMd} states VERDICT: ${parsed.verdict}`,
       );
     }
-    if (
-      parsed.headSha &&
-      !headSha.toLowerCase().startsWith(parsed.headSha.toLowerCase()) &&
-      !parsed.headSha.toLowerCase().startsWith(headSha.toLowerCase())
-    ) {
+    if (!parsed.headSha || !isFullCommitSha(parsed.headSha)) {
       throw new Error(
-        `Verifier HEAD_SHA mismatch: --head-sha is ${headSha}, but ${sourceMd} reviewed ${parsed.headSha}`,
+        `Invalid verifier output in ${sourceMd}: missing required full 40-character HEAD_SHA line.`,
+      );
+    }
+    if (parsed.headSha.toLowerCase() !== normalizedHeadSha) {
+      throw new Error(
+        `Verifier HEAD_SHA mismatch: --head-sha is ${normalizedHeadSha}, but ${sourceMd} reviewed ${parsed.headSha}`,
       );
     }
 
@@ -208,7 +210,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
 
     verifierRecord = {
       verdict: parsed.verdict,
-      headSha,
+      headSha: normalizedHeadSha,
       harness: verifierHarness,
       ...(verifierModel ? { model: verifierModel } : {}),
       ...(verifierEffort ? { effort: verifierEffort } : {}),
@@ -221,7 +223,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
 
     patch.verifierVerdict = verifierRecord.verdict;
     patch.verifierApprovedSha =
-      verifierRecord.verdict === "APPROVE" ? headSha : null;
+      verifierRecord.verdict === "APPROVE" ? normalizedHeadSha : null;
     patch.verifierHarness = verifierHarness;
     if (verifierModel) patch.verifierModel = verifierModel;
   }

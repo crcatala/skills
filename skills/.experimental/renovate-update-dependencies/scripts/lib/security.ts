@@ -66,6 +66,7 @@ const HARNESS_AUTH_VARS: ReadonlySet<string> = new Set([
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "ANTHROPIC_BASE_URL",
+  "CLAUDE_CODE_OAUTH_TOKEN",
   "OPENAI_API_KEY",
   "OPENAI_BASE_URL",
   "OPENAI_ORG_ID",
@@ -265,6 +266,12 @@ export function detectLifecycleScriptAdditions(
   return findings;
 }
 
+const FULL_SHA_RE = /^[0-9a-f]{40}$/i;
+
+export function isFullCommitSha(value: string | undefined | null): value is string {
+  return typeof value === "string" && FULL_SHA_RE.test(value.trim());
+}
+
 export interface ParsedVerifierOutput {
   verdict: VerifierVerdict | null;
   headSha?: string;
@@ -277,15 +284,17 @@ export interface ParsedVerifierOutput {
  * Parses structured blind Verifier markdown output.
  * Expected format:
  *   VERDICT: APPROVE | CHANGES_REQUESTED
- *   HEAD_SHA: <optional 7-40 hex sha>
+ *   HEAD_SHA: <40-char hex commit sha>
  *   SUMMARY: <optional 1-line summary>
  *   - [blocking|warning|note] path/to/file.ts:42 — description
  *
- * Fails closed (`verdict: null`) if the verdict line is missing or ambiguous.
+ * Fails closed (`verdict: null`) if the verdict line is missing, ambiguous,
+ * or if `HEAD_SHA` is malformed or conflicting.
  */
 export function parseVerifierOutput(text: string): ParsedVerifierOutput {
   const verdictMatches: VerifierVerdict[] = [];
-  let headSha: string | undefined;
+  const headShaMatches: string[] = [];
+  let badHeadSha: string | undefined;
   let summary: string | undefined;
   const findings: VerifierFinding[] = [];
 
@@ -299,11 +308,14 @@ export function parseVerifierOutput(text: string): ParsedVerifierOutput {
       continue;
     }
 
-    const shaMatch = line.match(
-      /^(?:\*\*)?HEAD_SHA(?:\*\*)?\s*:\s*`?([0-9a-fA-F]{7,40})`?\b/i,
-    );
-    if (shaMatch && !headSha) {
-      headSha = shaMatch[1].toLowerCase();
+    const shaLineMatch = line.match(/^(?:\*\*)?HEAD_SHA(?:\*\*)?\s*:\s*`?([^\s`]+)`?/i);
+    if (shaLineMatch) {
+      const candidate = shaLineMatch[1].trim();
+      if (isFullCommitSha(candidate)) {
+        headShaMatches.push(candidate.toLowerCase());
+      } else if (!badHeadSha) {
+        badHeadSha = candidate;
+      }
       continue;
     }
 
@@ -338,6 +350,9 @@ export function parseVerifierOutput(text: string): ParsedVerifierOutput {
   }
 
   const uniqueVerdicts = Array.from(new Set(verdictMatches));
+  const uniqueShas = Array.from(new Set(headShaMatches));
+  const headSha = uniqueShas.length === 1 ? uniqueShas[0] : undefined;
+
   if (uniqueVerdicts.length === 0) {
     return {
       verdict: null,
@@ -354,6 +369,22 @@ export function parseVerifierOutput(text: string): ParsedVerifierOutput {
       summary,
       findings,
       error: `Ambiguous verifier output contains multiple conflicting verdicts: ${uniqueVerdicts.join(", ")}.`,
+    };
+  }
+  if (badHeadSha) {
+    return {
+      verdict: null,
+      summary,
+      findings,
+      error: `Invalid HEAD_SHA "${badHeadSha}" (expected full 40-character hex commit SHA).`,
+    };
+  }
+  if (uniqueShas.length > 1) {
+    return {
+      verdict: null,
+      summary,
+      findings,
+      error: `Ambiguous verifier output contains multiple conflicting HEAD_SHA lines: ${uniqueShas.join(", ")}.`,
     };
   }
 

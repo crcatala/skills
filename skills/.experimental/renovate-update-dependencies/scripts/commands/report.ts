@@ -49,6 +49,7 @@ export interface ReportSummaryCounts {
   mergedTotal: number;
   mergedClean: number;
   migratedMerged: number;
+  dryRunVerified: number;
   readyForHumanMerge: number;
   held: number;
   skipped: number;
@@ -85,6 +86,22 @@ function safeHttpUrl(url: string | undefined): string | null {
     // Reject malformed or javascript: URLs.
   }
   return null;
+}
+
+/**
+ * Allows only safe relative file paths (no URI scheme like `javascript:` or `data:`
+ * and no protocol-relative `//`) or valid `http(s)://` URLs for proof `<a href>`.
+ */
+function safeProofHref(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^https?:\/\//i.test(trimmed)) {
+    return safeHttpUrl(trimmed);
+  }
+  if (trimmed.startsWith("//") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
 }
 
 function escapeMdCell(text: string): string {
@@ -285,6 +302,9 @@ function computeCounts(
     (e) => e.state.phase === "migrated-merged",
   ).length;
   const mergedTotal = mergedClean + migratedMerged;
+  const dryRunVerified = entries.filter(
+    (e) => e.state.phase === "dry-run-verified",
+  ).length;
   const readyForHumanMerge = entries.filter(
     (e) => e.state.phase === "ready-for-human-merge",
   ).length;
@@ -293,25 +313,30 @@ function computeCounts(
   const failed = entries.filter((e) => e.state.phase === "failed").length;
   const inProgress =
     entries.length -
-    (mergedTotal + readyForHumanMerge + held + skipped + failed);
+    (mergedTotal + dryRunVerified + readyForHumanMerge + held + skipped + failed);
 
   const durationLabel = meta
     ? formatDuration(meta.startedAt, meta.finishedAt ?? now.toISOString())
     : "0s";
 
-  const scoreboard =
-    `Merged: ${mergedTotal} (${mergedClean} clean, ${migratedMerged} migrated)` +
-    ` · Ready for Human Merge: ${readyForHumanMerge}` +
-    ` · Held: ${held}` +
-    ` · Skipped: ${skipped}` +
-    ` · Failed: ${failed}` +
-    ` · Duration: ${durationLabel}`;
+  const parts = [
+    `Merged: ${mergedTotal} (${mergedClean} clean, ${migratedMerged} migrated)`,
+    ...(dryRunVerified > 0 ? [`Dry-Run Verified: ${dryRunVerified}`] : []),
+    `Ready for Human Merge: ${readyForHumanMerge}`,
+    `Held: ${held}`,
+    `Skipped: ${skipped}`,
+    `Failed: ${failed}`,
+    ...(inProgress > 0 ? [`In Progress: ${inProgress}`] : []),
+    `Duration: ${durationLabel}`,
+  ];
+  const scoreboard = parts.join(" · ");
 
   return {
     counts: {
       mergedTotal,
       mergedClean,
       migratedMerged,
+      dryRunVerified,
       readyForHumanMerge,
       held,
       skipped,
@@ -344,11 +369,26 @@ export function renderReportMarkdown(
   lines.push("");
 
   const held = entries.filter((e) => e.state.phase === "held");
+  const dryRunVerified = entries.filter(
+    (e) => e.state.phase === "dry-run-verified",
+  );
   const ready = entries.filter((e) => e.state.phase === "ready-for-human-merge");
   const migrated = entries.filter((e) => e.state.phase === "migrated-merged");
   const clean = entries.filter((e) => e.state.phase === "merged-clean");
   const skipped = entries.filter((e) => e.state.phase === "skipped");
   const failed = entries.filter((e) => e.state.phase === "failed");
+  const inProgress = entries.filter(
+    (e) =>
+      ![
+        "held",
+        "dry-run-verified",
+        "ready-for-human-merge",
+        "migrated-merged",
+        "merged-clean",
+        "skipped",
+        "failed",
+      ].includes(e.state.phase),
+  );
   const redBases = collectRedBaseBranches(discovery, entries);
   const scanErrors = (discovery?.repos ?? []).filter((r) => r.error);
 
@@ -391,7 +431,12 @@ export function renderReportMarkdown(
       const s = entry.state;
       const proofs =
         entry.proofItems.length > 0
-          ? entry.proofItems.map((p) => `[${p.label}](${p.relPath})`).join(", ")
+          ? entry.proofItems
+              .map((p) => {
+                const href = safeProofHref(p.relPath);
+                return href ? `[${p.label}](${href})` : p.label;
+              })
+              .join(", ")
           : "—";
       lines.push(
         `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | ${escapeMdCell(s.refactorSummary ?? s.message ?? "Verified & CI-green")} | ${escapeMdCell(verifierBadge(entry))} | ${proofs} |`,
@@ -399,6 +444,30 @@ export function renderReportMarkdown(
     }
   }
   lines.push("");
+
+  if (dryRunVerified.length > 0) {
+    lines.push("## Dry-Run Verified (Would Merge)");
+    lines.push("");
+    lines.push("| PR | Dependency / Title | Would Outcome | Summary | Blind Verifier | Proof |");
+    lines.push("| --- | --- | --- | --- | --- | --- |");
+    for (const entry of dryRunVerified) {
+      const s = entry.state;
+      const proofs =
+        entry.proofItems.length > 0
+          ? entry.proofItems
+              .map((p) => {
+                const href = safeProofHref(p.relPath);
+                return href ? `[${p.label}](${href})` : p.label;
+              })
+              .join(", ")
+          : "—";
+      const wouldOutcome = s.edited ? "migrated-merged" : "merged-clean";
+      lines.push(
+        `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | \`${wouldOutcome}\` | ${escapeMdCell(s.refactorSummary ?? s.message ?? "Dry-run verified")} | ${escapeMdCell(verifierBadge(entry))} | ${proofs} |`,
+      );
+    }
+    lines.push("");
+  }
 
   // 3. Migrated & Merged
   lines.push("## 3. Migrated & Merged");
@@ -412,7 +481,12 @@ export function renderReportMarkdown(
       const s = entry.state;
       const proofs =
         entry.proofItems.length > 0
-          ? entry.proofItems.map((p) => `[${p.label}](${p.relPath})`).join(", ")
+          ? entry.proofItems
+              .map((p) => {
+                const href = safeProofHref(p.relPath);
+                return href ? `[${p.label}](${href})` : p.label;
+              })
+              .join(", ")
           : "—";
       lines.push(
         `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | ${escapeMdCell(s.refactorSummary ?? s.message ?? "Migrated")} | ${escapeMdCell(s.diffStats ?? "—")} | ${escapeMdCell(verifierBadge(entry))} | ${proofs} |`,
@@ -503,11 +577,25 @@ export function renderReportMarkdown(
     lines.push("");
   }
 
+  if (inProgress.length > 0) {
+    lines.push("### In Progress / Unfinished PRs");
+    lines.push("| PR | Title | Phase | Message |");
+    lines.push("| --- | --- | --- | --- |");
+    for (const entry of inProgress) {
+      const s = entry.state;
+      lines.push(
+        `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | \`${s.phase}\` | ${escapeMdCell(s.message ?? "—")} |`,
+      );
+    }
+    lines.push("");
+  }
+
   if (
     redBases.length === 0 &&
     scanErrors.length === 0 &&
     skipped.length === 0 &&
-    failed.length === 0
+    failed.length === 0 &&
+    inProgress.length === 0
   ) {
     lines.push("None.");
     lines.push("");
@@ -529,11 +617,14 @@ function renderProofGalleryHtml(entry: ReportPrEntry): string {
   return `<div class="proofs">${entry.proofItems
     .map((p) => {
       const label = escapeHtml(p.label);
-      const href = escapeHtml(p.relPath);
+      const safeHref = safeProofHref(p.relPath);
       if (p.dataUri) {
-        return `<figure class="thumb"><a href="${href}"><img src="${p.dataUri}" alt="${label}" loading="lazy" /></a><figcaption>${label}</figcaption></figure>`;
+        const img = `<img src="${p.dataUri}" alt="${label}" loading="lazy" />`;
+        return `<figure class="thumb">${safeHref ? `<a href="${escapeHtml(safeHref)}">${img}</a>` : img}<figcaption>${label}</figcaption></figure>`;
       }
-      return `<a class="pill-link" href="${href}">${label}</a>`;
+      return safeHref
+        ? `<a class="pill-link" href="${escapeHtml(safeHref)}">${label}</a>`
+        : `<span class="pill-link">${label}</span>`;
     })
     .join("")}</div>`;
 }
@@ -549,11 +640,26 @@ export function renderReportHtml(
     ? `Renovate Upgrade Report — ${meta.runId}`
     : "Renovate Upgrade Report";
   const held = entries.filter((e) => e.state.phase === "held");
+  const dryRunVerified = entries.filter(
+    (e) => e.state.phase === "dry-run-verified",
+  );
   const ready = entries.filter((e) => e.state.phase === "ready-for-human-merge");
   const migrated = entries.filter((e) => e.state.phase === "migrated-merged");
   const clean = entries.filter((e) => e.state.phase === "merged-clean");
   const skipped = entries.filter((e) => e.state.phase === "skipped");
   const failed = entries.filter((e) => e.state.phase === "failed");
+  const inProgress = entries.filter(
+    (e) =>
+      ![
+        "held",
+        "dry-run-verified",
+        "ready-for-human-merge",
+        "migrated-merged",
+        "merged-clean",
+        "skipped",
+        "failed",
+      ].includes(e.state.phase),
+  );
   const redBases = collectRedBaseBranches(discovery, entries);
   const scanErrors = (discovery?.repos ?? []).filter((r) => r.error);
 
@@ -674,8 +780,31 @@ export function renderReportHtml(
           })
           .join("")}</tbody></table>`;
 
+  const dryRunHtml =
+    dryRunVerified.length === 0
+      ? ""
+      : `<section>
+      <h2>Dry-Run Verified (Would Merge)</h2>
+      <table><thead><tr><th>PR</th><th>Dependency / Title</th><th>Would Outcome</th><th>Summary</th><th>Blind Verifier</th><th>Proof</th></tr></thead><tbody>${dryRunVerified
+          .map(
+            (e) =>
+              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td><code>${e.state.edited ? "migrated-merged" : "merged-clean"}</code></td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "Dry-run verified")}</td><td><span class="badge badge-ok">${escapeHtml(verifierBadge(e))}</span></td><td>${renderProofGalleryHtml(e)}</td></tr>`,
+          )
+          .join("")}</tbody></table>
+    </section>`;
+
+  const inProgressHtml =
+    inProgress.length === 0
+      ? ""
+      : `<h3>In Progress / Unfinished PRs</h3><table><thead><tr><th>PR</th><th>Title</th><th>Phase</th><th>Message</th></tr></thead><tbody>${inProgress
+          .map(
+            (e) =>
+              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td><code>${escapeHtml(e.state.phase)}</code></td><td>${escapeHtml(e.state.message ?? "—")}</td></tr>`,
+          )
+          .join("")}</tbody></table>`;
+
   const section5Empty =
-    !redBaseHtml && !scanErrHtml && !skippedHtml && !failedHtml
+    !redBaseHtml && !scanErrHtml && !skippedHtml && !failedHtml && !inProgressHtml
       ? '<p class="muted">None.</p>'
       : "";
 
@@ -806,10 +935,12 @@ export function renderReportHtml(
     <div class="meta">Mode: <code>${escapeHtml(meta?.mode ?? "unknown")}</code> · ${escapeHtml(scoreboard)}</div>
     <section class="scoreboard" aria-label="Run scoreboard">
       <div class="stat"><span class="val">${counts.mergedTotal}</span><span class="lbl">Merged (${counts.mergedClean} clean, ${counts.migratedMerged} migrated)</span></div>
+      ${counts.dryRunVerified > 0 ? `<div class="stat"><span class="val">${counts.dryRunVerified}</span><span class="lbl">Dry-Run Verified</span></div>` : ""}
       <div class="stat"><span class="val">${counts.readyForHumanMerge}</span><span class="lbl">Ready for Human Merge</span></div>
       <div class="stat"><span class="val">${counts.held}</span><span class="lbl">Held (Decisions Needed)</span></div>
       <div class="stat"><span class="val">${counts.skipped}</span><span class="lbl">Skipped</span></div>
       <div class="stat"><span class="val">${counts.failed}</span><span class="lbl">Failed</span></div>
+      ${counts.inProgress > 0 ? `<div class="stat"><span class="val">${counts.inProgress}</span><span class="lbl">In Progress</span></div>` : ""}
       <div class="stat"><span class="val">${escapeHtml(counts.durationLabel)}</span><span class="lbl">Duration</span></div>
     </section>
   </header>
@@ -825,6 +956,8 @@ export function renderReportHtml(
       ${readyHtml}
     </section>
 
+    ${dryRunHtml}
+
     <section>
       <h2>3. Migrated &amp; Merged</h2>
       ${migratedHtml}
@@ -837,7 +970,7 @@ export function renderReportHtml(
 
     <section>
       <h2>5. Skipped, Red Base Branches &amp; Failed</h2>
-      ${redBaseHtml}${scanErrHtml}${skippedHtml}${failedHtml}${section5Empty}
+      ${redBaseHtml}${scanErrHtml}${skippedHtml}${failedHtml}${inProgressHtml}${section5Empty}
     </section>
   </main>
 </body>

@@ -955,4 +955,105 @@ describe("runDiscover", () => {
     assert.equal(prState?.phase, "skipped");
     assert.equal(prState?.skipReason, "automerge-green");
   });
+
+  test("handles multi-page --slurp PR file lists (>30 files) and fails closed on missing workflow patch", async () => {
+    const sha = "e".repeat(40);
+    const runner: CommandRunner = async (_cmd, args) => {
+      if (args[1] === "repos/acme/app/pulls/15/files") {
+        assert.ok(args.includes("--slurp"));
+        // Simulate 2 paginated pages from `gh api --paginate --slurp`
+        const page1 = Array.from({ length: 30 }, (_, i) => ({
+          filename: `src/file-${i}.ts`,
+          patch: "+const x = 1;",
+        }));
+        const page2 = [
+          {
+            filename: ".github/workflows/ci.yml",
+            patch: `+      - uses: actions/checkout@${sha}`,
+          },
+        ];
+        return { stdout: JSON.stringify([page1, page2]), stderr: "", exitCode: 0 };
+      }
+      if (args[1] === "repos/acme/app/pulls/16/files") {
+        return {
+          stdout: JSON.stringify([[{ filename: ".github/workflows/huge.yml" }]]),
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      return {
+        stdout: JSON.stringify({
+          data: {
+            repository: {
+              object: {
+                oid: sha,
+                committedDate: "2026-11-01T00:00:00Z",
+                associatedPullRequests: { nodes: [] },
+                checkSuites: { nodes: [{ createdAt: "2026-11-01T00:05:00Z" }] },
+              },
+              releases: { nodes: [] },
+            },
+          },
+        }),
+        stderr: "",
+        exitCode: 0,
+      };
+    };
+
+    const slurped = await verifyPinnedActionAges("acme/app", 15, 7, {
+      runner,
+      now: new Date("2026-12-02T10:00:00Z"),
+    });
+    assert.equal(slurped.length, 1);
+    assert.equal(slurped[0].meetsAge, true);
+
+    const missingPatch = await verifyPinnedActionAges("acme/app", 16, 7, {
+      runner,
+      now: new Date("2026-12-02T10:00:00Z"),
+    });
+    assert.equal(missingPatch.length, 1);
+    assert.equal(missingPatch[0].meetsAge, false);
+    assert.match(missingPatch[0].error ?? "", /no diff patch/);
+  });
+
+  test("excludes cross-repository fork PRs and ignores spoofed git author names", async () => {
+    const forkPr = {
+      ...renovatePr(21, "chore(deps): spoofed fork PR"),
+      isCrossRepository: true,
+    };
+    const spoofedCommitPr = {
+      ...renovatePr(22, "chore(deps): update foo to v2"),
+      autoMergeRequest: null,
+      commits: {
+        nodes: [
+          {
+            commit: {
+              oid: "2".repeat(40),
+              // Spoofed display name containing "renovate", but no linked renovate login!
+              author: { user: null, name: "renovate[bot]" },
+              statusCheckRollup: { contexts: { nodes: [] } },
+            },
+          },
+        ],
+      },
+    };
+    const payload = repoPayload([forkPr, spoofedCommitPr]);
+    const runner: CommandRunner = async (cmd, args) => {
+      if (cmd === "git") return { stdout: "", stderr: "not a git repo", exitCode: 128 };
+      if (args[1] === "graphql") return { stdout: payload, stderr: "", exitCode: 0 };
+      if (args[1]?.endsWith("/files")) return { stdout: "[]", stderr: "", exitCode: 0 };
+      throw new Error(`Unexpected command: ${cmd} ${args.join(" ")}`);
+    };
+
+    const result = await runDiscover({
+      repo: "acme/app",
+      env: { XDG_CONFIG_HOME: mkTemp(), RENOVATE_UPDATE_DEPENDENCIES_STATE_DIR: mkTemp() },
+      runner,
+    });
+    assert.deepEqual(
+      result.repos[0].prs.map((p) => p.number),
+      [22],
+    );
+    assert.equal(result.repos[0].prs[0].hasExternalCommits, true);
+  });
 });

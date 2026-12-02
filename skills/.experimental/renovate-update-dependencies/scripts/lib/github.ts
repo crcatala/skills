@@ -811,6 +811,7 @@ export async function verifyPinnedActionAges(
     "api",
     `repos/${repo}/pulls/${prNumber}/files`,
     "--paginate",
+    "--slurp",
   ]);
   if (filesRes.exitCode !== 0) {
     return unverified(
@@ -822,19 +823,37 @@ export async function verifyPinnedActionAges(
   try {
     const parsed = JSON.parse(filesRes.stdout);
     if (!Array.isArray(parsed)) throw new Error("expected a JSON array");
-    files = parsed;
+    // `--paginate --slurp` returns an array of per-page arrays (`[[...], [...]]`);
+    // accept both slurped pages and flat arrays (used by unit mocks).
+    files =
+      parsed.length > 0 && parsed.every((page) => Array.isArray(page))
+        ? (parsed as Array<Array<{ filename?: string; patch?: string }>>).flat()
+        : (parsed as Array<{ filename?: string; patch?: string }>);
   } catch (err) {
     return unverified(`Unable to parse pull request files: ${(err as Error).message}`);
   }
 
-  const pinnedRefs = files
-    .filter(
-      (f) =>
-        typeof f.filename === "string" &&
-        f.filename.startsWith(".github/workflows/") &&
-        typeof f.patch === "string",
-    )
-    .flatMap((f) => extractPinnedActionsFromPatch(f.filename!, f.patch!));
+  const workflowFiles = files.filter(
+    (f) => typeof f.filename === "string" && f.filename.startsWith(".github/workflows/"),
+  );
+  const missingPatchWorkflows = workflowFiles.filter(
+    (f) => typeof f.patch !== "string",
+  );
+  if (missingPatchWorkflows.length > 0) {
+    return missingPatchWorkflows.map((f) => ({
+      workflowPath: f.filename!,
+      uses: "(workflow patch omitted by GitHub API)",
+      actionRepo: "",
+      sha: "",
+      minAgeDays,
+      meetsAge: false,
+      error: `Workflow file ${f.filename} has no diff patch from GitHub API; cannot verify pinned Action ages.`,
+    }));
+  }
+
+  const pinnedRefs = workflowFiles.flatMap((f) =>
+    extractPinnedActionsFromPatch(f.filename!, f.patch!),
+  );
 
   const fetchActionAge = (
     actionRepo: string,
@@ -1017,6 +1036,7 @@ query($owner: String!, $name: String!) {
         url
         body
         isDraft
+        isCrossRepository
         headRefName
         baseRefName
         baseRef {
@@ -1117,6 +1137,7 @@ interface GraphQlRepoResponse {
           url: string;
           body: string;
           isDraft: boolean;
+          isCrossRepository?: boolean;
           headRefName: string;
           baseRefName: string;
           baseRef?: { branchProtectionRule?: RawBranchProtection | null } | null;
@@ -1154,12 +1175,11 @@ function hasNonRenovateCommit(
     };
   }>,
 ): boolean {
+  // Match strictly on GitHub-verified linked account logins; git author display
+  // names are user-controlled and easily spoofed.
   return commitNodes.some((c) => {
     const login = (c.commit?.author?.user?.login ?? "").toLowerCase();
-    const authorName = (c.commit?.author?.name ?? "").toLowerCase();
-    if (login && RENOVATE_AUTHORS.has(login)) return false;
-    if (authorName.includes("renovate")) return false;
-    return Boolean(login || authorName);
+    return !(login && RENOVATE_AUTHORS.has(login));
   });
 }
 
@@ -1225,6 +1245,9 @@ export async function discoverRepoPrs(
 
   const prs: DiscoveredPr[] = [];
   for (const node of repository.pullRequests?.nodes ?? []) {
+    if (node.isCrossRepository) {
+      continue;
+    }
     const author = node.author?.login ?? "";
     if (!isRenovatePr({ author, headRefName: node.headRefName })) {
       continue;
@@ -1482,6 +1505,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       number
       state
       isDraft
+      isCrossRepository
       baseRefName
       baseRef {
         target {
@@ -1568,6 +1592,7 @@ export interface PrLiveStatus {
   state: string;
   baseRef: string;
   isDraft: boolean;
+  isCrossRepository: boolean;
   headSha: string;
   mergeable: string;
   mergeStateStatus: string;
@@ -1607,6 +1632,7 @@ export async function fetchPrLiveStatus(
         pullRequest?: {
           state: string;
           isDraft: boolean;
+          isCrossRepository?: boolean;
           baseRefName: string;
           baseRef?: {
             target?: {
@@ -1683,6 +1709,7 @@ export async function fetchPrLiveStatus(
     state: pr.state,
     baseRef: pr.baseRefName,
     isDraft: pr.isDraft,
+    isCrossRepository: Boolean(pr.isCrossRepository),
     headSha: pr.headRefOid,
     mergeable: pr.mergeable,
     mergeStateStatus: pr.mergeStateStatus,
