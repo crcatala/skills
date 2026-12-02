@@ -1,7 +1,7 @@
 ---
 name: prune-dependencies
 description: "Periodic dependency-reduction audit for any language or stack: inventories a repository's direct dependencies, measures how much of each is actually used, classifies each as remove, replace with a native API, swap, inline, vendor, trim unused framework parts, move to a narrower group, keep, or never-home-roll, researches ambiguous candidates, and, for the ones the user picks, produces one behavior-preserving draft PR per dependency with characterization tests, a blind verifier and proof. Asks whether a dependency should exist at all; not for upgrading dependencies or handling Renovate/Dependabot PRs."
-compatibility: "Requires git. Draft PRs need the gh CLI (authenticated) and network access. Ecosystem tools (Knip, deptry, go mod, bundler, …) are used when present and never required."
+compatibility: "Requires git. The bundled lockfile helper needs python3 3.11+ (standard library only). Draft PRs need the gh CLI (authenticated) and network access. Ecosystem tools (Knip, deptry, go mod, bundler, …) are used when present and never required."
 disable-model-invocation: true
 argument-hint: "[--audit-only] [--here] [--max-candidates N] [--parallel N] [--ledger-dir PATH] [notes]"
 ---
@@ -27,12 +27,13 @@ Reference playbooks (read the one for a step before doing it):
 ## Requirements
 
 ```bash
-git --version && gh auth status
+git --version && gh auth status && python3 -c 'import sys; assert sys.version_info >= (3, 11)'
 ```
 
 `git` is required. `gh` (authenticated) is required only to open draft PRs; if
 it is missing, run the audit and stop at the gate with a note. Never install
-system packages. Ecosystem tools are optional accelerators: use them if they are
+system packages. Without python3 3.11+, compute weights by reading lockfiles by
+hand (slower; say so in the report). Ecosystem tools are optional accelerators: use them if they are
 already available or runnable without changing the repo, and fall back to the
 generic method otherwise.
 
@@ -110,21 +111,37 @@ Follow `references/ecosystems.md`:
    and say so in the report.
 2. List direct dependencies grouped by role: runtime, dev/test, build/tooling,
    optional/peer.
-3. For each, record: used surface (symbols/APIs used, call-site count, files),
-   implicit usage (config, scripts, CI, autoload, plugins, binaries),
-   transitive and exclusive counts, the published runtime closure if the
-   project is published to a registry, install scripts/native code, the
-   source (registry, git, path/URL) and the version in use.
-4. **Why is it here?** For every dependency with no usage found, or an unclear
+3. **Weight, source and version** come from the bundled lockfile helper,
+   which reads lockfiles only (never runs project code). Run it once per
+   lockfile and save the output to the run dir:
+
+   ```bash
+   python3 -I {baseDir}/scripts/lockweight.py <run-dir>/audit/<lockfile> [--workspace DIR] > <run-dir>/weight-<lockfile>.md
+   ```
+
+   It supports `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`,
+   `uv.lock`, `poetry.lock`, `Gemfile.lock` and `go.mod` (Go also needs
+   `go mod graph > <run-dir>/go-graph.txt` and `--go-graph <run-dir>/go-graph.txt`).
+   For each direct dependency it reports role, version, source (registry,
+   git with branch, path, url), closure, exclusive count and install-script
+   packages where the lockfile records them, plus the runtime closure
+   (production install, or what users of a published package install).
+   For other lockfiles, or if python3 3.11+ is missing, read the lockfile by
+   hand as described in `references/ecosystems.md`.
+4. For each direct dependency, record with that: used surface (symbols/APIs
+   used, call-site count, files), implicit usage (config, scripts, CI,
+   autoload, plugins, binaries), and install scripts/native code the helper
+   cannot see.
+5. **Why is it here?** For every dependency with no usage found, or an unclear
    reason to exist, read comments next to it in the manifest and find the
    commit that added it: `git log --format='%h %ad %s' -S'<name>' -- <manifest>`.
    A stated reason (a security pin, a deliberately declared transitive import)
    changes the verdict; record it.
-5. **Framework components.** Where a meta-package loads optional parts (Rails
+6. **Framework components.** Where a meta-package loads optional parts (Rails
    frameworks in `config/application.rb`, Django `INSTALLED_APPS`, Spring
    starters, Nest/Next modules), list which parts are loaded and whether the
    app uses each (`references/ecosystems.md`).
-6. Run optional accelerators that are audit-safe (`references/ecosystems.md`,
+7. Run optional accelerators that are audit-safe (`references/ecosystems.md`,
    "Audit safety") and record their output as evidence. Ask before running one
    that executes project code; run it only in the audit worktree with
    lifecycle scripts disabled. Disagreement between a tool and the usage

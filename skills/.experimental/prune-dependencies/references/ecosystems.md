@@ -57,11 +57,16 @@ project code.
    only, which is what users install. A runtime dependency can look free in
    the repo because dev tools share its packages while still adding many
    packages for users. Note install scripts / compiled extensions, and
-   measure installed or bundled size if cheap. Lockfile formats to expect:
+   measure installed or bundled size if cheap. `scripts/lockweight.py`
+   computes all of this for the formats below; read a lockfile by hand only
+   for other formats. Lockfile formats to expect:
    pnpm v9 (may hold several YAML documents; the project graph is the one
    with `importers` and `snapshots`), npm `package-lock.json` v3 (`packages`
    keyed by `node_modules/...` path), `uv.lock`/`poetry.lock` (TOML),
-   `Gemfile.lock` (indented specs under `GEM`/`GIT`), `go.sum` with `go mod graph`.
+   `Gemfile.lock` (indented specs under `GEM`/`GIT`), Yarn v1 and Berry
+   `yarn.lock`, `bun.lock` (JSON with trailing commas; `bun.lockb` is binary),
+   and `go.mod` with `go mod graph`. Environment markers in Python lockfiles
+   are not evaluated, so platform-only packages count toward closures.
 7. **Source.** Registry, git (branch, tag or commit), path or URL. A git
    source tracking a branch bypasses registry advisories, audit tools such as
    bundler-audit, and release-age cooldowns; check whether the same package
