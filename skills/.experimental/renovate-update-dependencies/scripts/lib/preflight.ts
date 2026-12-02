@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getCacheRoot } from "./config.ts";
@@ -12,17 +13,22 @@ import {
 } from "./harnesses.ts";
 import { buildScrubbedEnv } from "./security.ts";
 import { withFileLock, writeJsonAtomic } from "./state.ts";
-import type { AgentRoleConfig, RunAgentRecord, SpawnRole } from "./types.ts";
+import type { AgentRoleConfig, HarnessName, RunAgentRecord, SpawnRole } from "./types.ts";
 
 /**
  * Agent preflight in two layers:
  *
- * 1. Free checks (no inference): CLI present, signed in, and — where the CLI
- *    can tell us — model and effort valid. Run on every check.
+ * 1. Free checks (no inference), every time: CLI present and signed in
+ *    (a definite "signed out" blocks), and model/effort compared against
+ *    whatever list the CLI exposes. The lists can be stale or incomplete
+ *    (custom providers, fuzzy selectors), so a mismatch never blocks on its
+ *    own: it is a *suspect* that forces an uncached live probe to decide.
  * 2. A live probe (one tiny real request) proves what the free checks cannot:
- *    plan entitlement, quota, and Claude models. Its success is cached per
- *    harness/model/effort/CLI path+version for PROBE_CACHE_TTL_MS, so it only
- *    repeats after a settings change, a CLI update, or expiry.
+ *    plan entitlement, quota, and Claude models. A pass is cached per
+ *    harness/model/effort/CLI path+version/sign-in fingerprint for
+ *    PROBE_CACHE_TTL_MS, so it only repeats after a settings change, a CLI
+ *    update, a different sign-in, a suspect, or expiry. A failed probe evicts
+ *    any cached pass for the same key.
  */
 
 /** Effort values Claude Code accepts (it silently ignores anything else). */
@@ -46,15 +52,21 @@ export interface AgentCheckResult extends HarnessReadiness {
   preflight: RunAgentRecord["preflight"];
   /** When the live probe that this result relies on succeeded. */
   probedAt?: string;
-  /** Informational limits of the free checks (e.g. Claude has no model list). */
+  /** Limits or unconfirmed findings of the free checks. */
   notes?: string[];
   /** Models the CLI reported serving the live probe (Claude), from this or a cached probe. */
   resolvedModels?: string[];
 }
 
-interface OfflineCheck {
+export interface OfflineCheck {
+  /** Definite failures (e.g. signed out); block without a probe. */
   problems: string[];
+  /** List mismatches the CLI may still accept; a live probe decides. */
+  suspects: string[];
+  /** Informational: what the free checks could not determine. */
   notes: string[];
+  /** Hashed sign-in identity, part of the probe cache key. */
+  authFingerprint: string;
 }
 
 function firstLine(text: string): string {
@@ -65,6 +77,25 @@ function firstLine(text: string): string {
       .map((l) => l.trim())
       .find((l) => l.length > 0) ?? ""
   );
+}
+
+function fingerprint(parts: unknown[]): string {
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 16);
+}
+
+/** Hash of a secret's value, so switching keys changes the fingerprint without storing the key. */
+function secretTag(value: string | undefined): string {
+  return value ? createHash("sha256").update(value).digest("hex").slice(0, 12) : "";
+}
+
+function couldNotRun(res: { exitCode: number; timedOut: boolean }): boolean {
+  return res.timedOut || res.exitCode === 124 || res.exitCode === 127;
+}
+
+function checkFailureNote(command: string, res: { timedOut: boolean; exitCode: number }, timeoutMs: number): string {
+  return res.timedOut || res.exitCode === 124
+    ? `\`${command}\` timed out after ${Math.round(timeoutMs / 1000)}s; sign-in is left to the live probe.`
+    : `\`${command}\` could not run (exit ${res.exitCode}); sign-in is left to the live probe.`;
 }
 
 interface CodexCatalogModel {
@@ -110,24 +141,33 @@ async function offlineCheckCodex(
   timeoutMs: number,
 ): Promise<OfflineCheck> {
   const problems: string[] = [];
+  const suspects: string[] = [];
   const notes: string[] = [];
 
   const login = await runProcessCapture(cliPath, ["login", "status"], { env, timeoutMs });
-  if (login.exitCode !== 0) {
+  if (couldNotRun(login)) {
+    notes.push(checkFailureNote("codex login status", login, timeoutMs));
+  } else if (login.exitCode !== 0) {
     const detail = firstLine(`${login.stderr}\n${login.stdout}`);
     problems.push(
       `codex is not signed in${detail ? ` (${detail})` : ""}. Run \`codex login\`.`,
     );
   }
+  const authFingerprint = fingerprint([
+    "codex",
+    login.exitCode === 0 ? firstLine(`${login.stdout}\n${login.stderr}`) : "",
+    secretTag(env.OPENAI_API_KEY),
+    secretTag(env.CODEX_API_KEY),
+  ]);
 
-  if (!spec.model && !spec.effort) return { problems, notes };
+  if (!spec.model && !spec.effort) return { problems, suspects, notes, authFingerprint };
 
   const catalog = await readCodexCatalog(cliPath, env, timeoutMs);
   if (!catalog) {
     notes.push(
       "Could not read `codex debug models`; model and effort are left to the live probe.",
     );
-    return { problems, notes };
+    return { problems, suspects, notes, authFingerprint };
   }
 
   const model = spec.model ? catalog.find((m) => m.slug === spec.model) : undefined;
@@ -136,7 +176,7 @@ async function offlineCheckCodex(
       .filter((m) => m.visibility !== "hide")
       .map((m) => m.slug)
       .join(", ");
-    problems.push(
+    suspects.push(
       `model "${spec.model}" is not in codex's model catalog${listed ? ` (listed: ${listed})` : ""}.`,
     );
   }
@@ -146,13 +186,13 @@ async function offlineCheckCodex(
       ? model.supportedEfforts
       : Array.from(new Set(catalog.flatMap((m) => m.supportedEfforts)));
     if (allowed.length > 0 && !allowed.includes(spec.effort)) {
-      problems.push(
-        `effort "${spec.effort}" is not supported${model ? ` by ${model.slug}` : " by any codex model"} (supported: ${allowed.join(", ")}).`,
+      suspects.push(
+        `effort "${spec.effort}" is not listed${model ? ` for ${model.slug}` : " for any codex model"} (listed: ${allowed.join(", ")}).`,
       );
     }
   }
 
-  return { problems, notes };
+  return { problems, suspects, notes, authFingerprint };
 }
 
 async function offlineCheckClaude(
@@ -162,33 +202,45 @@ async function offlineCheckClaude(
   timeoutMs: number,
 ): Promise<OfflineCheck> {
   const problems: string[] = [];
+  const suspects: string[] = [];
   const notes: string[] = [];
+  const keyParts = [secretTag(env.ANTHROPIC_API_KEY), secretTag(env.CLAUDE_CODE_OAUTH_TOKEN)];
+  let identity: unknown[] = [];
 
-  const hasKey = Boolean(env.ANTHROPIC_API_KEY || env.CLAUDE_CODE_OAUTH_TOKEN);
-  if (!hasKey) {
+  if (env.ANTHROPIC_API_KEY || env.CLAUDE_CODE_OAUTH_TOKEN) {
+    identity = ["env-credential"];
+  } else {
     const status = await runProcessCapture(cliPath, ["auth", "status"], { env, timeoutMs });
-    let loggedIn: boolean | undefined;
+    let parsed: { loggedIn?: boolean; authMethod?: string; apiProvider?: string; orgId?: string } | undefined;
     try {
-      loggedIn = (JSON.parse(status.stdout) as { loggedIn?: boolean }).loggedIn;
+      parsed = JSON.parse(status.stdout);
     } catch {
-      loggedIn = undefined;
+      parsed = undefined;
     }
-    if (loggedIn === false || (loggedIn === undefined && status.exitCode !== 0)) {
+    if (couldNotRun(status)) {
+      notes.push(checkFailureNote("claude auth status", status, timeoutMs));
+    } else if (parsed?.loggedIn === false || (!parsed && status.exitCode !== 0)) {
       problems.push("claude is not signed in. Run `claude auth login`.");
-    } else if (loggedIn === undefined) {
+    } else if (!parsed) {
       notes.push("Could not read `claude auth status`; sign-in is left to the live probe.");
     }
+    identity = [parsed?.authMethod ?? "", parsed?.apiProvider ?? "", parsed?.orgId ?? ""];
   }
 
   if (spec.effort && !(CLAUDE_EFFORTS as readonly string[]).includes(spec.effort)) {
-    problems.push(
-      `effort "${spec.effort}" is not a Claude Code effort level (supported: ${CLAUDE_EFFORTS.join(", ")}).`,
+    suspects.push(
+      `effort "${spec.effort}" is not a known Claude Code effort level (known: ${CLAUDE_EFFORTS.join(", ")}).`,
     );
   }
   if (spec.model) {
     notes.push("Claude Code has no model list; the live probe checks the model.");
   }
-  return { problems, notes };
+  return {
+    problems,
+    suspects,
+    notes,
+    authFingerprint: fingerprint(["claude", ...identity, ...keyParts]),
+  };
 }
 
 /** Splits pi's `provider/id:thinking` model shorthand. */
@@ -209,19 +261,21 @@ async function offlineCheckPi(
   env: Record<string, string>,
   timeoutMs: number,
 ): Promise<OfflineCheck> {
-  const problems: string[] = [];
+  const suspects: string[] = [];
   const notes: string[] = [];
   const { id, thinking } = spec.model ? splitPiModel(spec.model) : { id: undefined, thinking: undefined };
 
   for (const level of [spec.effort, thinking]) {
     if (level && !(PI_THINKING_LEVELS as readonly string[]).includes(level)) {
-      problems.push(
-        `thinking level "${level}" is not valid for pi (supported: ${PI_THINKING_LEVELS.join(", ")}).`,
+      suspects.push(
+        `thinking level "${level}" is not a known pi level (known: ${PI_THINKING_LEVELS.join(", ")}).`,
       );
     }
   }
 
   if (id) {
+    // pi's --model takes a pattern or an ID; its own search is fuzzy, so any
+    // row it returns for the pattern counts. No rows is only a suspect.
     const search = id.includes("/") ? id.slice(id.indexOf("/") + 1) : id;
     const res = await runProcessCapture(cliPath, ["--list-models", search], {
       env,
@@ -230,22 +284,24 @@ async function offlineCheckPi(
     if (res.exitCode !== 0) {
       notes.push("Could not run `pi --list-models`; the model is left to the live probe.");
     } else {
-      const found = res.stdout
+      const rows = res.stdout
         .split("\n")
         .map((l) => l.trim().split(/\s+/))
-        .filter((cols) => cols.length >= 2 && cols[0] !== "provider")
-        .some(([provider, model]) => id === model || id === `${provider}/${model}`);
+        .filter((cols) => cols.length >= 2 && cols[0] !== "provider" && !/^no$/i.test(cols[0]));
+      const providerPrefix = id.includes("/") ? id.slice(0, id.indexOf("/")) : undefined;
+      const found = rows.some(([provider]) => !providerPrefix || provider === providerPrefix);
       if (!found) {
-        problems.push(
-          `model "${id}" is not listed by \`pi --list-models\` (unknown, or its provider is not configured).`,
+        suspects.push(
+          `\`pi --list-models ${search}\` lists no${providerPrefix ? ` ${providerPrefix}` : ""} model matching "${id}". It may be unknown, or its provider's API key may be missing — note that the skill removes most secret environment variables before running harnesses.`,
         );
       }
     }
   }
-  return { problems, notes };
+  // pi has no sign-in status command; provider auth is left to the live probe.
+  return { problems: [], suspects, notes, authFingerprint: fingerprint(["pi"]) };
 }
 
-/** Free (no-inference) validation of sign-in, model, and effort for one spec. */
+/** Free (no-inference) checks of sign-in, model, and effort for one spec. */
 export async function offlineCheckHarness(
   spec: HarnessSpec,
   cliPath: string,
@@ -262,7 +318,7 @@ export async function offlineCheckHarness(
       return offlineCheckPi(spec, cliPath, scrubbed, timeoutMs);
     default:
       // Antigravity sign-in is already checked by checkHarnessReadiness (`models`).
-      return { problems: [], notes: [] };
+      return { problems: [], suspects: [], notes: [], authFingerprint: fingerprint([spec.harness]) };
   }
 }
 
@@ -279,8 +335,20 @@ export function probeCachePath(env: NodeJS.ProcessEnv = process.env): string {
   return join(getCacheRoot(env), "preflight-probes.json");
 }
 
-function probeCacheKey(spec: HarnessSpec, cliPath: string, cliVersion: string): string {
-  return JSON.stringify([spec.harness, spec.model ?? "", spec.effort ?? "", cliPath, cliVersion]);
+function probeCacheKey(
+  spec: HarnessSpec,
+  cliPath: string,
+  cliVersion: string,
+  authFingerprint: string,
+): string {
+  return JSON.stringify([
+    spec.harness,
+    spec.model ?? "",
+    spec.effort ?? "",
+    cliPath,
+    cliVersion,
+    authFingerprint,
+  ]);
 }
 
 function readProbeCache(path: string): Record<string, ProbeCacheEntry> {
@@ -306,13 +374,15 @@ function lookupProbeCache(
   return Number.isFinite(age) && age >= 0 && age < PROBE_CACHE_TTL_MS ? entry : null;
 }
 
-function storeProbeCache(
+/** Stores a passing probe (`entry`), or evicts the key after a failed one (`null`). */
+function updateProbeCache(
   env: NodeJS.ProcessEnv,
   key: string,
-  entry: ProbeCacheEntry,
+  entry: ProbeCacheEntry | null,
   now: Date,
 ): void {
   const path = probeCachePath(env);
+  if (!entry && !existsSync(path)) return;
   try {
     withFileLock(`${path}.lock`, () => {
       const cache = readProbeCache(path);
@@ -320,7 +390,8 @@ function storeProbeCache(
         const age = now.getTime() - Date.parse(v?.passedAt ?? "");
         if (!Number.isFinite(age) || age >= PROBE_CACHE_TTL_MS) delete cache[k];
       }
-      cache[key] = entry;
+      if (entry) cache[key] = entry;
+      else delete cache[key];
       writeJsonAtomic(path, cache);
     });
   } catch {
@@ -332,11 +403,18 @@ function storeProbeCache(
 // Per-spec check and per-run orchestration
 // ---------------------------------------------------------------------------
 
+function resolveCheckTimeoutMs(env: NodeJS.ProcessEnv, override?: number): number {
+  if (override !== undefined) return override;
+  const fromEnv = Number(env.RENOVATE_UPDATE_DEPENDENCIES_CHECK_TIMEOUT);
+  return Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv * 1000 : 30_000;
+}
+
 /**
  * Checks one agent spec. `live`:
  * - `always`: free checks, then a live probe (refreshes the cache on success).
- * - `cached`: free checks, then a live probe only without a fresh cached pass.
- * - `never`: free checks only.
+ * - `cached`: free checks, then a live probe unless a fresh cached pass exists
+ *   and the free checks raised no suspects.
+ * - `never`: free checks only; suspects are reported as unconfirmed notes.
  */
 export async function checkAgentSpec(
   spec: HarnessSpec,
@@ -350,11 +428,9 @@ export async function checkAgentSpec(
 ): Promise<AgentCheckResult> {
   const env = options.env ?? process.env;
   const now = options.now ?? new Date();
+  const checkTimeoutMs = resolveCheckTimeoutMs(env, options.checkTimeoutMs);
 
-  const readiness = await checkHarnessReadiness(spec, {
-    env,
-    checkTimeoutMs: options.checkTimeoutMs,
-  });
+  const readiness = await checkHarnessReadiness(spec, { env, checkTimeoutMs });
   if (spec.harness === "native") {
     return { ...readiness, preflight: "native" };
   }
@@ -362,32 +438,38 @@ export async function checkAgentSpec(
     return { ...readiness, preflight: "failed" };
   }
 
-  const cliVersion = await getCliVersion(spec.harness, readiness.cliPath, env);
+  const cliVersion = await getCliVersion(spec.harness, readiness.cliPath, env, checkTimeoutMs);
   const base = { ...readiness, ...(cliVersion ? { cliVersion } : {}) };
 
-  const offline = await offlineCheckHarness(spec, readiness.cliPath, env);
-  const notes = offline.notes.length > 0 ? { notes: offline.notes } : {};
+  const offline = await offlineCheckHarness(spec, readiness.cliPath, env, checkTimeoutMs);
   if (offline.problems.length > 0) {
     return {
       ...base,
-      ...notes,
+      ...(offline.notes.length > 0 ? { notes: offline.notes } : {}),
       ready: false,
-      problem: offline.problems.join(" "),
+      problem: [...offline.problems, ...offline.suspects].join(" "),
       preflight: "failed",
     };
   }
+
   if (options.live === "never") {
-    return { ...base, ...notes, preflight: "offline" };
+    const notes = [
+      ...offline.suspects.map((s) => `Unconfirmed (live probe skipped): ${s}`),
+      ...offline.notes,
+    ];
+    return { ...base, ...(notes.length > 0 ? { notes } : {}), preflight: "offline" };
   }
 
   // Without a version we cannot tell when the CLI changes, so never trust a cached pass.
-  const key = cliVersion ? probeCacheKey(spec, readiness.cliPath, cliVersion) : null;
-  if (options.live === "cached" && key) {
+  const key = cliVersion
+    ? probeCacheKey(spec, readiness.cliPath, cliVersion, offline.authFingerprint)
+    : null;
+  if (options.live === "cached" && key && offline.suspects.length === 0) {
     const hit = lookupProbeCache(env, key, now);
     if (hit) {
       return {
         ...base,
-        ...notes,
+        ...(offline.notes.length > 0 ? { notes: offline.notes } : {}),
         preflight: "cached",
         probedAt: hit.passedAt,
         ...(hit.resolvedModels ? { resolvedModels: hit.resolvedModels } : {}),
@@ -398,14 +480,22 @@ export async function checkAgentSpec(
   const probed = await probeHarness(spec, {
     env,
     timeoutMs: options.probeTimeoutMs,
-    checkTimeoutMs: options.checkTimeoutMs,
+    checkTimeoutMs,
   });
   if (!probed.ready) {
-    return { ...base, ...probed, ...notes, preflight: "failed" };
+    if (key) updateProbeCache(env, key, null, now);
+    return {
+      ...base,
+      ...probed,
+      ...(offline.notes.length > 0 ? { notes: offline.notes } : {}),
+      problem: [probed.problem, ...offline.suspects].filter(Boolean).join(" "),
+      preflight: "failed",
+    };
   }
+
   const probedAt = now.toISOString();
   if (key) {
-    storeProbeCache(
+    updateProbeCache(
       env,
       key,
       {
@@ -415,10 +505,14 @@ export async function checkAgentSpec(
       now,
     );
   }
+  const notes = [
+    ...offline.suspects.map((s) => `Free check flagged this, but the live probe passed: ${s}`),
+    ...offline.notes,
+  ];
   return {
     ...base,
     ...probed,
-    ...notes,
+    ...(notes.length > 0 ? { notes } : {}),
     preflight: "live",
     probedAt,
     ...(probed.probe?.resolvedModels ? { resolvedModels: probed.probe.resolvedModels } : {}),
@@ -446,13 +540,6 @@ export async function preflightRunAgents(options: {
   agents: Partial<Record<SpawnRole, RunAgentRecord>>;
   results: Partial<Record<SpawnRole, AgentCheckResult>>;
 }> {
-  const specs = ALL_ROLES.map((role) => ({
-    role,
-    spec: harnessSpecFromRoleConfig(
-      options.agents.roles[role] ?? { harness: options.agents.default_harness },
-    ),
-  }));
-
   const pending = new Map<string, Promise<AgentCheckResult>>();
   const checkOnce = (spec: HarnessSpec): Promise<AgentCheckResult> => {
     const key = JSON.stringify([spec.harness, spec.model ?? "", spec.effort ?? ""]);
@@ -464,26 +551,45 @@ export async function preflightRunAgents(options: {
     return p;
   };
 
-  const checked = await Promise.all(specs.map(({ spec }) => checkOnce(spec)));
   const agents: Partial<Record<SpawnRole, RunAgentRecord>> = {};
   const results: Partial<Record<SpawnRole, AgentCheckResult>> = {};
   let ok = true;
-  specs.forEach(({ role, spec }, i) => {
-    const r = checked[i];
+
+  const resolved = await Promise.all(
+    ALL_ROLES.map(async (role) => {
+      const roleCfg = options.agents.roles[role] ?? { harness: options.agents.default_harness };
+      try {
+        const spec = harnessSpecFromRoleConfig(roleCfg);
+        return { role, roleCfg, spec, result: await checkOnce(spec) };
+      } catch (err) {
+        // An unknown harness name is a failed role, not a crash (plan-only must still run).
+        const result: AgentCheckResult = {
+          harness: roleCfg.harness as HarnessName,
+          ready: false,
+          problem: (err as Error).message,
+          preflight: "failed",
+        };
+        return { role, roleCfg, spec: undefined, result };
+      }
+    }),
+  );
+
+  for (const { role, roleCfg, spec, result: r } of resolved) {
     results[role] = r;
     if (options.enforce && !r.ready) ok = false;
-    const resolvedModels = r.resolvedModels;
+    const model = spec?.model ?? roleCfg.model;
+    const effort = spec?.effort ?? roleCfg.effort;
     agents[role] = {
-      harness: spec.harness,
-      ...(spec.model ? { model: spec.model } : {}),
-      ...(spec.effort ? { effort: spec.effort } : {}),
+      harness: spec?.harness ?? roleCfg.harness,
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
       ...(r.cliPath ? { cliPath: r.cliPath } : {}),
       ...(r.cliVersion ? { cliVersion: r.cliVersion } : {}),
       preflight: r.preflight,
       ...(r.probedAt ? { probedAt: r.probedAt } : {}),
       ...(r.problem && !r.ready ? { problem: r.problem } : {}),
-      ...(resolvedModels ? { resolvedModels } : {}),
+      ...(r.resolvedModels ? { resolvedModels: r.resolvedModels } : {}),
     };
-  });
+  }
   return { ok, agents, results };
 }

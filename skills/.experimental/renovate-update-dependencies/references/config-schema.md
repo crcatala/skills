@@ -117,11 +117,19 @@ results you can compare across runs.
 
 | Layer | Codex | Claude Code | pi | Antigravity |
 | --- | --- | --- | --- | --- |
-| **Free** (no inference, every check) | `codex login status`; model and per-model effort against `codex debug models` | `claude auth status` (skipped when an API key/OAuth token env var is set); effort against `low, medium, high, xhigh, max` | model via `pi --list-models`; thinking against `off … max` | sign-in via `models` |
+| **Free** (no inference, every check) | `codex login status`; model and per-model effort against `codex debug models` | `claude auth status` (skipped when an API key/OAuth token env var is set); effort against `low, medium, high, xhigh, max` | model via `pi --list-models` (its fuzzy search); thinking against `off … max` | sign-in via `models` |
 | **Live** (one tiny request) | plan entitlement, quota | the model (Claude has no model list), quota | provider auth, quota | model, effort |
 
-The live probe also fails when Claude Code or pi print that they are ignoring
-an unknown effort level (both otherwise fall back to their default silently).
+Only a definite free-check failure blocks on its own: a missing CLI or a
+"signed out" answer. A sign-in check that times out or cannot run is a note,
+left to the live probe. A model or effort missing from a CLI's list is a
+*suspect*, not a failure, because the lists can be stale or incomplete (custom
+Codex providers, pi patterns such as `sonnet`, a newer Claude effort level).
+A suspect forces a live probe that ignores the cache, and the probe decides;
+an invalid model is rejected before any tokens are spent. The live probe also
+fails when Claude Code or pi print that they are ignoring an unknown effort
+level (both otherwise fall back to their default silently). The free-check
+timeout is `RENOVATE_UPDATE_DEPENDENCIES_CHECK_TIMEOUT` seconds (default 30).
 
 ```bash
 # Free checks only
@@ -133,13 +141,18 @@ node {baseDir}/scripts/cli.ts spawn --check --probe [--role verifier | --spec co
 
 `init-run` runs both layers for every external role, sharing one check between
 roles with identical settings, and refuses to create a run when any fails
-(`plan-only` records problems without failing or probing). A passing live
-probe is cached in `<cache root>/preflight-probes.json` for 7 days per
-harness, model, effort, CLI path, and CLI version, so normal runs send no
-request; changing a setting or updating the CLI triggers a new one.
-`--fresh-preflight` ignores the cache; `--skip-preflight` runs only the free
-layer. Subscription sign-ins (ChatGPT, claude.ai) spend a little plan quota per
-probe rather than API dollars.
+(`plan-only` records problems without failing or probing; an unknown harness
+name is recorded as a failed role). A passing live probe is cached in
+`<cache root>/preflight-probes.json` for 7 days per harness, model, effort,
+CLI path, CLI version, and a hashed sign-in fingerprint (Codex login mode,
+Claude auth method and org, and which API-key variables are set — hashed, never
+stored). Normal runs send no request; changing a setting, updating the CLI, or
+signing in differently triggers a new one. A failed probe evicts the cached
+pass for the same key. A cached pass does not prove the plan still has quota
+today. `--fresh-preflight` ignores the cache; `--skip-preflight` runs only the
+free layer and reports suspects as unconfirmed notes instead of probing.
+Subscription sign-ins (ChatGPT, claude.ai) spend a little plan quota per probe
+rather than API dollars.
 
 Each run's `run.json` records the resolved `agents` (`harness`, `model`,
 `effort`, `cliPath`, `cliVersion`, `preflight` — `live`, `cached` (with
@@ -153,7 +166,9 @@ orchestrator passes them to `emit` (`--model`/`--effort`,
 
 A `codex` Verifier (and every probe) runs with `--sandbox read-only`; Codex
 workers keep full access so they can edit and run installs. Claude, pi, and
-Antigravity have no equivalent sandbox flag and run unsandboxed in every role.
+Antigravity have no OS-level sandbox flag and run unsandboxed in every role.
+Claude Code does offer tool restrictions (`--disallowedTools`,
+`--permission-mode`), which the skill does not yet apply to its Verifier.
 
 ## Live Monitor & Demo Mode
 

@@ -94,8 +94,11 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
    node {baseDir}/scripts/cli.ts spawn --check
    ```
 
-   If a configured external harness fails `--check`, report the setup message
-   and stop (or switch roles only if the user asks).
+   `spawn --check` runs free checks only (no model call). If a role fails it
+   outside `plan-only`, report the problem and stop (or switch roles only if
+   the user asks). In `plan-only` mode, mention it and continue: workers and
+   verifiers are never spawned, and `init-run` records the problem in
+   `run.json`.
 
 2. Initialize a run directory and immediately print the run path plus the exact
    copy-paste live monitor commands returned by `init-run` (and the localhost
@@ -107,7 +110,8 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
 
    `init-run` preflights external agent roles: free checks every run (CLI,
    sign-in, model/effort where the CLI can list them), plus one tiny live
-   request unless the same settings and CLI version passed within 7 days.
+   request unless the same settings, CLI version, and sign-in passed within 7
+   days.
    Outside `plan-only` it creates no run if any check fails (`ok: false` with a
    `preflight` problem per role). Report those problems verbatim and stop; do
    not retry with `--skip-preflight` unless the user asks. The resolved agent

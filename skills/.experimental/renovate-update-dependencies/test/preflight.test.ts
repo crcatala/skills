@@ -59,8 +59,11 @@ function fakeCodex(binDir: string, tmp: string): string {
     `#!/usr/bin/env bash
 if [ "$1" = "--version" ]; then echo "codex-cli \${FAKE_CODEX_VERSION:-9.9.9}"; exit 0; fi
 if [ "$1" = "login" ]; then
-  if [ "\${FAKE_CODEX_LOGIN:-in}" = "out" ]; then echo "Not logged in" >&2; exit 1; fi
-  echo "Logged in using ChatGPT"; exit 0
+  case "\${FAKE_CODEX_LOGIN:-in}" in
+    out) echo "Not logged in" >&2; exit 1 ;;
+    hang) sleep 5 ;;
+  esac
+  echo "Logged in using \${FAKE_CODEX_AUTH:-ChatGPT}"; exit 0
 fi
 if [ "$1" = "debug" ] && [ "$2" = "models" ]; then
   cat <<'JSON'
@@ -130,7 +133,7 @@ if [ "$1" = "--version" ]; then echo "1.4.0"; exit 0; fi
 if [ "$1" = "--list-models" ]; then
   echo "provider   model               context  max-out  thinking  images"
   case "$2" in
-    claude-sonnet-5-5) echo "anthropic  claude-sonnet-5-5   1M       128K     yes       yes" ;;
+    *sonnet*) echo "anthropic  claude-sonnet-5-5   1M       128K     yes       yes" ;;
     *) echo "No models matching \"$2\"" ;;
   esac
   exit 0
@@ -291,66 +294,76 @@ describe("free (no-inference) checks", () => {
   const execCalls = (argsLog: string) =>
     existsSync(argsLog) ? readFileSync(argsLog, "utf8").trim().split("\n").filter(Boolean).length : 0;
 
-  test("codex: catalog model and effort, sign-in — without running exec", async () => {
+  test("codex: list mismatches are suspects, signed-out is a problem, timeouts are notes — without exec", async () => {
     const { argsLog, env, binDir } = setup();
     const cli = join(binDir, "codex");
-    assert.deepEqual((await offlineCheckHarness({ harness: "codex", model: "m1", effort: "high" }, cli, env)).problems, []);
+    const ok = await offlineCheckHarness({ harness: "codex", model: "m1", effort: "high" }, cli, env);
+    assert.deepEqual([ok.problems, ok.suspects], [[], []]);
 
     const unknown = await offlineCheckHarness({ harness: "codex", model: "nope" }, cli, env);
-    assert.match(unknown.problems[0], /model "nope" is not in codex's model catalog \(listed: m1\)/);
+    assert.deepEqual(unknown.problems, []);
+    assert.match(unknown.suspects[0], /model "nope" is not in codex's model catalog \(listed: m1\)/);
 
     const effort = await offlineCheckHarness({ harness: "codex", model: "m1", effort: "max" }, cli, env);
-    assert.match(effort.problems[0], /effort "max" is not supported by m1 \(supported: low, medium, high\)/);
+    assert.match(effort.suspects[0], /effort "max" is not listed for m1 \(listed: low, medium, high\)/);
 
     // Unpinned model: effort is checked against every catalog model.
-    assert.deepEqual((await offlineCheckHarness({ harness: "codex", effort: "max" }, cli, env)).problems, []);
+    assert.deepEqual((await offlineCheckHarness({ harness: "codex", effort: "max" }, cli, env)).suspects, []);
     assert.match(
-      (await offlineCheckHarness({ harness: "codex", effort: "bogus" }, cli, env)).problems[0],
-      /not supported by any codex model/,
+      (await offlineCheckHarness({ harness: "codex", effort: "bogus" }, cli, env)).suspects[0],
+      /not listed for any codex model/,
     );
 
     const signedOut = await offlineCheckHarness({ harness: "codex" }, cli, { ...env, FAKE_CODEX_LOGIN: "out" });
     assert.match(signedOut.problems[0], /codex is not signed in \(Not logged in\)/);
+
+    const slow = await offlineCheckHarness({ harness: "codex" }, cli, { ...env, FAKE_CODEX_LOGIN: "hang" }, 300);
+    assert.deepEqual(slow.problems, []);
+    assert.match(slow.notes[0], /`codex login status` timed out/);
+
+    // The sign-in fingerprint changes with the login mode and API keys.
+    const fp = (e: NodeJS.ProcessEnv) => offlineCheckHarness({ harness: "codex" }, cli, e).then((r) => r.authFingerprint);
+    const base = await fp(env);
+    assert.notEqual(await fp({ ...env, FAKE_CODEX_AUTH: "API key" }), base);
+    assert.notEqual(await fp({ ...env, OPENAI_API_KEY: "sk-test" }), base);
+    assert.equal(await fp(env), base);
     assert.equal(execCalls(argsLog), 0);
   });
 
-  test("claude: effort list and sign-in; model left to the live probe", async () => {
+  test("claude: effort list is a suspect, sign-in is checked; model left to the live probe", async () => {
     const { env, binDir } = setup();
     const cli = join(binDir, "claude");
     const ok = await offlineCheckHarness({ harness: "claude", model: "opus", effort: "high" }, cli, env);
-    assert.deepEqual(ok.problems, []);
+    assert.deepEqual([ok.problems, ok.suspects], [[], []]);
     assert.match(ok.notes[0], /no model list/);
     assert.match(
-      (await offlineCheckHarness({ harness: "claude", effort: "bogus" }, cli, env)).problems[0],
-      /not a Claude Code effort level/,
+      (await offlineCheckHarness({ harness: "claude", effort: "bogus" }, cli, env)).suspects[0],
+      /not a known Claude Code effort level/,
     );
     assert.match(
       (await offlineCheckHarness({ harness: "claude" }, cli, { ...env, FAKE_CLAUDE_LOGIN: "out" })).problems[0],
       /claude is not signed in/,
     );
-    // An API key counts as signed in.
-    assert.deepEqual(
-      (await offlineCheckHarness({ harness: "claude" }, cli, { ...env, FAKE_CLAUDE_LOGIN: "out", ANTHROPIC_API_KEY: "k" })).problems,
-      [],
-    );
+    // An API key counts as signed in, and switching to it changes the fingerprint.
+    const keyed = await offlineCheckHarness({ harness: "claude" }, cli, { ...env, FAKE_CLAUDE_LOGIN: "out", ANTHROPIC_API_KEY: "k" });
+    assert.deepEqual(keyed.problems, []);
+    assert.notEqual(keyed.authFingerprint, (await offlineCheckHarness({ harness: "claude" }, cli, env)).authFingerprint);
     assert.equal(existsSync(join(binDir, "..", "claude-calls.log")), false);
   });
 
-  test("pi: model list (with provider prefix and :thinking suffix) and thinking levels", async () => {
+  test("pi: fuzzy model patterns, provider prefixes and :thinking suffixes; misses are suspects", async () => {
     const { env, binDir } = setup();
     const cli = join(binDir, "pi");
-    assert.deepEqual(
-      (await offlineCheckHarness({ harness: "pi", model: "anthropic/claude-sonnet-5-5:high", effort: "medium" }, cli, env)).problems,
-      [],
-    );
-    assert.match(
-      (await offlineCheckHarness({ harness: "pi", model: "nope" }, cli, env)).problems[0],
-      /model "nope" is not listed by `pi --list-models`/,
-    );
-    assert.match(
-      (await offlineCheckHarness({ harness: "pi", effort: "bogus" }, cli, env)).problems[0],
-      /thinking level "bogus" is not valid for pi/,
-    );
+    const check = (spec: { model?: string; effort?: string }) =>
+      offlineCheckHarness({ harness: "pi", ...spec }, cli, env);
+    assert.deepEqual((await check({ model: "anthropic/claude-sonnet-5-5:high", effort: "medium" })).suspects, []);
+    assert.deepEqual((await check({ model: "sonnet" })).suspects, []);
+    assert.deepEqual((await check({ model: "sonnet:high" })).suspects, []);
+    assert.match((await check({ model: "openai/sonnet" })).suspects[0], /lists no openai model matching "openai\/sonnet"/);
+    const missing = await check({ model: "nope" });
+    assert.deepEqual(missing.problems, []);
+    assert.match(missing.suspects[0], /lists no model matching "nope".*removes most secret environment variables/);
+    assert.match((await check({ effort: "bogus" })).suspects[0], /thinking level "bogus" is not a known pi level/);
   });
 });
 
@@ -394,20 +407,50 @@ describe("checkAgentSpec live probe cache", () => {
     assert.equal(execCalls(argsLog), 5);
   });
 
-  test("free-check failures skip the probe; probe failures are not cached", async () => {
+  test("signed-out skips the probe; suspects force an uncached probe that decides", async () => {
     const { argsLog, env } = setup();
-    const bad = await checkAgentSpec({ harness: "codex", model: "nope" }, { live: "cached", env });
-    assert.equal(bad.preflight, "failed");
+    const signedOut = await checkAgentSpec({ harness: "codex", model: "m1" }, { live: "cached", env: { ...env, FAKE_CODEX_LOGIN: "out" } });
+    assert.equal(signedOut.preflight, "failed");
+    assert.match(signedOut.problem ?? "", /not signed in/);
     assert.equal(execCalls(argsLog), 0);
 
-    // In the catalog but rejected by the server (e.g. not on this plan).
-    const spec = { harness: "codex" as const, model: "m-hidden" };
-    const rejected = await checkAgentSpec(spec, { live: "cached", env: { ...env, FAKE_CODEX_MODE: "bad-model" } });
-    assert.equal(rejected.preflight, "failed");
-    assert.match(rejected.problem ?? "", /not supported/);
-    const retried = await checkAgentSpec(spec, { live: "cached", env });
-    assert.equal(retried.preflight, "live");
+    // Not in the catalog (e.g. a custom provider) but accepted live: passes with a note,
+    // and keeps probing on later runs because the suspect remains.
+    const custom = { harness: "codex" as const, model: "custom-x" };
+    const first = await checkAgentSpec(custom, { live: "cached", env });
+    assert.equal(first.preflight, "live", first.problem);
+    assert.match(first.notes?.[0] ?? "", /Free check flagged this, but the live probe passed: model "custom-x"/);
+    assert.equal((await checkAgentSpec(custom, { live: "cached", env })).preflight, "live");
     assert.equal(execCalls(argsLog), 2);
+
+    // A real typo: the probe fails and the problem includes the free-check finding.
+    const typo = await checkAgentSpec({ harness: "codex", model: "nope" }, { live: "cached", env: { ...env, FAKE_CODEX_MODE: "bad-model" } });
+    assert.equal(typo.preflight, "failed");
+    assert.match(typo.problem ?? "", /not supported.*not in codex's model catalog/);
+
+    // --skip-preflight: suspects become unconfirmed notes, no probe.
+    const skipped = await checkAgentSpec({ harness: "codex", model: "nope" }, { live: "never", env });
+    assert.equal(skipped.preflight, "offline");
+    assert.equal(skipped.ready, true);
+    assert.match(skipped.notes?.[0] ?? "", /Unconfirmed \(live probe skipped\): model "nope"/);
+    assert.equal(execCalls(argsLog), 3);
+  });
+
+  test("a failed probe evicts the cached pass; a different sign-in re-probes", async () => {
+    const { argsLog, env } = setup();
+    const spec = { harness: "codex" as const, model: "m1" };
+    assert.equal((await checkAgentSpec(spec, { live: "cached", env })).preflight, "live");
+    assert.equal((await checkAgentSpec(spec, { live: "cached", env })).preflight, "cached");
+
+    const fresh = await checkAgentSpec(spec, { live: "always", env: { ...env, FAKE_CODEX_MODE: "bad-model" } });
+    assert.equal(fresh.preflight, "failed");
+    // The earlier pass is gone, so the next ordinary run probes again.
+    assert.equal((await checkAgentSpec(spec, { live: "cached", env })).preflight, "live");
+    assert.equal(execCalls(argsLog), 3);
+
+    const otherAccount = await checkAgentSpec(spec, { live: "cached", env: { ...env, FAKE_CODEX_AUTH: "API key" } });
+    assert.equal(otherAccount.preflight, "live");
+    assert.equal(execCalls(argsLog), 4);
   });
 });
 
@@ -465,15 +508,41 @@ describe("preflightRunAgents", () => {
         triage: { harness: "native" },
       },
     };
-    const failing = await preflightRunAgents({ agents, live: "cached", enforce: true, env });
+    const failing = await preflightRunAgents({
+      agents,
+      live: "cached",
+      enforce: true,
+      env: { ...env, FAKE_CODEX_MODE: "bad-model" },
+    });
     assert.equal(failing.ok, false);
-    assert.match(failing.results.verifier?.problem ?? "", /not in codex's model catalog/);
+    assert.match(failing.results.verifier?.problem ?? "", /not supported/);
     assert.equal(failing.agents.worker?.preflight, "native");
 
+    const planOnly = await preflightRunAgents({
+      agents,
+      live: "never",
+      enforce: false,
+      env: { ...env, FAKE_CODEX_LOGIN: "out" },
+    });
+    assert.equal(planOnly.ok, true);
+    assert.equal(planOnly.agents.verifier?.preflight, "failed");
+    assert.match(planOnly.agents.verifier?.problem ?? "", /not signed in/);
+  });
+
+  test("records an unknown harness name as a failed role instead of throwing", async () => {
+    const { env } = setup();
+    const agents = {
+      default_harness: "native",
+      roles: { worker: { harness: "native" }, verifier: { harness: "codx", model: "m1" }, triage: { harness: "native" } },
+    };
+    const enforced = await preflightRunAgents({ agents, live: "cached", enforce: true, env });
+    assert.equal(enforced.ok, false);
+    assert.equal(enforced.agents.verifier?.harness, "codx");
+    assert.equal(enforced.agents.verifier?.model, "m1");
+    assert.match(enforced.agents.verifier?.problem ?? "", /Unsupported harness "codx"/);
     const planOnly = await preflightRunAgents({ agents, live: "never", enforce: false, env });
     assert.equal(planOnly.ok, true);
     assert.equal(planOnly.agents.verifier?.preflight, "failed");
-    assert.match(planOnly.agents.verifier?.problem ?? "", /not in codex's model catalog/);
   });
 });
 
@@ -504,13 +573,19 @@ describe("init-run agent preflight (CLI)", () => {
   test("refuses to create a run when a check fails", () => {
     const { env, argsLog } = setup();
     writeConfig(env, { verifier: { harness: "codex", model: "nope", effort: "high" } });
-    const res = init(env);
+    const res = init({ ...env, FAKE_CODEX_MODE: "bad-model" });
     assert.equal(res.status, 1, res.stderr);
     const out = JSON.parse(res.stdout);
     assert.equal(out.ok, false);
-    assert.match(out.preflight.verifier.problem, /not in codex's model catalog/);
+    assert.match(out.preflight.verifier.problem, /not supported.*not in codex's model catalog/);
     assert.deepEqual(runsIn(env), []);
-    assert.equal(execCalls(argsLog), 0);
+    assert.equal(execCalls(argsLog), 1);
+
+    // Signed out: blocked by the free check, no request sent.
+    const signedOut = init({ ...env, FAKE_CODEX_LOGIN: "out" });
+    assert.equal(signedOut.status, 1);
+    assert.match(JSON.parse(signedOut.stdout).preflight.verifier.problem, /not signed in/);
+    assert.equal(execCalls(argsLog), 1);
   });
 
   test("probes once, then reuses the cached pass; --fresh-preflight and --skip-preflight override", () => {
@@ -546,13 +621,20 @@ describe("init-run agent preflight (CLI)", () => {
 
   test("plan-only records settings and problems without probing or failing", () => {
     const { env, argsLog } = setup();
-    writeConfig(env, { verifier: { harness: "codex", effort: "bogus" } });
-    const res = runCli(["init-run", "--plan-only", "--repos", "acme/app"], env);
+    writeConfig(env, { verifier: { harness: "codex", effort: "high" } });
+    const res = runCli(["init-run", "--plan-only", "--repos", "acme/app"], { ...env, FAKE_CODEX_LOGIN: "out" });
     assert.equal(res.status, 0, res.stderr || res.stdout);
     const verifier = JSON.parse(res.stdout).meta.agents.verifier;
     assert.equal(verifier.preflight, "failed");
-    assert.match(verifier.problem, /not supported by any codex model/);
+    assert.match(verifier.problem, /not signed in/);
     assert.equal(execCalls(argsLog), 0);
+
+    // An unknown harness name does not break plan-only.
+    writeConfig(env, { verifier: { harness: "codx" } });
+    const typo = runCli(["init-run", "--plan-only", "--repos", "acme/app"], env);
+    assert.equal(typo.status, 0, typo.stderr || typo.stdout);
+    assert.match(JSON.parse(typo.stdout).meta.agents.verifier.problem, /Unsupported harness "codx"/);
+    writeConfig(env, { verifier: { harness: "codex", effort: "high" } });
 
     // --skip-preflight still enforces the free checks outside plan-only.
     const missing = init({ ...env, PATH: "/usr/bin:/bin" }, "--skip-preflight");
@@ -604,6 +686,23 @@ describe("spawn provenance", () => {
     assert.equal(state?.effort, "medium");
     assert.match(state?.message ?? "", /codex\/m1 · medium/);
 
+    // A re-spawn on CLI defaults clears the previous model and effort.
+    const retry = await runSpawn({
+      role: "worker",
+      worktreeDir: worktree,
+      prompt: "migrate again",
+      spec: { harness: "codex" },
+      runDir,
+      repo: "acme/app",
+      prNumber: 7,
+      env,
+    });
+    assert.equal(retry.ok, true, retry.error);
+    state = readPrState(runDir, "acme/app", 7);
+    assert.equal(state?.model, undefined);
+    assert.equal(state?.effort, undefined);
+    assert.match(state?.message ?? "", /codex\/cli default/);
+
     const verifier = await runSpawn({
       role: "verifier",
       worktreeDir: worktree,
@@ -620,7 +719,7 @@ describe("spawn provenance", () => {
     assert.equal(state?.verifierEffort, "high");
     assert.equal(readVerifierRecord(runDir, "acme/app", 7)?.effort, "high");
 
-    const [workerArgs, verifierArgs] = readFileSync(argsLog, "utf8").trim().split("\n");
+    const [workerArgs, , verifierArgs] = readFileSync(argsLog, "utf8").trim().split("\n");
     assert.match(workerArgs, /--dangerously-bypass-approvals-and-sandbox/);
     assert.match(verifierArgs, /--sandbox read-only/);
     assert.doesNotMatch(verifierArgs, /dangerously/);

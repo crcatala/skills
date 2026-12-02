@@ -175,19 +175,21 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
   const timeoutMs = Math.max(1, timeoutMinutes * 60 * 1000);
 
   if (options.runDir && options.repo && options.prNumber !== undefined) {
+    // Model and effort are written even when unset (undefined drops the key on
+    // save), so a re-spawn on CLI defaults clears the previous attempt's values.
     if (options.role === "verifier") {
       upsertPrState(options.runDir, options.repo, options.prNumber, {
         phase: "verifying",
         verifierHarness: spec.harness,
-        ...(spec.model ? { verifierModel: spec.model } : {}),
-        ...(spec.effort ? { verifierEffort: spec.effort } : {}),
+        verifierModel: spec.model,
+        verifierEffort: spec.effort,
         message: `Running blind verifier (${formatAgentLabel(spec)})`,
       });
     } else {
       upsertPrState(options.runDir, options.repo, options.prNumber, {
         harness: spec.harness,
-        ...(spec.model ? { model: spec.model } : {}),
-        ...(spec.effort ? { effort: spec.effort } : {}),
+        model: spec.model,
+        effort: spec.effort,
         message: `Running ${options.role} (${formatAgentLabel(spec)})`,
       });
     }
@@ -323,8 +325,8 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
         verifierVerdict: verifier.verdict,
         verifierApprovedSha: verifier.verdict === "APPROVE" ? normalizedSha : null,
         verifierHarness: res.harness,
-        ...(res.model ? { verifierModel: res.model } : {}),
-        ...(res.effort ? { verifierEffort: res.effort } : {}),
+        verifierModel: res.model,
+        verifierEffort: res.effort,
         message: `Blind verifier: ${verifier.verdict}${parsed.summary ? ` — ${parsed.summary}` : ""}`,
       });
     }
