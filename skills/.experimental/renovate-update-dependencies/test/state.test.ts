@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   clearLocalHold,
   formatHoldMarker,
@@ -11,11 +13,15 @@ import {
   parseHoldMarker,
   pruneOldRuns,
   readEvents,
+  readHoldIndex,
   readPrState,
   readRunMeta,
   recordLocalHold,
   upsertPrState,
+  withFileLock,
 } from "../scripts/lib/state.ts";
+
+const stateModuleUrl = new URL("../scripts/lib/state.ts", import.meta.url).href;
 
 const tempDirs: string[] = [];
 const mkTemp = (): string => {
@@ -115,5 +121,82 @@ describe("hold index and markers", () => {
     const body = `Holding PR for decision.\n\n${marker}\n`;
     assert.equal(parseHoldMarker(body), sha);
     assert.equal(parseHoldMarker("no marker here"), null);
+  });
+
+  test("serializes concurrent cross-process holds.json writes without losing records and recovers stale locks", async () => {
+    const stateRoot = mkTemp();
+
+    // Plant a stale lock pointing to a dead PID; withFileLock must recover it cleanly.
+    const lockPath = join(stateRoot, "holds.json.lock");
+    writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: 999999999, createdAt: Date.now() - 60_000 }),
+    );
+    const recovered = withFileLock(lockPath, () => "ok");
+    assert.equal(recovered, "ok");
+
+    // Spawn 6 parallel child processes writing distinct repo holds into the same holds.json.
+    const script = `
+      import { recordLocalHold } from ${JSON.stringify(stateModuleUrl)};
+      const idx = Number(process.env.WORKER_IDX);
+      for (let i = 0; i < 3; i += 1) {
+        recordLocalHold(process.env.STATE_ROOT, {
+          repo: "acme/repo-" + idx,
+          prNumber: i + 1,
+          headSha: String(idx).repeat(40).slice(0, 40),
+          reason: "parallel hold",
+          heldAt: new Date().toISOString(),
+        });
+      }
+    `;
+    const children = Array.from({ length: 6 }, (_, idx) =>
+      new Promise<void>((resolve, reject) => {
+        const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
+          env: {
+            ...process.env,
+            STATE_ROOT: stateRoot,
+            WORKER_IDX: String(idx),
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stderr = "";
+        child.stderr?.on("data", (c: Buffer) => {
+          stderr += c.toString("utf8");
+        });
+        child.on("close", (code) => {
+          if (code === 0) resolve();
+          else reject(new Error(`worker ${idx} exited ${code}: ${stderr}`));
+        });
+      }),
+    );
+    await Promise.all(children);
+
+    const index = readHoldIndex(stateRoot);
+    assert.equal(Object.keys(index).length, 18);
+  });
+
+  test("treats repo slugs case-insensitively in prKey, holdKey, PR state, and local holds", () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({
+      stateRoot,
+      mode: "dry-run",
+      repos: ["Acme/App"],
+      configSources: [],
+      keepRuns: 5,
+    });
+    upsertPrState(runDir, "Acme/App", 7, {
+      phase: "migrating",
+      edited: true,
+    });
+    assert.equal(readPrState(runDir, "acme/app", 7)?.edited, true);
+
+    recordLocalHold(stateRoot, {
+      repo: "Acme/App",
+      prNumber: 7,
+      headSha: "a".repeat(40),
+      reason: "case test",
+      heldAt: "2026-12-02T10:00:00Z",
+    });
+    assert.equal(getLocalHold(stateRoot, "acme/app", 7)?.reason, "case test");
   });
 });

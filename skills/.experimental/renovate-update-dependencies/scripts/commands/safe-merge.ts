@@ -1,10 +1,11 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import {
   getBoolFlag,
   getListFlag,
   getNumberFlag,
   getStringFlag,
   parseArgs,
+  UsageError,
 } from "../lib/args.ts";
 import { loadConfig, shouldPostCommentForOutcome } from "../lib/config.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
@@ -15,13 +16,24 @@ import {
   mergePrWithShaPin,
   missingRequiredChecks,
   postPrComment,
+  verifyPinnedActionAges,
 } from "../lib/github.ts";
-import { readPrState, readRunMeta, upsertPrState } from "../lib/state.ts";
+import { isFullCommitSha, parseVerifierOutput } from "../lib/security.ts";
+import {
+  readDiscoveryResult,
+  readPrState,
+  readRunMeta,
+  readVerifierRecord,
+  upsertPrState,
+  verifierMdPath,
+} from "../lib/state.ts";
 import type {
   CommandRunner,
   CommentPolicy,
   ExecutionMode,
   MergeStrategy,
+  PrStateRecord,
+  VerifierRecord,
 } from "../lib/types.ts";
 
 export interface SafeMergeOptions {
@@ -30,11 +42,13 @@ export interface SafeMergeOptions {
   expectedHeadSha: string;
   mode: ExecutionMode;
   mergeStrategy: MergeStrategy;
-  edited: boolean;
+  /** Tighten-only hint; authoritative edited status is derived from run state and live PR commits. */
+  edited?: boolean;
   requireBlindVerifierOnEdits: boolean;
-  verifierApprovedSha?: string | null;
   respectStabilityDays: boolean;
-  baselineFailingChecks?: string[];
+  verifyPinnedActionAge?: boolean;
+  requireVerifiedActionTimestamp?: boolean;
+  minActionAgeDays?: number;
   /** Allow merging when the head commit reports no checks at all. */
   allowNoChecks?: boolean;
   postComments: CommentPolicy;
@@ -43,6 +57,7 @@ export interface SafeMergeOptions {
   attachments?: string[];
   runDir?: string;
   runner?: CommandRunner;
+  now?: Date;
 }
 
 export interface SafeMergeResult {
@@ -76,13 +91,111 @@ export function mostRestrictiveMode(a: ExecutionMode, b: ExecutionMode): Executi
   return MODE_RESTRICTIVENESS[a] <= MODE_RESTRICTIVENESS[b] ? a : b;
 }
 
+function checkPersistedVerifierApproval(
+  runDir: string | undefined,
+  repo: string,
+  prNumber: number,
+  expectedHeadSha: string,
+  state: PrStateRecord | null,
+): { ok: boolean; reason?: string; record?: VerifierRecord } {
+  const targetSha = expectedHeadSha.toLowerCase();
+  if (!runDir) {
+    return {
+      ok: false,
+      reason:
+        "Blind Verifier approval requires a persisted verifier record in --run-dir.",
+    };
+  }
+  const record = readVerifierRecord(runDir, repo, prNumber);
+  if (!record) {
+    return {
+      ok: false,
+      reason: `Blind Verifier approval is required for edited PR at SHA ${expectedHeadSha} (no verifier.json recorded in run directory).`,
+    };
+  }
+  if (record.verdict !== "APPROVE") {
+    return {
+      ok: false,
+      reason: `Blind Verifier verdict is ${record.verdict} (APPROVE required for SHA ${expectedHeadSha}).`,
+    };
+  }
+  if (!isFullCommitSha(record.headSha) || record.headSha.toLowerCase() !== targetSha) {
+    return {
+      ok: false,
+      reason: `Blind Verifier approval is required for edited PR at SHA ${expectedHeadSha} (recorded approval is for ${record.headSha}).`,
+    };
+  }
+  if (state && state.verifierApprovedSha?.toLowerCase() !== targetSha) {
+    return {
+      ok: false,
+      reason: `PR state verifierApprovedSha (${state.verifierApprovedSha ?? "none"}) does not match expected SHA ${expectedHeadSha}.`,
+    };
+  }
+  const mdPath = record.verifierFile || verifierMdPath(runDir, repo, prNumber);
+  if (!existsSync(mdPath) || statSync(mdPath).size === 0) {
+    return {
+      ok: false,
+      reason: `Blind Verifier markdown artifact missing or empty at ${mdPath}.`,
+    };
+  }
+  const parsedMd = parseVerifierOutput(readFileSync(mdPath, "utf8"));
+  if (parsedMd.verdict !== "APPROVE") {
+    return {
+      ok: false,
+      reason: `Blind Verifier markdown artifact at ${mdPath} does not contain VERDICT: APPROVE (${parsedMd.error ?? parsedMd.verdict ?? "missing"}).`,
+    };
+  }
+  if (!parsedMd.headSha || parsedMd.headSha.toLowerCase() !== targetSha) {
+    return {
+      ok: false,
+      reason: `Blind Verifier markdown artifact at ${mdPath} HEAD_SHA (${parsedMd.headSha ?? "missing"}) does not match expected SHA ${expectedHeadSha}.`,
+    };
+  }
+  return { ok: true, record };
+}
+
+function checkPersistedDiffScope(
+  state: PrStateRecord | null,
+  expectedHeadSha: string,
+  requirePresent: boolean,
+): string | null {
+  if (!state?.diffScope) {
+    return requirePresent
+      ? `Edited PR requires a recorded workspace diff-scope matching SHA ${expectedHeadSha}.`
+      : null;
+  }
+  if (state.diffScope.forbiddenTouches.length > 0) {
+    return `Forbidden path(s) modified in worktree: ${state.diffScope.forbiddenTouches.join(", ")}.`;
+  }
+  if (state.diffScope.headSha.toLowerCase() !== expectedHeadSha.toLowerCase()) {
+    return `Recorded diffScope.headSha (${state.diffScope.headSha}) does not match expected SHA ${expectedHeadSha}; re-run workspace diff-scope --run-dir.`;
+  }
+  return null;
+}
+
+function persistedBaselineForRepo(
+  runDir: string | undefined,
+  repo: string,
+  state: PrStateRecord | null,
+): string[] {
+  if (state?.baselineFailingChecks && state.baselineFailingChecks.length > 0) {
+    return state.baselineFailingChecks;
+  }
+  if (!runDir) return [];
+  const discovery = readDiscoveryResult(runDir);
+  const summary = discovery?.repos.find(
+    (r) => r.repo.toLowerCase() === repo.toLowerCase(),
+  );
+  return summary?.baselineFailingChecks ?? [];
+}
+
 export async function runSafeMerge(
   rawOptions: SafeMergeOptions,
 ): Promise<SafeMergeResult> {
   const runner = rawOptions.runner ?? defaultCommandRunner;
 
   // The run's recorded mode is binding: a dry-run started with
-  // `init-run --mode dry-run` stays a dry-run even if this call omits --dry-run.
+  // `init-run --mode dry-run` stays a dry-run even if this call passes autonomous.
   let mode = rawOptions.mode;
   if (rawOptions.runDir) {
     const meta = readRunMeta(rawOptions.runDir);
@@ -102,129 +215,127 @@ export async function runSafeMerge(
 
   if (options.mode === "plan-only") {
     return {
+      ...base,
       action: "plan-only-blocked",
       reason: "Execution mode is plan-only; GitHub writes and merges are disabled.",
-      repo: options.repo,
-      prNumber: options.prNumber,
-      expectedHeadSha: options.expectedHeadSha,
       commentPosted: false,
-      mergeStrategy: options.mergeStrategy,
-      mode,
     };
   }
 
-  // Hydrate verifier approval / edited status from run state if present.
-  let edited = options.edited;
-  let verifierApprovedSha = options.verifierApprovedSha ?? null;
-  if (options.runDir) {
-    const state = readPrState(options.runDir, options.repo, options.prNumber);
-    if (state) {
-      if (state.edited) edited = true;
-      if (!verifierApprovedSha && state.verifierApprovedSha) {
-        verifierApprovedSha = state.verifierApprovedSha;
-      }
-    }
+  if (!isFullCommitSha(options.expectedHeadSha)) {
+    return {
+      ...base,
+      action: "rejected",
+      reason: `Invalid expectedHeadSha "${options.expectedHeadSha}" (expected full 40-character hex commit SHA).`,
+      commentPosted: false,
+    };
+  }
+
+  // Hydrate persisted state from runDir; fail closed if --run-dir was supplied
+  // but no PR state exists (prevents case mismatch or unrecorded PRs from
+  // silently appearing unedited).
+  const state = options.runDir
+    ? readPrState(options.runDir, options.repo, options.prNumber)
+    : null;
+  if (options.runDir && !state) {
+    return {
+      ...base,
+      action: "rejected",
+      reason: `No persisted PR state found in ${options.runDir} for ${options.repo}#${options.prNumber}; run discover --run-dir or emit first.`,
+      commentPosted: false,
+    };
+  }
+
+  // Determine local edited status (caller --edited can only tighten, never weaken).
+  const localEdited = Boolean(
+    options.edited ||
+      state?.edited ||
+      state?.diffScope?.hasEdits ||
+      state?.hasExternalCommits,
+  );
+
+  // Gate 0: Enforce persisted diff-scope (forbidden paths & exact headSha match).
+  const diffScopeErr = checkPersistedDiffScope(
+    state,
+    options.expectedHeadSha,
+    Boolean(options.runDir && localEdited),
+  );
+  if (diffScopeErr) {
+    return {
+      ...base,
+      action: "rejected",
+      reason: diffScopeErr,
+      commentPosted: false,
+    };
   }
 
   // Gate 1: Blind Verifier sign-off required on every PR with code/config/test edits.
+  if (localEdited && options.requireBlindVerifierOnEdits) {
+    const verification = checkPersistedVerifierApproval(
+      options.runDir,
+      options.repo,
+      options.prNumber,
+      options.expectedHeadSha,
+      state,
+    );
+    if (!verification.ok) {
+      return {
+        ...base,
+        action: "rejected",
+        reason: verification.reason,
+        commentPosted: false,
+      };
+    }
+  }
+
+  // Gate 1b: In dry-run (no GitHub calls), still enforce persisted Action-age failures.
+  const verifyActionAge = options.verifyPinnedActionAge ?? true;
   if (
-    edited &&
-    options.requireBlindVerifierOnEdits &&
-    verifierApprovedSha !== options.expectedHeadSha
+    verifyActionAge &&
+    state?.actionAgeFindings?.some((f) => !f.meetsAge)
   ) {
+    const bad = state.actionAgeFindings.filter((f) => !f.meetsAge);
     return {
+      ...base,
       action: "rejected",
-      reason: `Blind Verifier approval is required for edited PR at SHA ${options.expectedHeadSha} (recorded: ${verifierApprovedSha ?? "none"}).`,
-      repo: options.repo,
-      prNumber: options.prNumber,
-      expectedHeadSha: options.expectedHeadSha,
+      reason: `Pinned GitHub Action age gate failed: ${bad.map((f) => `${f.uses}${f.error ? ` (${f.error})` : ` (${f.ageDays ?? "?"}d < ${f.minAgeDays}d)`}`).join(", ")}.`,
       commentPosted: false,
-      mergeStrategy: options.mergeStrategy,
-      mode,
     };
   }
 
   // Gate 2: Dry-run never mutates GitHub (no comment, no merge), even if checks would pass.
+  // Persist dry-run-verified phase so report.md/report.html capture dry-run outcomes.
   if (options.mode === "dry-run") {
+    if (options.runDir) {
+      upsertPrState(options.runDir, options.repo, options.prNumber, {
+        phase: "dry-run-verified",
+        headSha: options.expectedHeadSha,
+        edited: localEdited,
+        message: localEdited
+          ? "Dry-run verified (would migrate-merge)"
+          : "Dry-run verified (would merge cleanly)",
+      });
+    }
     return {
+      ...base,
       action: "dry-run-verified",
-      outcome: edited ? "migrated-merged" : "merged-clean",
+      outcome: localEdited ? "migrated-merged" : "merged-clean",
       reason: "Dry-run mode: all local gates passed; skipped GitHub comment and merge.",
-      repo: options.repo,
-      prNumber: options.prNumber,
-      expectedHeadSha: options.expectedHeadSha,
       commentPosted: false,
-      mergeStrategy: options.mergeStrategy,
-      mode,
     };
   }
 
-  // Gate 3: Verify live PR state, exact headSha, stability-days, and CI checks.
+  // Gate 3: Verify live PR state, exact headSha, fork status, external commits,
+  // stability-days, live base-branch baseline CI subtraction, and CI checks.
+  const fallbackBaseline = persistedBaselineForRepo(
+    options.runDir,
+    options.repo,
+    state,
+  );
   const live = await fetchPrLiveStatus(options.repo, options.prNumber, {
-    baselineFailingChecks: options.baselineFailingChecks,
+    baselineFailingChecks: fallbackBaseline,
     runner,
   });
-
-  if (live.state !== "OPEN") {
-    return {
-      action: "rejected",
-      reason: `PR is not open (state=${live.state}).`,
-      repo: options.repo,
-      prNumber: options.prNumber,
-      expectedHeadSha: options.expectedHeadSha,
-      observedHeadSha: live.headSha,
-      commentPosted: false,
-      mergeStrategy: options.mergeStrategy,
-      mode,
-    };
-  }
-
-  if (live.isDraft) {
-    return {
-      action: "rejected",
-      reason: "PR is marked as draft.",
-      repo: options.repo,
-      prNumber: options.prNumber,
-      expectedHeadSha: options.expectedHeadSha,
-      observedHeadSha: live.headSha,
-      commentPosted: false,
-      mergeStrategy: options.mergeStrategy,
-      mode,
-    };
-  }
-
-  if (live.headSha !== options.expectedHeadSha) {
-    return {
-      action: "rejected",
-      reason: `Head SHA changed on GitHub (expected ${options.expectedHeadSha}, observed ${live.headSha}). Re-verify before merging.`,
-      repo: options.repo,
-      prNumber: options.prNumber,
-      expectedHeadSha: options.expectedHeadSha,
-      observedHeadSha: live.headSha,
-      commentPosted: false,
-      mergeStrategy: options.mergeStrategy,
-      mode,
-    };
-  }
-
-  if (options.respectStabilityDays) {
-    const stability = live.renovateGates.find(
-      (g) => g.name.toLowerCase() === "renovate/stability-days",
-    );
-    if (stability && (stability.state === "pending" || stability.state === "fail")) {
-      return {
-        action: "rejected",
-        reason: `Renovate stability-days cooldown gate is ${stability.rawState}.`,
-        repo: options.repo,
-        prNumber: options.prNumber,
-        expectedHeadSha: options.expectedHeadSha,
-        observedHeadSha: live.headSha,
-        commentPosted: false,
-        mergeStrategy: options.mergeStrategy,
-        mode,
-      };
-    }
-  }
 
   const reject = (reason: string): SafeMergeResult => ({
     ...base,
@@ -233,6 +344,82 @@ export async function runSafeMerge(
     observedHeadSha: live.headSha,
     commentPosted: false,
   });
+
+  if (live.isCrossRepository) {
+    return reject("Refusing to merge cross-repository fork pull request.");
+  }
+
+  if (live.state !== "OPEN") {
+    return reject(`PR is not open (state=${live.state}).`);
+  }
+
+  if (live.isDraft) {
+    return reject("PR is marked as draft.");
+  }
+
+  if (live.headSha.toLowerCase() !== options.expectedHeadSha.toLowerCase()) {
+    return reject(
+      `Head SHA changed on GitHub (expected ${options.expectedHeadSha}, observed ${live.headSha}). Re-verify before merging.`,
+    );
+  }
+
+  // Authoritative edited check: combine persisted state with live GitHub commit authors.
+  const edited = localEdited || live.hasExternalCommits;
+  if (edited) {
+    const liveDiffErr = checkPersistedDiffScope(
+      state,
+      options.expectedHeadSha,
+      Boolean(options.runDir),
+    );
+    if (liveDiffErr) {
+      return reject(liveDiffErr);
+    }
+  }
+  if (edited && options.requireBlindVerifierOnEdits) {
+    const verification = checkPersistedVerifierApproval(
+      options.runDir,
+      options.repo,
+      options.prNumber,
+      options.expectedHeadSha,
+      state,
+    );
+    if (!verification.ok) {
+      return reject(
+        `${verification.reason}${live.hasExternalCommits && !localEdited ? " (detected non-Renovate commit(s) on GitHub)" : ""}`,
+      );
+    }
+  }
+
+  // Re-check SHA-pinned GitHub Action age live at merge time.
+  if (verifyActionAge) {
+    const actionFindings = await verifyPinnedActionAges(
+      options.repo,
+      options.prNumber,
+      options.minActionAgeDays ?? 7,
+      {
+        runner,
+        now: options.now,
+        requireVerifiedTimestamp: options.requireVerifiedActionTimestamp ?? false,
+      },
+    );
+    const failedActions = actionFindings.filter((f) => !f.meetsAge);
+    if (failedActions.length > 0) {
+      return reject(
+        `Pinned GitHub Action age gate failed at merge time: ${failedActions.map((f) => `${f.uses}${f.error ? ` (${f.error})` : ` (${f.ageDays ?? "?"}d < ${f.minAgeDays}d)`}`).join(", ")}.`,
+      );
+    }
+  }
+
+  if (options.respectStabilityDays) {
+    const stability = live.renovateGates.find(
+      (g) => g.name.toLowerCase() === "renovate/stability-days",
+    );
+    if (stability && (stability.state === "pending" || stability.state === "fail")) {
+      return reject(
+        `Renovate stability-days cooldown gate is ${stability.rawState}.`,
+      );
+    }
+  }
 
   // A failed `renovate/artifacts` gate means Renovate could not update the
   // lockfile/artifacts; the PR is broken even if the rest of CI is green.
@@ -248,30 +435,10 @@ export async function runSafeMerge(
   );
   const pending = live.checks.filter((c) => c.state === "pending");
   if (failing.length > 0) {
-    return {
-      action: "rejected",
-      reason: `Failing CI checks: ${failing.map((c) => c.name).join(", ")}.`,
-      repo: options.repo,
-      prNumber: options.prNumber,
-      expectedHeadSha: options.expectedHeadSha,
-      observedHeadSha: live.headSha,
-      commentPosted: false,
-      mergeStrategy: options.mergeStrategy,
-      mode,
-    };
+    return reject(`Failing CI checks: ${failing.map((c) => c.name).join(", ")}.`);
   }
   if (pending.length > 0) {
-    return {
-      action: "rejected",
-      reason: `Pending CI checks: ${pending.map((c) => c.name).join(", ")}.`,
-      repo: options.repo,
-      prNumber: options.prNumber,
-      expectedHeadSha: options.expectedHeadSha,
-      observedHeadSha: live.headSha,
-      commentPosted: false,
-      mergeStrategy: options.mergeStrategy,
-      mode,
-    };
+    return reject(`Pending CI checks: ${pending.map((c) => c.name).join(", ")}.`);
   }
   // No checks at all usually means CI has not registered yet (right after a
   // push); merging then would skip CI entirely.
@@ -287,20 +454,14 @@ export async function runSafeMerge(
     );
   }
   if (live.mergeable === "UNKNOWN") {
-    return reject("GitHub has not computed mergeability yet (mergeable=UNKNOWN); retry shortly.");
+    return reject(
+      "GitHub has not computed mergeability yet (mergeable=UNKNOWN); retry shortly.",
+    );
   }
   if (live.mergeable === "CONFLICTING" || live.mergeStateStatus === "DIRTY") {
-    return {
-      action: "rejected",
-      reason: `PR has merge conflicts (mergeable=${live.mergeable}, mergeStateStatus=${live.mergeStateStatus}).`,
-      repo: options.repo,
-      prNumber: options.prNumber,
-      expectedHeadSha: options.expectedHeadSha,
-      observedHeadSha: live.headSha,
-      commentPosted: false,
-      mergeStrategy: options.mergeStrategy,
-      mode,
-    };
+    return reject(
+      `PR has merge conflicts (mergeable=${live.mergeable}, mergeStateStatus=${live.mergeStateStatus}).`,
+    );
   }
 
   const blockedByHumanPolicy =
@@ -338,6 +499,7 @@ export async function runSafeMerge(
       upsertPrState(options.runDir, options.repo, options.prNumber, {
         phase: "ready-for-human-merge",
         headSha: options.expectedHeadSha,
+        edited,
         ciState: "green",
         message:
           options.mode === "pr-only"
@@ -346,19 +508,15 @@ export async function runSafeMerge(
       });
     }
     return {
+      ...base,
       action: "ready-for-human-merge",
       outcome: "ready-for-human-merge",
       reason:
         options.mode === "pr-only"
           ? "Execution mode is pr-only."
           : `Blocked by branch protection (mergeStateStatus=${live.mergeStateStatus}).`,
-      repo: options.repo,
-      prNumber: options.prNumber,
-      expectedHeadSha: options.expectedHeadSha,
       observedHeadSha: live.headSha,
       commentPosted,
-      mergeStrategy: options.mergeStrategy,
-      mode,
     };
   }
 
@@ -374,21 +532,18 @@ export async function runSafeMerge(
     upsertPrState(options.runDir, options.repo, options.prNumber, {
       phase: targetOutcome,
       headSha: options.expectedHeadSha,
+      edited,
       ciState: "green",
       message: `Merged via ${options.mergeStrategy} at ${options.expectedHeadSha.slice(0, 7)}`,
     });
   }
 
   return {
+    ...base,
     action: "merged",
     outcome: targetOutcome,
-    repo: options.repo,
-    prNumber: options.prNumber,
-    expectedHeadSha: options.expectedHeadSha,
     observedHeadSha: live.headSha,
     commentPosted,
-    mergeStrategy: options.mergeStrategy,
-    mode,
   };
 }
 
@@ -402,13 +557,12 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
       "allow-no-checks",
       "help",
     ],
-    multiFlags: ["baseline-failing", "attach"],
+    multiFlags: ["attach"],
     valueFlags: [
       "repo",
       "pr",
       "expected-sha",
       "mode",
-      "verifier-approved-sha",
       "merge-strategy",
       "post-comments",
       "comment-file",
@@ -420,33 +574,43 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
   if (getBoolFlag(flags, "help")) {
     console.log(
       [
-        "Usage: cli.ts safe-merge --repo <owner/repo> --pr <number> --expected-sha <sha> [options]",
+        "Usage: cli.ts safe-merge --run-dir <path> --repo <owner/repo> --pr <number> --expected-sha <sha> [options]",
+        "",
+        "Gates read persisted state (run.json, state.json, verifier.json, discovery.json) and live",
+        "GitHub PR/base-branch status rather than trusting caller-supplied verifier or baseline flags.",
+        "When --mode is omitted, the mode recorded in run.json applies.",
         "",
         "Options:",
+        "  --run-dir <path>                Run directory (required; binding mode + verifier/diff state)",
         "  --mode <plan-only|dry-run|pr-only|autonomous>",
         "  --dry-run                       Shorthand for --mode dry-run",
         "  --plan-only                     Shorthand for --mode plan-only",
-        "  --edited                        PR includes agent source/config/test edits",
-        "  --verifier-approved-sha <sha>   Exact headSha approved by blind Verifier",
+        "  --edited                        Tighten-only flag forcing blind Verifier check",
         "  --merge-strategy <squash|merge|rebase|auto>",
         "  --post-comments <never|holds-only|migrated-and-holds|all>",
         "  --comment-file <path>           Markdown summary file for optional PR comment",
         "  --attach <path>                 Proof file to attach via gh pr comment --attach (repeatable)",
-        "  --baseline-failing <name>       Baseline failing check to subtract (repeatable)",
-        "  --run-dir <path>                Run directory; its recorded mode applies if more restrictive",
         "  --allow-no-checks               Allow merging when the head commit reports no checks",
-        "  --ignore-cooldown               Bypass renovate/stability-days check",
+        "  --ignore-cooldown               Bypass renovate/stability-days and Action-age checks",
         "  --config <path>                 Explicit config JSON path",
       ].join("\n"),
     );
     return;
   }
 
+  const runDir = getStringFlag(flags, "run-dir");
   const repo = getStringFlag(flags, "repo");
   const prNumber = getNumberFlag(flags, "pr");
   const expectedHeadSha = getStringFlag(flags, "expected-sha");
-  if (!repo || prNumber === undefined || !expectedHeadSha) {
-    throw new Error("safe-merge requires --repo, --pr, and --expected-sha");
+  if (!runDir || !repo || prNumber === undefined || !expectedHeadSha) {
+    throw new UsageError(
+      "safe-merge requires --run-dir, --repo, --pr, and --expected-sha",
+    );
+  }
+
+  const meta = readRunMeta(runDir);
+  if (!meta) {
+    throw new Error(`No run.json found in run directory ${runDir}`);
   }
 
   const modeFlag = getBoolFlag(flags, "plan-only")
@@ -472,6 +636,12 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
     },
   });
 
+  // Honor run.json's mode when no explicit CLI mode flag is passed; an explicit
+  // flag can only tighten it (never escalate a dry-run run to autonomous).
+  const effectiveMode = modeFlag
+    ? mostRestrictiveMode(meta.mode, modeFlag)
+    : meta.mode;
+
   const commentFile = getStringFlag(flags, "comment-file");
   let commentBody: string | undefined;
   if (commentFile) {
@@ -485,19 +655,20 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
     repo,
     prNumber,
     expectedHeadSha,
-    mode: cfg.orchestration.mode,
+    mode: effectiveMode,
     mergeStrategy: cfg.policy.merge_strategy,
     edited: getBoolFlag(flags, "edited") ?? false,
     requireBlindVerifierOnEdits: cfg.policy.require_blind_verifier_on_edits,
-    verifierApprovedSha: getStringFlag(flags, "verifier-approved-sha") ?? null,
     respectStabilityDays: cfg.policy.respect_stability_days,
-    baselineFailingChecks: getListFlag(flags, "baseline-failing"),
+    verifyPinnedActionAge: cfg.policy.verify_pinned_action_age,
+    requireVerifiedActionTimestamp: cfg.policy.require_verified_action_timestamp,
+    minActionAgeDays: cfg.policy.min_action_age_days,
     allowNoChecks: getBoolFlag(flags, "allow-no-checks") ?? false,
     postComments: cfg.github.post_comments,
     attachProof: cfg.github.attach_proof,
     commentBody,
     attachments: getListFlag(flags, "attach"),
-    runDir: getStringFlag(flags, "run-dir"),
+    runDir,
   });
 
   console.log(JSON.stringify(result, null, 2));

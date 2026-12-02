@@ -104,23 +104,111 @@ describe("cli.ts", () => {
     assert.match(typo.stderr, /Unknown option --dry_run/);
 
     const merge = runCli(
-      ["safe-merge", "--repo", "acme/app", "--pr", "1", "--expected-sha", "abc", "--dryrun"],
+      [
+        "safe-merge",
+        "--run-dir",
+        mkTemp(),
+        "--repo",
+        "acme/app",
+        "--pr",
+        "1",
+        "--expected-sha",
+        "abc",
+        "--dryrun",
+      ],
       env,
     );
     assert.equal(merge.status, 2);
     assert.match(merge.stderr, /Unknown option --dryrun/);
+
+    // Caller-supplied verifier/baseline bypass flags are rejected on safe-merge CLI.
+    const bypassVerifier = runCli(
+      [
+        "safe-merge",
+        "--run-dir",
+        mkTemp(),
+        "--repo",
+        "acme/app",
+        "--pr",
+        "1",
+        "--expected-sha",
+        "a".repeat(40),
+        "--verifier-approved-sha",
+        "a".repeat(40),
+      ],
+      env,
+    );
+    assert.equal(bypassVerifier.status, 2);
+    assert.match(bypassVerifier.stderr, /Unknown option --verifier-approved-sha/);
+
+    const bypassBaseline = runCli(
+      [
+        "safe-merge",
+        "--run-dir",
+        mkTemp(),
+        "--repo",
+        "acme/app",
+        "--pr",
+        "1",
+        "--expected-sha",
+        "a".repeat(40),
+        "--baseline-failing",
+        "test",
+      ],
+      env,
+    );
+    assert.equal(bypassBaseline.status, 2);
+    assert.match(bypassBaseline.stderr, /Unknown option --baseline-failing/);
+
+    const badPhase = runCli(
+      [
+        "emit",
+        "--run-dir",
+        mkTemp(),
+        "--repo",
+        "acme/app",
+        "--pr",
+        "1",
+        "--phase",
+        "made-up-phase",
+      ],
+      env,
+    );
+    assert.equal(badPhase.status, 2);
+    assert.match(badPhase.stderr, /Invalid --phase/);
 
     const missing = runCli(["init-run", "--mode", "--repos", "acme/app"], env);
     assert.equal(missing.status, 2);
     assert.match(missing.stderr, /--mode requires a value/);
   });
 
-  test("safe-merge keeps a dry-run run in dry-run even without --dry-run", () => {
+  test("safe-merge keeps a dry-run run in dry-run even without --dry-run, and honors autonomous run.json mode when --mode is omitted", () => {
     const tmp = mkTemp();
     const env = isolatedEnv(tmp);
+    const sha = "a".repeat(40);
     const init = runCli(["init-run", "--mode", "dry-run", "--repos", "acme/app"], env, tmp);
     assert.equal(init.status, 0, init.stderr);
     const { runDir } = JSON.parse(init.stdout) as { runDir: string };
+
+    // Seed PR state in runDir (safe-merge rejects missing state).
+    const seeded = runCli(
+      [
+        "emit",
+        "--run-dir",
+        runDir,
+        "--repo",
+        "acme/app",
+        "--pr",
+        "1",
+        "--phase",
+        "queued",
+        "--head-sha",
+        sha,
+      ],
+      env,
+      tmp,
+    );
+    assert.equal(seeded.status, 0, seeded.stderr);
 
     const res = runCli(
       [
@@ -130,7 +218,7 @@ describe("cli.ts", () => {
         "--pr",
         "1",
         "--expected-sha",
-        "a".repeat(40),
+        sha,
         "--mode",
         "autonomous",
         "--run-dir",
@@ -143,6 +231,58 @@ describe("cli.ts", () => {
     const out = JSON.parse(res.stdout) as { action: string; mode: string };
     assert.equal(out.action, "dry-run-verified");
     assert.equal(out.mode, "dry-run");
+
+    // An autonomous run with NO --mode flag on safe-merge must NOT downgrade to dry-run.
+    const autoInit = runCli(
+      ["init-run", "--mode", "autonomous", "--repos", "acme/app"],
+      env,
+      tmp,
+    );
+    assert.equal(autoInit.status, 0, autoInit.stderr);
+    const { runDir: autoDir } = JSON.parse(autoInit.stdout) as { runDir: string };
+    runCli(
+      [
+        "emit",
+        "--run-dir",
+        autoDir,
+        "--repo",
+        "acme/app",
+        "--pr",
+        "2",
+        "--phase",
+        "queued",
+        "--head-sha",
+        sha,
+      ],
+      env,
+      tmp,
+    );
+    const bin = join(tmp, "bin-auto");
+    mkdirSync(bin, { recursive: true });
+    const fakeGh = join(bin, "gh");
+    writeFileSync(
+      fakeGh,
+      "#!/bin/sh\necho 'fake-gh-invoked-for-live-mode' >&2\nexit 1\n",
+    );
+    chmodSync(fakeGh, 0o755);
+    const autoRes = runCli(
+      [
+        "safe-merge",
+        "--run-dir",
+        autoDir,
+        "--repo",
+        "acme/app",
+        "--pr",
+        "2",
+        "--expected-sha",
+        sha,
+      ],
+      { ...env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+      tmp,
+    );
+    // Live GitHub query was attempted (not short-circuited into dry-run).
+    assert.equal(autoRes.status, 1);
+    assert.match(autoRes.stderr, /fake-gh-invoked-for-live-mode/);
   });
 
   test("config show applies the cwd repo-local file only to the same repo", () => {
@@ -197,5 +337,332 @@ describe("cli.ts", () => {
     );
     assert.equal(res.status, 1, res.stderr);
     assert.match(JSON.parse(res.stdout).repos[0].error, /Bad credentials/);
+  });
+
+  test("emit validates strict 40-char HEAD_SHA, workspace diff-scope/push enforce guards, spawn --check and report work", () => {
+    const tmp = mkTemp();
+    const env = {
+      ...isolatedEnv(tmp),
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    };
+
+    // Set up a bare local origin + renovate branch to exercise prepare -> diff-scope -> push -> safe-merge -> report.
+    const originDir = join(tmp, "origin.git");
+    const seedDir = join(tmp, "seed");
+    mkdirSync(seedDir, { recursive: true });
+    const git = (cwd: string, ...args: string[]) =>
+      spawnSync("git", args, { cwd, env: { ...process.env, ...env }, encoding: "utf8" });
+    git(seedDir, "init", "-q", "-b", "main");
+    writeFileSync(join(seedDir, "app.ts"), "export const x = 1;\n");
+    git(seedDir, "add", "-A");
+    git(seedDir, "commit", "-q", "-m", "init");
+    git(seedDir, "clone", "--bare", "-q", seedDir, originDir);
+    git(seedDir, "remote", "add", "origin", originDir);
+    git(seedDir, "checkout", "-q", "-b", "renovate/foo-2.x");
+    writeFileSync(join(seedDir, "dep.txt"), "2.0.0\n");
+    git(seedDir, "add", "-A");
+    git(seedDir, "commit", "-q", "-m", "bump");
+    git(seedDir, "push", "-q", "origin", "renovate/foo-2.x");
+
+    const init = runCli(["init-run", "--mode", "pr-only", "--repos", "acme/app"], env, tmp);
+    assert.equal(init.status, 0, init.stderr);
+    const { runDir, meta } = JSON.parse(init.stdout) as {
+      runDir: string;
+      meta: { runId: string };
+    };
+
+    const prep = runCli(
+      [
+        "workspace",
+        "prepare",
+        "--repo",
+        "acme/app",
+        "--run-id",
+        meta.runId,
+        "--run-dir",
+        runDir,
+        "--pr",
+        "4",
+        "--head-ref",
+        "renovate/foo-2.x",
+        "--remote-url",
+        originDir,
+      ],
+      env,
+      tmp,
+    );
+    assert.equal(prep.status, 0, prep.stderr);
+    const wt = JSON.parse(prep.stdout) as { worktreeDir: string; headSha: string };
+
+    // Edit source + forbidden workflow file, commit, run diff-scope.
+    mkdirSync(join(wt.worktreeDir, ".github", "workflows"), { recursive: true });
+    writeFileSync(join(wt.worktreeDir, "app.ts"), "export const x = 2;\n");
+    writeFileSync(join(wt.worktreeDir, ".github", "workflows", "ci.yml"), "name: ci\n");
+    git(wt.worktreeDir, "add", "-A");
+    git(wt.worktreeDir, "commit", "-q", "-m", "migrate with forbidden touch");
+    const dirtySha = git(wt.worktreeDir, "rev-parse", "HEAD").stdout.trim();
+
+    const ds1 = runCli(
+      [
+        "workspace",
+        "diff-scope",
+        "--worktree",
+        wt.worktreeDir,
+        "--base-sha",
+        wt.headSha,
+        "--repo",
+        "acme/app",
+        "--run-dir",
+        runDir,
+        "--pr",
+        "4",
+      ],
+      env,
+      tmp,
+    );
+    assert.equal(ds1.status, 0, ds1.stderr);
+    assert.deepEqual(JSON.parse(ds1.stdout).forbiddenTouches, [".github/workflows/ci.yml"]);
+
+    // Attempting to erase forbiddenTouches/edited by passing --base-sha HEAD must fail!
+    const dsBypass = runCli(
+      [
+        "workspace",
+        "diff-scope",
+        "--worktree",
+        wt.worktreeDir,
+        "--base-sha",
+        dirtySha,
+        "--repo",
+        "acme/app",
+        "--run-dir",
+        runDir,
+        "--pr",
+        "4",
+      ],
+      env,
+      tmp,
+    );
+    assert.equal(dsBypass.status, 1);
+    assert.match(dsBypass.stderr, /Refusing to advance diff-scope base/);
+
+    // workspace push rejects missing --run-dir/--repo/--pr (exit 2)
+    const pushNoRun = runCli(
+      ["workspace", "push", "--worktree", wt.worktreeDir, "--head-ref", "main"],
+      env,
+      tmp,
+    );
+    assert.equal(pushNoRun.status, 2);
+
+    // workspace push rejects pushing to main (mismatching recorded headRef)
+    const pushMain = runCli(
+      [
+        "workspace",
+        "push",
+        "--run-dir",
+        runDir,
+        "--repo",
+        "acme/app",
+        "--pr",
+        "4",
+        "--worktree",
+        wt.worktreeDir,
+        "--head-ref",
+        "main",
+      ],
+      env,
+      tmp,
+    );
+    assert.equal(pushMain.status, 1);
+    assert.match(pushMain.stderr, /does not match recorded PR headRef/);
+
+    // workspace push rejects forbiddenTouches
+    const pushForbidden = runCli(
+      [
+        "workspace",
+        "push",
+        "--run-dir",
+        runDir,
+        "--repo",
+        "acme/app",
+        "--pr",
+        "4",
+        "--worktree",
+        wt.worktreeDir,
+        "--head-ref",
+        "renovate/foo-2.x",
+      ],
+      env,
+      tmp,
+    );
+    assert.equal(pushForbidden.status, 1);
+    assert.match(pushForbidden.stderr, /forbidden path\(s\) modified/);
+
+    // Legitimately remove the forbidden file, commit, and verify push fails until diff-scope is re-run
+    git(wt.worktreeDir, "rm", "-q", ".github/workflows/ci.yml");
+    git(wt.worktreeDir, "commit", "-q", "-m", "revert forbidden file");
+    const cleanSha = git(wt.worktreeDir, "rev-parse", "HEAD").stdout.trim();
+
+    const pushStale = runCli(
+      [
+        "workspace",
+        "push",
+        "--run-dir",
+        runDir,
+        "--repo",
+        "acme/app",
+        "--pr",
+        "4",
+        "--worktree",
+        wt.worktreeDir,
+        "--head-ref",
+        "renovate/foo-2.x",
+      ],
+      env,
+      tmp,
+    );
+    assert.equal(pushStale.status, 1);
+    assert.match(pushStale.stderr, /does not match last checked diffScope\.headSha/);
+
+    // Re-run diff-scope against the true worktreeBaseSha -> clean, then push succeeds using pr-only from run.json (no --mode flag!)
+    const ds2 = runCli(
+      [
+        "workspace",
+        "diff-scope",
+        "--worktree",
+        wt.worktreeDir,
+        "--base-sha",
+        wt.headSha,
+        "--repo",
+        "acme/app",
+        "--run-dir",
+        runDir,
+        "--pr",
+        "4",
+      ],
+      env,
+      tmp,
+    );
+    assert.equal(ds2.status, 0, ds2.stderr);
+    assert.deepEqual(JSON.parse(ds2.stdout).forbiddenTouches, []);
+
+    const pushOk = runCli(
+      [
+        "workspace",
+        "push",
+        "--run-dir",
+        runDir,
+        "--repo",
+        "acme/app",
+        "--pr",
+        "4",
+        "--worktree",
+        wt.worktreeDir,
+        "--head-ref",
+        "renovate/foo-2.x",
+      ],
+      env,
+      tmp,
+    );
+    assert.equal(pushOk.status, 0, pushOk.stderr);
+    assert.equal(JSON.parse(pushOk.stdout).pushed, true);
+    assert.equal(JSON.parse(pushOk.stdout).mode, "pr-only");
+
+    // emit rejects verifier.md without HEAD_SHA:
+    const badVerifierMd = join(tmp, "bad-v.md");
+    writeFileSync(badVerifierMd, "VERDICT: APPROVE\nSUMMARY: Missing sha\n");
+    const emitNoSha = runCli(
+      [
+        "emit",
+        "--run-dir",
+        runDir,
+        "--repo",
+        "acme/app",
+        "--pr",
+        "4",
+        "--phase",
+        "verifying",
+        "--head-sha",
+        cleanSha,
+        "--verifier-verdict",
+        "APPROVE",
+        "--verifier-file",
+        badVerifierMd,
+      ],
+      env,
+      tmp,
+    );
+    assert.equal(emitNoSha.status, 1);
+    assert.match(emitNoSha.stderr, /missing required full 40-character HEAD_SHA/);
+
+    // emit succeeds with exact 40-char HEAD_SHA
+    const verifierMd = join(tmp, "v.md");
+    writeFileSync(
+      verifierMd,
+      `VERDICT: APPROVE\nHEAD_SHA: ${cleanSha}\nSUMMARY: Clean migration.\n`,
+    );
+    const emitVer = runCli(
+      [
+        "emit",
+        "--run-dir",
+        runDir,
+        "--repo",
+        "acme/app",
+        "--pr",
+        "4",
+        "--phase",
+        "verifying",
+        "--head-sha",
+        cleanSha,
+        "--edited",
+        "--verifier-verdict",
+        "APPROVE",
+        "--verifier-file",
+        verifierMd,
+      ],
+      env,
+      tmp,
+    );
+    assert.equal(emitVer.status, 0, emitVer.stderr);
+    assert.equal(JSON.parse(emitVer.stdout).verifier.verdict, "APPROVE");
+
+    // safe-merge --dry-run verifies persisted verifier + diffScope and records dry-run-verified phase
+    const sm = runCli(
+      [
+        "safe-merge",
+        "--run-dir",
+        runDir,
+        "--repo",
+        "acme/app",
+        "--pr",
+        "4",
+        "--expected-sha",
+        cleanSha,
+        "--dry-run",
+      ],
+      env,
+      tmp,
+    );
+    assert.equal(sm.status, 0, sm.stderr);
+    assert.equal(JSON.parse(sm.stdout).action, "dry-run-verified");
+
+    // spawn --check succeeds on default native config
+    const sp = runCli(["spawn", "--check"], env, tmp);
+    assert.equal(sp.status, 0, sp.stderr);
+    assert.equal(JSON.parse(sp.stdout).ok, true);
+
+    // report generates report.md and report.html containing Dry-Run Verified
+    const rep = runCli(["report", "--run-dir", runDir, "--finalize"], env, tmp);
+    assert.equal(rep.status, 0, rep.stderr);
+    const repOut = JSON.parse(rep.stdout) as {
+      mdPath: string;
+      htmlPath: string;
+      counts: { dryRunVerified: number };
+    };
+    assert.equal(existsSync(repOut.mdPath), true);
+    assert.equal(existsSync(repOut.htmlPath), true);
+    assert.equal(repOut.counts.dryRunVerified, 1);
   });
 });

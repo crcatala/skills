@@ -2,7 +2,16 @@ import { getBoolFlag, getListFlag, getStringFlag, parseArgs } from "../lib/args.
 import { getStateRoot, loadConfig } from "../lib/config.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
 import { detectRepoFromCwd, repoRootForTarget } from "../lib/git.ts";
-import { discoverRepoPrs, listOwnerRepos } from "../lib/github.ts";
+import {
+  discoverRepoPrs,
+  listOwnerRepos,
+  type ResolvedActionTimestamp,
+} from "../lib/github.ts";
+import {
+  readPrState,
+  upsertPrState,
+  writeDiscoveryResult,
+} from "../lib/state.ts";
 import type {
   CommandRunner,
   DiscoverResult,
@@ -12,6 +21,7 @@ import type {
 export interface RunDiscoverOptions {
   cwd?: string;
   configPath?: string;
+  runDir?: string;
   repo?: string;
   repos?: string[];
   owner?: string;
@@ -104,7 +114,7 @@ export async function runDiscover(
     );
   }
 
-  const commitDateCache = new Map<string, Promise<string | null>>();
+  const commitDateCache = new Map<string, Promise<ResolvedActionTimestamp>>();
   const repoSummaries = await mapWithConcurrency(
     targetRepos,
     options.concurrency ?? 6,
@@ -124,6 +134,8 @@ export async function runDiscover(
           prioritizeOsv: repoCfg.scope.prioritize_osv,
           respectStabilityDays: repoCfg.policy.respect_stability_days,
           verifyPinnedActionAge: repoCfg.policy.verify_pinned_action_age,
+          requireVerifiedActionTimestamp:
+            repoCfg.policy.require_verified_action_timestamp,
           minActionAgeDays: repoCfg.policy.min_action_age_days,
           recheck: Boolean(options.recheck),
           runner,
@@ -160,7 +172,7 @@ export async function runDiscover(
       return a.number - b.number;
     });
 
-  return {
+  const result: DiscoverResult = {
     generatedAt: now.toISOString(),
     scope: {
       mode: scopeMode,
@@ -182,6 +194,39 @@ export async function runDiscover(
     repos: repoSummaries,
     queue,
   };
+
+  if (options.runDir) {
+    writeDiscoveryResult(options.runDir, result);
+    for (const pr of allPrs) {
+      const existing = readPrState(options.runDir, pr.repo, pr.number);
+      upsertPrState(
+        options.runDir,
+        pr.repo,
+        pr.number,
+        {
+          title: pr.title,
+          url: pr.url,
+          headRef: pr.headRef,
+          baseRef: pr.baseRef,
+          headSha: existing?.headSha ?? pr.headSha,
+          discoveredHeadSha: existing?.discoveredHeadSha ?? pr.headSha,
+          priority: pr.priority,
+          hasExternalCommits: pr.hasExternalCommits,
+          requiresHumanMerge: pr.requiresHumanMerge,
+          baselineFailingChecks: pr.baselineFailingChecks,
+          actionAgeFindings: pr.actionAgeFindings,
+          skipReason: pr.skipReason,
+          phase: existing ? existing.phase : pr.skipReason ? "skipped" : "queued",
+          ...(pr.skipReason && !existing
+            ? { message: `Skipped during discovery: ${pr.skipReason}` }
+            : {}),
+        },
+        now,
+      );
+    }
+  }
+
+  return result;
 }
 
 export function formatDiscoverHuman(result: DiscoverResult): string {
@@ -239,7 +284,7 @@ export async function cliDiscover(argv: string[]): Promise<void> {
       "help",
     ],
     multiFlags: ["repos"],
-    valueFlags: ["repo", "owner", "config"],
+    valueFlags: ["repo", "owner", "config", "run-dir"],
   });
 
   if (getBoolFlag(flags, "help")) {
@@ -257,6 +302,7 @@ export async function cliDiscover(argv: string[]): Promise<void> {
         "  --include-empty         Scan all non-archived owner repos, not only those with open Renovate PRs",
         "  --recheck               Include PRs previously held at the same headSha",
         "  --ignore-cooldown       Ignore renovate/stability-days and Action age checks",
+        "  --run-dir <path>        Persist discovery.json and seed per-PR state.json entries",
         "  --config <path>         Explicit config JSON path",
         "  --human                 Print human-readable summary instead of JSON",
       ].join("\n"),
@@ -266,6 +312,7 @@ export async function cliDiscover(argv: string[]): Promise<void> {
 
   const result = await runDiscover({
     configPath: getStringFlag(flags, "config"),
+    runDir: getStringFlag(flags, "run-dir"),
     repo: getStringFlag(flags, "repo"),
     repos: getListFlag(flags, "repos"),
     owner: getStringFlag(flags, "owner"),

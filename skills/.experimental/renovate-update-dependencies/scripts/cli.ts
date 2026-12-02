@@ -12,7 +12,9 @@ import { initRun } from "./lib/state.ts";
 import { cliCiWait } from "./commands/ci-wait.ts";
 import { cliDiscover } from "./commands/discover.ts";
 import { cliEmit } from "./commands/emit.ts";
+import { cliReport } from "./commands/report.ts";
 import { cliSafeMerge } from "./commands/safe-merge.ts";
+import { cliSpawn } from "./commands/spawn.ts";
 import { cliWorkspace } from "./commands/workspace.ts";
 import type { ExecutionMode } from "./lib/types.ts";
 
@@ -27,10 +29,12 @@ function printRootHelp(): void {
       "  config       Inspect or validate effective configuration",
       "  init-run     Initialize a new XDG run directory and events.ndjson log",
       "  discover     Discover & prioritize Renovate PRs with preflight gates",
-      "  workspace    Manage bare-repo mirrors and ephemeral git worktrees",
-      "  emit         Update per-PR state.json, append events.ndjson, record holds",
+      "  workspace    Manage bare-repo mirrors, ephemeral worktrees, diff-scope & push",
+      "  spawn        Run worker/verifier on codex/claude/pi/antigravity or check readiness",
+      "  emit         Update per-PR state.json, persist verifier verdicts, record holds",
       "  ci-wait      Deterministically poll SHA-pinned CI checks with log tails",
-      "  safe-merge   Verify invariants (SHA, verifier, CI, mode) and merge safely",
+      "  safe-merge   Verify state-backed invariants (SHA, verifier, Action age, CI) and merge",
+      "  report       Render executive report.md and offline self-contained report.html",
       "",
       "Run `node scripts/cli.ts <command> --help` for command-specific options.",
     ].join("\n"),
@@ -138,6 +142,9 @@ async function main(): Promise<void> {
     case "workspace":
       await cliWorkspace(rest);
       return;
+    case "spawn":
+      await cliSpawn(rest);
+      return;
     case "emit":
       await cliEmit(rest);
       return;
@@ -146,6 +153,9 @@ async function main(): Promise<void> {
       return;
     case "safe-merge":
       await cliSafeMerge(rest);
+      return;
+    case "report":
+      await cliReport(rest);
       return;
     default:
       console.error(`Unknown command: ${command}`);

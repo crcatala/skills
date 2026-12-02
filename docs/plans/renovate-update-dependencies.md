@@ -1,6 +1,6 @@
 # Implementation Plan: `renovate-update-dependencies`
 
-> **Status:** Phases 0 and 1 implemented (core primitives; see PR #24). Phases 2–4 pending. December 2026
+> **Status:** Phases 0, 1, and 2 implemented (core primitives, playbooks, security/multi-harness runner, state-backed gates, and executive reports). Phases 3–4 pending. December 2026
 > **Target skill path:** `skills/.experimental/renovate-update-dependencies/`
 > **Lifecycle note:** This is a temporary design and implementation plan used to guide initial build-out and dogfooding. Once `renovate-update-dependencies` is implemented, dogfooded, and promoted to `skills/renovate-update-dependencies/`, this document should be removed (or condensed into a permanent ADR under `docs/decisions/`) and subsequent work tracked in GitHub Issues.
 
@@ -109,28 +109,28 @@ Files marked † are planned for later phases and do not exist yet.
 skills/.experimental/renovate-update-dependencies/
 ├── SKILL.md                        # Concise orchestrator instructions (< 500 lines)
 ├── references/
-│   ├── worker-playbook.md         † # Research, codemods, call-site audit, migration, proof ladder
-│   ├── verifier-playbook.md       † # Blind adversarial review rubric & anti-shortcut checklist
-│   ├── hold-policy.md             † # Explicit Hold vs. Do-Not-Hold boundaries & Decision Brief template
-│   ├── supply-chain.md            † # Untrusted-input delimiting, cooldowns, ignoreScripts, secret scrubbing
+│   ├── worker-playbook.md          # Research, codemods, call-site audit, migration, proof ladder
+│   ├── verifier-playbook.md        # Blind adversarial review rubric & anti-shortcut checklist
+│   ├── hold-policy.md              # Explicit Hold vs. Do-Not-Hold boundaries & Decision Brief template
+│   ├── supply-chain.md             # Untrusted-input delimiting, cooldowns, ignoreScripts, secret scrubbing
 │   └── config-schema.md            # Config file locations, precedence, and full example
 ├── scripts/
 │   ├── cli.ts                      # Unified entrypoint (`node scripts/cli.ts <subcommand> ...`)
 │   ├── lib/
 │   │   ├── config.ts               # XDG + repo-local config loading & validation
-│   │   ├── state.ts                # Run store, events.ndjson writer/reader, local hold index
-│   │   ├── github.ts               # gh GraphQL/REST wrappers + base-branch CI subtraction
-│   │   ├── harnesses.ts           † # codex / claude / pi / antigravity headless adapters + readiness check
-│   │   ├── security.ts            † # Secret scrubbing env helper, stability/action-age checks
+│   │   ├── state.ts                # Run store, events.ndjson writer/reader, lock-protected state & hold index
+│   │   ├── github.ts               # gh GraphQL/REST wrappers, paginated rollups, server-verified Action ages
+│   │   ├── harnesses.ts            # codex / claude / pi / antigravity headless adapters + readiness check
+│   │   ├── security.ts             # Secret scrubbing env helper, untrusted delimiting, verifier parser
 │   │   └── types.ts                # Shared TypeScript interfaces
 │   ├── commands/
 │   │   ├── discover.ts             # Fleet/single-repo Renovate PR discovery + preflight signals
-│   │   ├── workspace.ts            # Bare-repo mirror cache + ephemeral worktree create/cleanup
-│   │   ├── spawn.ts               † # Launch worker/verifier on configured harness + stream logs
+│   │   ├── workspace.ts            # Bare-repo mirror cache + ephemeral worktree create/rebase/push/cleanup
+│   │   ├── spawn.ts                # Launch worker/verifier on configured harness + stream logs
 │   │   ├── ci-wait.ts              # Deterministic SHA-pinned CI polling + failing log tails
-│   │   ├── safe-merge.ts           # Head-SHA check, CI gate, optional PR comment + merge
-│   │   ├── emit.ts                 # Update PR phase/metadata + append events.ndjson
-│   │   ├── report.ts              † # Render executive report.md + self-contained report.html
+│   │   ├── safe-merge.ts           # State-backed SHA, verifier, Action-age, CI gates + optional PR comment
+│   │   ├── emit.ts                 # Update per-PR state.json, persist verifier verdicts, record holds
+│   │   ├── report.ts               # Render executive report.md + self-contained offline report.html
 │   │   └── monitor.ts             † # Live ANSI TUI + `--web` localhost SSE dashboard
 │   └── assets/
 │       └── dashboard.html         † # Single-file HTML/CSS/JS live & historical viewer (no build step)
@@ -142,8 +142,9 @@ skills/.experimental/renovate-update-dependencies/
     ├── workspace.test.ts
     ├── ci-wait.test.ts
     ├── safe-merge.test.ts
-    ├── report.test.ts      †
-    ├── harnesses.test.ts   †
+    ├── security.test.ts
+    ├── report.test.ts
+    ├── harnesses.test.ts
     └── monitor.test.ts     †
 ```
 
@@ -165,7 +166,7 @@ queued → preflight → researching → planning → migrating → proving
 - **Priority ordering**: OSV vulnerability alerts (`osvVulnerabilityAlerts`) first, then stuck/red/conflicted PRs, then grouped/runtime/TypeScript/major/`0.x` updates.
 - **Base-branch CI subtraction**: Fetch the default branch's latest check runs and record any already-failing checks so workers ignore pre-existing baseline failures (while flagging red default branches in the executive report).
 - **Early skips**:
-  - `skipped:cooldown`: `renovate/stability-days` is pending/failing (unless `--ignore-cooldown` is explicitly passed). Also verify commit age directly for SHA-pinned GitHub Actions (since Renovate's `timestamp-optional` skips cooldown checks for them). Known limitation: the age comes from the Action commit's committer date, which its author controls and can backdate; a tag or release publication date would be harder to forge (revisit in Phase 2).
+  - `skipped:cooldown`: `renovate/stability-days` is pending/failing (unless `--ignore-cooldown` is explicitly passed). Also verify SHA-pinned GitHub Action ages directly (since Renovate's `timestamp-optional` skips cooldown checks for them), combining GitHub server-side timestamps (release `publishedAt`, associated merged PR `mergedAt`, earliest `checkSuite.createdAt`) with `committedDate` via conservative `max` to defeat committer-date backdating (with optional tighten-only `policy.require_verified_action_timestamp: true`).
   - `skipped:already-held`: `(repo, pr, headSha)` is recorded as held in local state (or via PR hold marker comment if GitHub trail is enabled), unless `--recheck` is passed.
   - `skipped:automerge-green`: GitHub platform auto-merge is armed and CI is passing/pending with no conflicts. (Red or conflicted automerge PRs *are* picked up.)
 - **Branch-protection inspection**: Detect required external human approvals or mandatory commit signing up front so workers know whether the terminal state will be `ready-for-human-merge` rather than an autonomous merge.

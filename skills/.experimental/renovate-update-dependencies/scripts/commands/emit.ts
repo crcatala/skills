@@ -1,22 +1,32 @@
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   getBoolFlag,
   getListFlag,
   getNumberFlag,
   getStringFlag,
   parseArgs,
+  UsageError,
 } from "../lib/args.ts";
 import { getStateRoot } from "../lib/config.ts";
+import { isFullCommitSha, parseVerifierOutput } from "../lib/security.ts";
 import {
   formatHoldMarker,
+  isValidPrPhase,
+  prDirPath,
   recordLocalHold,
   upsertPrState,
+  verifierMdPath,
+  writeVerifierRecord,
 } from "../lib/state.ts";
-import type {
-  PrPhase,
-  PrPriority,
-  PrStateRecord,
-  PrTrack,
-  SkipReason,
+import {
+  VALID_PR_PHASES,
+  type PrPriority,
+  type PrStateRecord,
+  type PrTrack,
+  type SkipReason,
+  type VerifierRecord,
+  type VerifierVerdict,
 } from "../lib/types.ts";
 
 export async function cliEmit(argv: string[]): Promise<void> {
@@ -34,12 +44,18 @@ export async function cliEmit(argv: string[]): Promise<void> {
       "track",
       "priority",
       "skip-reason",
-      "verifier-approved-sha",
+      "verifier-verdict",
+      "verifier-file",
+      "verifier-harness",
+      "verifier-model",
+      "verifier-effort",
       "ci-state",
       "harness",
       "model",
       "message",
       "hold-reason",
+      "refactor-summary",
+      "diff-stats",
       "state-root",
     ],
   });
@@ -50,6 +66,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
         "Usage: cli.ts emit --run-dir <path> --repo <owner/repo> --pr <number> --phase <phase> [options]",
         "",
         "Options:",
+        `  --phase <phase>                One of: ${Array.from(VALID_PR_PHASES).join(", ")}`,
         "  --title <text>                 PR title",
         "  --url <url>                    PR URL",
         "  --head-sha <sha>               Current head SHA",
@@ -57,10 +74,17 @@ export async function cliEmit(argv: string[]): Promise<void> {
         "  --priority <osv|stuck-automerge|runtime|major|minor-0x|grouped|other>",
         "  --skip-reason <cooldown|action-age|already-held|automerge-green>",
         "  --edited                       Mark PR as having agent code/config/test edits",
-        "  --verifier-approved-sha <sha>  Record blind Verifier approval for headSha",
+        "  --verifier-verdict <APPROVE|CHANGES_REQUESTED>",
+        "                                 Persist blind Verifier verdict (requires --verifier-file and --head-sha)",
+        "  --verifier-file <path>         Path to Verifier markdown output containing structured VERDICT line",
+        "  --verifier-harness <name>      Verifier harness name (default: native)",
+        "  --verifier-model <name>        Verifier model identifier",
+        "  --verifier-effort <level>      Verifier effort level",
         "  --ci-state <pending|green|failed|timeout|unknown>",
-        "  --harness <name>               Worker/verifier harness name",
-        "  --model <name>                 Model identifier",
+        "  --harness <name>               Worker harness name",
+        "  --model <name>                 Worker model identifier",
+        "  --refactor-summary <text>      One-line migration summary for executive reports",
+        "  --diff-stats <text>            Compact diff summary (e.g. '4 files, +62/-38')",
         "  --proof <path>                 Register proof artifact path (repeatable)",
         "  --message <text>               Heartbeat / status note",
         "  --hold-reason <text>           Reason for holding (paired with --record-hold)",
@@ -74,11 +98,17 @@ export async function cliEmit(argv: string[]): Promise<void> {
   const runDir = getStringFlag(flags, "run-dir");
   const repo = getStringFlag(flags, "repo");
   const prNumber = getNumberFlag(flags, "pr");
-  const phase = getStringFlag(flags, "phase") as PrPhase | undefined;
+  const phaseRaw = getStringFlag(flags, "phase");
 
-  if (!runDir || !repo || prNumber === undefined || !phase) {
-    throw new Error("emit requires --run-dir, --repo, --pr, and --phase");
+  if (!runDir || !repo || prNumber === undefined || !phaseRaw) {
+    throw new UsageError("emit requires --run-dir, --repo, --pr, and --phase");
   }
+  if (!isValidPrPhase(phaseRaw)) {
+    throw new UsageError(
+      `Invalid --phase "${phaseRaw}" (expected one of: ${Array.from(VALID_PR_PHASES).join(", ")})`,
+    );
+  }
+  const phase = phaseRaw;
 
   const patch: Partial<PrStateRecord> = { phase };
   const title = getStringFlag(flags, "title");
@@ -95,8 +125,6 @@ export async function cliEmit(argv: string[]): Promise<void> {
   if (skipReason !== undefined) patch.skipReason = skipReason;
   const edited = getBoolFlag(flags, "edited");
   if (edited !== undefined) patch.edited = edited;
-  const verifierSha = getStringFlag(flags, "verifier-approved-sha");
-  if (verifierSha !== undefined) patch.verifierApprovedSha = verifierSha;
   const ciState = getStringFlag(flags, "ci-state") as PrStateRecord["ciState"];
   if (ciState !== undefined) patch.ciState = ciState;
   const harness = getStringFlag(flags, "harness");
@@ -107,8 +135,98 @@ export async function cliEmit(argv: string[]): Promise<void> {
   if (message !== undefined) patch.message = message;
   const holdReason = getStringFlag(flags, "hold-reason");
   if (holdReason !== undefined) patch.holdReason = holdReason;
+  const refactorSummary = getStringFlag(flags, "refactor-summary");
+  if (refactorSummary !== undefined) patch.refactorSummary = refactorSummary;
+  const diffStats = getStringFlag(flags, "diff-stats");
+  if (diffStats !== undefined) patch.diffStats = diffStats;
   const proofFiles = getListFlag(flags, "proof");
   if (proofFiles.length > 0) patch.proofFiles = proofFiles;
+
+  // Validate and persist blind Verifier record when recording a verdict (native harness path).
+  const verifierVerdictRaw = getStringFlag(flags, "verifier-verdict");
+  const verifierFileFlag = getStringFlag(flags, "verifier-file");
+  let verifierRecord: VerifierRecord | undefined;
+
+  if (verifierVerdictRaw !== undefined || verifierFileFlag !== undefined) {
+    if (!headSha || !isFullCommitSha(headSha)) {
+      throw new UsageError(
+        "Recording a verifier verdict requires --head-sha <full-40-char-sha>",
+      );
+    }
+    const normalizedHeadSha = headSha.toLowerCase();
+    const normalizedExpected = verifierVerdictRaw
+      ? (verifierVerdictRaw
+          .toUpperCase()
+          .replace(/-/g, "_") as VerifierVerdict)
+      : undefined;
+    if (
+      normalizedExpected &&
+      normalizedExpected !== "APPROVE" &&
+      normalizedExpected !== "CHANGES_REQUESTED"
+    ) {
+      throw new UsageError(
+        `Invalid --verifier-verdict "${verifierVerdictRaw}" (expected APPROVE or CHANGES_REQUESTED)`,
+      );
+    }
+
+    const canonicalMd = verifierMdPath(runDir, repo, prNumber);
+    const sourceMd = verifierFileFlag ?? canonicalMd;
+    if (!existsSync(sourceMd)) {
+      throw new Error(
+        `Verifier output file does not exist: ${sourceMd}. Blind Verifier approval requires a written review artifact.`,
+      );
+    }
+    const content = readFileSync(sourceMd, "utf8");
+    const parsed = parseVerifierOutput(content);
+    if (!parsed.verdict) {
+      throw new Error(
+        `Invalid verifier output in ${sourceMd}: ${parsed.error ?? "missing VERDICT line"}`,
+      );
+    }
+    if (normalizedExpected && parsed.verdict !== normalizedExpected) {
+      throw new Error(
+        `Verifier verdict mismatch: flag says ${normalizedExpected}, but ${sourceMd} states VERDICT: ${parsed.verdict}`,
+      );
+    }
+    if (!parsed.headSha || !isFullCommitSha(parsed.headSha)) {
+      throw new Error(
+        `Invalid verifier output in ${sourceMd}: missing required full 40-character HEAD_SHA line.`,
+      );
+    }
+    if (parsed.headSha.toLowerCase() !== normalizedHeadSha) {
+      throw new Error(
+        `Verifier HEAD_SHA mismatch: --head-sha is ${normalizedHeadSha}, but ${sourceMd} reviewed ${parsed.headSha}`,
+      );
+    }
+
+    mkdirSync(prDirPath(runDir, repo, prNumber), { recursive: true });
+    if (resolve(sourceMd) !== resolve(canonicalMd)) {
+      copyFileSync(sourceMd, canonicalMd);
+    }
+
+    const verifierHarness = getStringFlag(flags, "verifier-harness") ?? "native";
+    const verifierModel = getStringFlag(flags, "verifier-model");
+    const verifierEffort = getStringFlag(flags, "verifier-effort");
+
+    verifierRecord = {
+      verdict: parsed.verdict,
+      headSha: normalizedHeadSha,
+      harness: verifierHarness,
+      ...(verifierModel ? { model: verifierModel } : {}),
+      ...(verifierEffort ? { effort: verifierEffort } : {}),
+      verifierFile: canonicalMd,
+      reviewedAt: new Date().toISOString(),
+      ...(parsed.summary ? { summary: parsed.summary } : {}),
+      findings: parsed.findings,
+    };
+    writeVerifierRecord(runDir, repo, prNumber, verifierRecord);
+
+    patch.verifierVerdict = verifierRecord.verdict;
+    patch.verifierApprovedSha =
+      verifierRecord.verdict === "APPROVE" ? normalizedHeadSha : null;
+    patch.verifierHarness = verifierHarness;
+    if (verifierModel) patch.verifierModel = verifierModel;
+  }
 
   const updated = upsertPrState(runDir, repo, prNumber, patch);
 
@@ -132,6 +250,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
     JSON.stringify(
       {
         state: updated,
+        ...(verifierRecord ? { verifier: verifierRecord } : {}),
         ...(holdMarker ? { holdMarker } : {}),
       },
       null,

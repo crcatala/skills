@@ -15,12 +15,31 @@ export type PrPhase =
   | "proving"
   | "verifying"
   | "ci-wait"
+  | "dry-run-verified"
   | "merged-clean"
   | "migrated-merged"
   | "ready-for-human-merge"
   | "held"
   | "skipped"
   | "failed";
+
+export const VALID_PR_PHASES: ReadonlySet<PrPhase> = new Set<PrPhase>([
+  "queued",
+  "preflight",
+  "researching",
+  "planning",
+  "migrating",
+  "proving",
+  "verifying",
+  "ci-wait",
+  "dry-run-verified",
+  "merged-clean",
+  "migrated-merged",
+  "ready-for-human-merge",
+  "held",
+  "skipped",
+  "failed",
+]);
 
 export type SkipReason =
   | "cooldown"
@@ -40,6 +59,18 @@ export type PrPriority =
 export type PrTrack = "fast-path" | "migrate" | "hold";
 
 export type CheckState = "pass" | "fail" | "pending" | "neutral" | "skipped";
+
+export type SpawnRole = "worker" | "verifier" | "triage";
+
+export type HarnessName = "native" | "codex" | "claude" | "pi" | "antigravity";
+
+export type ActionTimestampSource =
+  | "release-published"
+  | "pr-merged"
+  | "check-suite"
+  | "committer-date";
+
+export type VerifierVerdict = "APPROVE" | "CHANGES_REQUESTED";
 
 export interface AgentRoleConfig {
   harness: string;
@@ -64,6 +95,7 @@ export interface RepoOverride {
   policy?: {
     respect_stability_days?: boolean;
     verify_pinned_action_age?: boolean;
+    require_verified_action_timestamp?: boolean;
     min_action_age_days?: number;
     ignore_scripts?: boolean;
     require_blind_verifier_on_edits?: boolean;
@@ -105,6 +137,7 @@ export interface SkillConfig {
     require_blind_verifier_on_edits: boolean;
     respect_stability_days: boolean;
     verify_pinned_action_age: boolean;
+    require_verified_action_timestamp: boolean;
     min_action_age_days: number;
     ignore_scripts: boolean;
     merge_strategy: MergeStrategy;
@@ -148,6 +181,11 @@ export interface ActionAgeFinding {
   actionRepo: string;
   sha: string;
   committedAt?: string;
+  /** Effective timestamp used for age calculation (most recent server-verified or committer date). */
+  observedAt?: string;
+  timestampSource?: ActionTimestampSource;
+  /** True when observedAt comes from a GitHub server-side timestamp (release, merged PR, or check suite). */
+  timestampVerified?: boolean;
   ageDays?: number;
   minAgeDays: number;
   meetsAge: boolean;
@@ -249,6 +287,34 @@ export interface RunMeta {
   configSources: string[];
 }
 
+export interface DiffScopeRecord {
+  baseSha: string;
+  headSha: string;
+  changedFiles: string[];
+  hasEdits: boolean;
+  forbiddenTouches: string[];
+  checkedAt: string;
+}
+
+export interface VerifierFinding {
+  file?: string;
+  line?: number;
+  severity?: "blocking" | "warning" | "note";
+  message: string;
+}
+
+export interface VerifierRecord {
+  verdict: VerifierVerdict;
+  headSha: string;
+  harness: string;
+  model?: string;
+  effort?: string;
+  verifierFile: string;
+  reviewedAt: string;
+  summary?: string;
+  findings: VerifierFinding[];
+}
+
 export interface PrStateRecord {
   repo: string;
   prNumber: number;
@@ -257,17 +323,30 @@ export interface PrStateRecord {
   headRef?: string;
   baseRef?: string;
   headSha?: string;
+  discoveredHeadSha?: string;
+  /** Recorded base SHA of the ephemeral worktree (from prepare or rebase) used to anchor diff-scope. */
+  worktreeBaseSha?: string;
   phase: PrPhase;
   track?: PrTrack;
   priority?: PrPriority;
   skipReason?: SkipReason | null;
   edited?: boolean;
+  hasExternalCommits?: boolean;
+  requiresHumanMerge?: boolean;
+  baselineFailingChecks?: string[];
+  actionAgeFindings?: ActionAgeFinding[];
+  diffScope?: DiffScopeRecord;
+  verifierVerdict?: VerifierVerdict | null;
   verifierApprovedSha?: string | null;
+  verifierHarness?: string;
+  verifierModel?: string;
   harness?: string;
   model?: string;
   ciState?: "pending" | "green" | "failed" | "timeout" | "unknown";
   message?: string;
   holdReason?: string;
+  refactorSummary?: string;
+  diffStats?: string;
   proofFiles: string[];
   updatedAt: string;
 }
