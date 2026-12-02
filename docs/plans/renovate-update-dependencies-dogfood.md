@@ -43,3 +43,8 @@
 
 | # | Run | Severity | What happened | Expected | Points at | Status |
 |---|-----|----------|---------------|----------|-----------|--------|
+| R1 | PR #30 review | medium | `spawn --run-dir` re-reads config and accepts `--spec`, so it can run settings `init-run` never preflighted | Default to `run.json` `agents`; record overrides | `scripts/commands/spawn.ts` | deferred |
+| R2 | PR #30 review | low | Probe never runs a command, so it never exercises Codex `--sandbox read-only`; a host where the sandbox cannot start passes preflight | Watch the first Codex Verifier run | `scripts/lib/harnesses.ts` `probeHarness` | watch |
+| R3 | PR #30 review | low | Claude Verifier runs with `--dangerously-skip-permissions` despite `--disallowedTools` / `--permission-mode` existing | Restrict to read-only tools | `scripts/lib/harnesses.ts` claude args | deferred |
+| R4 | PR #30 review | low | TUI harness column (14 chars) truncates effort | Widen or drop prefix | `scripts/commands/monitor.ts` | deferred |
+| R5 | PR #30 review | low | Claude `resolvedModels` lists every `modelUsage` key, which may include a background model | Confirm on a real run | `scripts/lib/harnesses.ts` | watch |
