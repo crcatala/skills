@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { preflightRunAgents, runSpawn } from "../scripts/commands/spawn.ts";
+import { runSpawn } from "../scripts/commands/spawn.ts";
 import { renderReportMarkdown } from "../scripts/commands/report.ts";
 import {
   codexFailureDetail,
@@ -22,6 +22,12 @@ import {
   formatAgentLabel,
   probeHarness,
 } from "../scripts/lib/harnesses.ts";
+import {
+  checkAgentSpec,
+  offlineCheckHarness,
+  preflightRunAgents,
+  probeCachePath,
+} from "../scripts/lib/preflight.ts";
 import { initRun, readPrState, readVerifierRecord } from "../scripts/lib/state.ts";
 
 const cliPath = fileURLToPath(new URL("../scripts/cli.ts", import.meta.url));
@@ -51,7 +57,20 @@ function fakeCodex(binDir: string, tmp: string): string {
   writeExecutable(
     join(binDir, "codex"),
     `#!/usr/bin/env bash
-if [ "$1" = "--version" ]; then echo "codex-cli 9.9.9"; exit 0; fi
+if [ "$1" = "--version" ]; then echo "codex-cli \${FAKE_CODEX_VERSION:-9.9.9}"; exit 0; fi
+if [ "$1" = "login" ]; then
+  if [ "\${FAKE_CODEX_LOGIN:-in}" = "out" ]; then echo "Not logged in" >&2; exit 1; fi
+  echo "Logged in using ChatGPT"; exit 0
+fi
+if [ "$1" = "debug" ] && [ "$2" = "models" ]; then
+  cat <<'JSON'
+{"models":[
+ {"slug":"m1","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"}]},
+ {"slug":"m-hidden","visibility":"hide","supported_reasoning_levels":[{"effort":"low"},{"effort":"max"}]}
+]}
+JSON
+  exit 0
+fi
 echo "$*" >> "${argsLog}"
 cat > /dev/null
 out=""
@@ -83,6 +102,11 @@ function fakeClaude(binDir: string): void {
     join(binDir, "claude"),
     `#!/usr/bin/env bash
 if [ "$1" = "--version" ]; then echo "2.0.0 (Claude Code)"; exit 0; fi
+if [ "$1" = "auth" ]; then
+  if [ "\${FAKE_CLAUDE_LOGIN:-in}" = "out" ]; then echo '{"loggedIn":false}'; exit 1; fi
+  echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0
+fi
+echo "call" >> "$(dirname "$0")/../claude-calls.log"
 cat > /dev/null
 case "\${FAKE_CLAUDE_MODE:-ok}" in
   bad-effort)
@@ -103,6 +127,14 @@ function fakePi(binDir: string): void {
     join(binDir, "pi"),
     `#!/usr/bin/env bash
 if [ "$1" = "--version" ]; then echo "1.4.0"; exit 0; fi
+if [ "$1" = "--list-models" ]; then
+  echo "provider   model               context  max-out  thinking  images"
+  case "$2" in
+    claude-sonnet-5-5) echo "anthropic  claude-sonnet-5-5   1M       128K     yes       yes" ;;
+    *) echo "No models matching \"$2\"" ;;
+  esac
+  exit 0
+fi
 cat > /dev/null
 case "\${FAKE_PI_MODE:-ok}" in
   bad-thinking) echo 'Warning: Invalid thinking level "bogus". Valid values: off, low, high' >&2; echo OK ;;
@@ -255,8 +287,132 @@ describe("probeHarness (live preflight)", () => {
   });
 });
 
+describe("free (no-inference) checks", () => {
+  const execCalls = (argsLog: string) =>
+    existsSync(argsLog) ? readFileSync(argsLog, "utf8").trim().split("\n").filter(Boolean).length : 0;
+
+  test("codex: catalog model and effort, sign-in — without running exec", async () => {
+    const { argsLog, env, binDir } = setup();
+    const cli = join(binDir, "codex");
+    assert.deepEqual((await offlineCheckHarness({ harness: "codex", model: "m1", effort: "high" }, cli, env)).problems, []);
+
+    const unknown = await offlineCheckHarness({ harness: "codex", model: "nope" }, cli, env);
+    assert.match(unknown.problems[0], /model "nope" is not in codex's model catalog \(listed: m1\)/);
+
+    const effort = await offlineCheckHarness({ harness: "codex", model: "m1", effort: "max" }, cli, env);
+    assert.match(effort.problems[0], /effort "max" is not supported by m1 \(supported: low, medium, high\)/);
+
+    // Unpinned model: effort is checked against every catalog model.
+    assert.deepEqual((await offlineCheckHarness({ harness: "codex", effort: "max" }, cli, env)).problems, []);
+    assert.match(
+      (await offlineCheckHarness({ harness: "codex", effort: "bogus" }, cli, env)).problems[0],
+      /not supported by any codex model/,
+    );
+
+    const signedOut = await offlineCheckHarness({ harness: "codex" }, cli, { ...env, FAKE_CODEX_LOGIN: "out" });
+    assert.match(signedOut.problems[0], /codex is not signed in \(Not logged in\)/);
+    assert.equal(execCalls(argsLog), 0);
+  });
+
+  test("claude: effort list and sign-in; model left to the live probe", async () => {
+    const { env, binDir } = setup();
+    const cli = join(binDir, "claude");
+    const ok = await offlineCheckHarness({ harness: "claude", model: "opus", effort: "high" }, cli, env);
+    assert.deepEqual(ok.problems, []);
+    assert.match(ok.notes[0], /no model list/);
+    assert.match(
+      (await offlineCheckHarness({ harness: "claude", effort: "bogus" }, cli, env)).problems[0],
+      /not a Claude Code effort level/,
+    );
+    assert.match(
+      (await offlineCheckHarness({ harness: "claude" }, cli, { ...env, FAKE_CLAUDE_LOGIN: "out" })).problems[0],
+      /claude is not signed in/,
+    );
+    // An API key counts as signed in.
+    assert.deepEqual(
+      (await offlineCheckHarness({ harness: "claude" }, cli, { ...env, FAKE_CLAUDE_LOGIN: "out", ANTHROPIC_API_KEY: "k" })).problems,
+      [],
+    );
+    assert.equal(existsSync(join(binDir, "..", "claude-calls.log")), false);
+  });
+
+  test("pi: model list (with provider prefix and :thinking suffix) and thinking levels", async () => {
+    const { env, binDir } = setup();
+    const cli = join(binDir, "pi");
+    assert.deepEqual(
+      (await offlineCheckHarness({ harness: "pi", model: "anthropic/claude-sonnet-5-5:high", effort: "medium" }, cli, env)).problems,
+      [],
+    );
+    assert.match(
+      (await offlineCheckHarness({ harness: "pi", model: "nope" }, cli, env)).problems[0],
+      /model "nope" is not listed by `pi --list-models`/,
+    );
+    assert.match(
+      (await offlineCheckHarness({ harness: "pi", effort: "bogus" }, cli, env)).problems[0],
+      /thinking level "bogus" is not valid for pi/,
+    );
+  });
+});
+
+describe("checkAgentSpec live probe cache", () => {
+  const execCalls = (argsLog: string) =>
+    existsSync(argsLog) ? readFileSync(argsLog, "utf8").trim().split("\n").filter(Boolean).length : 0;
+
+  test("reuses a passing probe until settings, CLI version, or the 7-day window change", async () => {
+    const { argsLog, env } = setup();
+    const spec = { harness: "codex" as const, model: "m1", effort: "high" };
+    const t0 = new Date("2026-12-01T00:00:00Z");
+
+    const first = await checkAgentSpec(spec, { live: "cached", env, now: t0 });
+    assert.equal(first.preflight, "live", first.problem);
+    assert.equal(execCalls(argsLog), 1);
+    assert.ok(existsSync(probeCachePath(env)));
+
+    const second = await checkAgentSpec(spec, { live: "cached", env, now: new Date("2026-12-03T00:00:00Z") });
+    assert.equal(second.preflight, "cached");
+    assert.equal(second.probedAt, t0.toISOString());
+    assert.equal(execCalls(argsLog), 1);
+
+    // Different effort -> new probe.
+    await checkAgentSpec({ ...spec, effort: "low" }, { live: "cached", env, now: t0 });
+    assert.equal(execCalls(argsLog), 2);
+
+    // CLI update -> new probe.
+    const upgraded = await checkAgentSpec(spec, { live: "cached", env: { ...env, FAKE_CODEX_VERSION: "10.0.0" }, now: t0 });
+    assert.equal(upgraded.preflight, "live");
+    assert.equal(execCalls(argsLog), 3);
+
+    // Expired -> new probe.
+    const expired = await checkAgentSpec(spec, { live: "cached", env, now: new Date("2026-12-09T00:00:00Z") });
+    assert.equal(expired.preflight, "live");
+    assert.equal(execCalls(argsLog), 4);
+
+    // "always" ignores the cache; "never" never probes.
+    assert.equal((await checkAgentSpec(spec, { live: "always", env, now: t0 })).preflight, "live");
+    assert.equal(execCalls(argsLog), 5);
+    assert.equal((await checkAgentSpec(spec, { live: "never", env, now: t0 })).preflight, "offline");
+    assert.equal(execCalls(argsLog), 5);
+  });
+
+  test("free-check failures skip the probe; probe failures are not cached", async () => {
+    const { argsLog, env } = setup();
+    const bad = await checkAgentSpec({ harness: "codex", model: "nope" }, { live: "cached", env });
+    assert.equal(bad.preflight, "failed");
+    assert.equal(execCalls(argsLog), 0);
+
+    // In the catalog but rejected by the server (e.g. not on this plan).
+    const spec = { harness: "codex" as const, model: "m-hidden" };
+    const rejected = await checkAgentSpec(spec, { live: "cached", env: { ...env, FAKE_CODEX_MODE: "bad-model" } });
+    assert.equal(rejected.preflight, "failed");
+    assert.match(rejected.problem ?? "", /not supported/);
+    const retried = await checkAgentSpec(spec, { live: "cached", env });
+    assert.equal(retried.preflight, "live");
+    assert.equal(execCalls(argsLog), 2);
+  });
+});
+
 describe("preflightRunAgents", () => {
-  test("probes each distinct external spec once and builds run.json agent records", async () => {
+  test("checks each distinct spec once and builds run.json agent records", async () => {
     const { argsLog, env } = setup();
     const res = await preflightRunAgents({
       agents: {
@@ -267,9 +423,10 @@ describe("preflightRunAgents", () => {
           triage: { harness: "codex", model: "m1", effort: "high" },
         },
       },
-      probe: true,
+      live: "cached",
       enforce: true,
       env,
+      now: new Date("2026-12-01T00:00:00Z"),
     });
     assert.equal(res.ok, true);
     // worker and triage share a spec, so codex is probed once.
@@ -280,10 +437,22 @@ describe("preflightRunAgents", () => {
       effort: "high",
       cliPath: join(env.PATH!.split(":")[0], "codex"),
       cliVersion: "codex-cli 9.9.9",
-      preflight: "passed",
+      preflight: "live",
+      probedAt: "2026-12-01T00:00:00.000Z",
     });
-    assert.equal(res.agents.verifier?.preflight, "passed");
+    assert.equal(res.agents.verifier?.preflight, "live");
     assert.deepEqual(res.agents.verifier?.resolvedModels, ["claude-haiku-5-5"]);
+
+    // Second run: Claude's served model survives through the cache.
+    const again = await preflightRunAgents({
+      agents: { default_harness: "native", roles: { worker: { harness: "native" }, verifier: { harness: "claude" }, triage: { harness: "native" } } },
+      live: "cached",
+      enforce: true,
+      env,
+      now: new Date("2026-12-02T00:00:00Z"),
+    });
+    assert.equal(again.agents.verifier?.preflight, "cached");
+    assert.deepEqual(again.agents.verifier?.resolvedModels, ["claude-haiku-5-5"]);
   });
 
   test("fails on any broken role when enforced, records without failing when not", async () => {
@@ -296,25 +465,15 @@ describe("preflightRunAgents", () => {
         triage: { harness: "native" },
       },
     };
-    const failing = await preflightRunAgents({
-      agents,
-      probe: true,
-      enforce: true,
-      env: { ...env, FAKE_CODEX_MODE: "bad-model" },
-    });
+    const failing = await preflightRunAgents({ agents, live: "cached", enforce: true, env });
     assert.equal(failing.ok, false);
-    assert.match(failing.results.verifier?.problem ?? "", /not supported/);
+    assert.match(failing.results.verifier?.problem ?? "", /not in codex's model catalog/);
     assert.equal(failing.agents.worker?.preflight, "native");
 
-    const planOnly = await preflightRunAgents({
-      agents,
-      probe: false,
-      enforce: false,
-      env: { ...env, PATH: "/usr/bin:/bin" },
-    });
+    const planOnly = await preflightRunAgents({ agents, live: "never", enforce: false, env });
     assert.equal(planOnly.ok, true);
-    assert.equal(planOnly.agents.verifier?.preflight, "skipped");
-    assert.equal(planOnly.agents.verifier?.model, "nope");
+    assert.equal(planOnly.agents.verifier?.preflight, "failed");
+    assert.match(planOnly.agents.verifier?.problem ?? "", /not in codex's model catalog/);
   });
 });
 
@@ -337,54 +496,66 @@ describe("init-run agent preflight (CLI)", () => {
     const dir = join(env.XDG_STATE_HOME!, "renovate-update-dependencies", "runs");
     return existsSync(dir) ? readdirSync(dir) : [];
   };
+  const execCalls = (argsLog: string) =>
+    existsSync(argsLog) ? readFileSync(argsLog, "utf8").trim().split("\n").filter(Boolean).length : 0;
+  const init = (env: NodeJS.ProcessEnv, ...extra: string[]) =>
+    runCli(["init-run", "--mode", "dry-run", "--repos", "acme/app", ...extra], env);
 
-  test("refuses to create a run when a configured model fails its probe", () => {
-    const { env } = setup();
+  test("refuses to create a run when a check fails", () => {
+    const { env, argsLog } = setup();
     writeConfig(env, { verifier: { harness: "codex", model: "nope", effort: "high" } });
-    const res = runCli(
-      ["init-run", "--mode", "dry-run", "--repos", "acme/app"],
-      { ...env, FAKE_CODEX_MODE: "bad-model" },
-    );
+    const res = init(env);
     assert.equal(res.status, 1, res.stderr);
     const out = JSON.parse(res.stdout);
     assert.equal(out.ok, false);
-    assert.match(out.preflight.verifier.problem, /not supported/);
+    assert.match(out.preflight.verifier.problem, /not in codex's model catalog/);
     assert.deepEqual(runsIn(env), []);
+    assert.equal(execCalls(argsLog), 0);
   });
 
-  test("records resolved agents in run.json after a passing probe", () => {
-    const { env } = setup();
+  test("probes once, then reuses the cached pass; --fresh-preflight and --skip-preflight override", () => {
+    const { env, argsLog } = setup();
     writeConfig(env, { verifier: { harness: "codex", model: "m1", effort: "high" } });
-    const res = runCli(["init-run", "--mode", "dry-run", "--repos", "acme/app"], env);
-    assert.equal(res.status, 0, res.stderr || res.stdout);
-    const out = JSON.parse(res.stdout);
-    const runJson = JSON.parse(readFileSync(join(out.runDir, "run.json"), "utf8"));
-    assert.equal(runJson.agents.verifier.preflight, "passed");
+
+    const first = init(env);
+    assert.equal(first.status, 0, first.stderr || first.stdout);
+    const runJson = JSON.parse(readFileSync(join(JSON.parse(first.stdout).runDir, "run.json"), "utf8"));
+    assert.equal(runJson.agents.verifier.preflight, "live");
     assert.equal(runJson.agents.verifier.model, "m1");
     assert.equal(runJson.agents.verifier.effort, "high");
     assert.equal(runJson.agents.verifier.cliVersion, "codex-cli 9.9.9");
     assert.equal(runJson.agents.worker.preflight, "native");
+    assert.equal(execCalls(argsLog), 1);
+
+    const second = init(env);
+    assert.equal(second.status, 0, second.stderr || second.stdout);
+    assert.equal(JSON.parse(second.stdout).meta.agents.verifier.preflight, "cached");
+    assert.equal(execCalls(argsLog), 1);
+
+    const fresh = init(env, "--fresh-preflight");
+    assert.equal(JSON.parse(fresh.stdout).meta.agents.verifier.preflight, "live");
+    assert.equal(execCalls(argsLog), 2);
+
+    const skipped = init(env, "--skip-preflight");
+    assert.equal(JSON.parse(skipped.stdout).meta.agents.verifier.preflight, "offline");
+    assert.equal(execCalls(argsLog), 2);
+
+    const both = init(env, "--skip-preflight", "--fresh-preflight");
+    assert.equal(both.status, 2);
   });
 
-  test("plan-only and --skip-preflight do not send probe requests", () => {
+  test("plan-only records settings and problems without probing or failing", () => {
     const { env, argsLog } = setup();
-    writeConfig(env, { verifier: { harness: "codex", effort: "high" } });
-    const planOnly = runCli(["init-run", "--plan-only", "--repos", "acme/app"], env);
-    assert.equal(planOnly.status, 0, planOnly.stderr || planOnly.stdout);
-    assert.equal(JSON.parse(planOnly.stdout).meta.agents.verifier.preflight, "skipped");
+    writeConfig(env, { verifier: { harness: "codex", effort: "bogus" } });
+    const res = runCli(["init-run", "--plan-only", "--repos", "acme/app"], env);
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    const verifier = JSON.parse(res.stdout).meta.agents.verifier;
+    assert.equal(verifier.preflight, "failed");
+    assert.match(verifier.problem, /not supported by any codex model/);
+    assert.equal(execCalls(argsLog), 0);
 
-    const skipped = runCli(
-      ["init-run", "--mode", "dry-run", "--skip-preflight", "--repos", "acme/app"],
-      env,
-    );
-    assert.equal(skipped.status, 0, skipped.stderr || skipped.stdout);
-    assert.equal(existsSync(argsLog), false);
-
-    // --skip-preflight still refuses a CLI that is not installed.
-    const missing = runCli(
-      ["init-run", "--mode", "dry-run", "--skip-preflight", "--repos", "acme/app"],
-      { ...env, PATH: "/usr/bin:/bin" },
-    );
+    // --skip-preflight still enforces the free checks outside plan-only.
+    const missing = init({ ...env, PATH: "/usr/bin:/bin" }, "--skip-preflight");
     assert.equal(missing.status, 1);
     assert.match(JSON.parse(missing.stdout).preflight.verifier.problem, /not found/);
   });
@@ -415,7 +586,7 @@ describe("spawn provenance", () => {
       repos: ["acme/app"],
       configSources: [],
       keepRuns: 5,
-      agents: { verifier: { harness: "codex", model: "m1", effort: "high", preflight: "passed" } },
+      agents: { verifier: { harness: "codex", model: "m1", effort: "high", preflight: "live" } },
     });
 
     const worker = await runSpawn({
@@ -470,7 +641,7 @@ describe("spawn provenance", () => {
             harness: "codex",
             effort: "high",
             cliVersion: "codex-cli 9.9.9",
-            preflight: "passed",
+            preflight: "live",
           },
         },
       },
@@ -480,7 +651,7 @@ describe("spawn provenance", () => {
     );
     assert.match(
       md,
-      /\*\*Agents:\*\* worker native · verifier codex\/cli default · high \(codex-cli 9\.9\.9\)/,
+      /\*\*Agents:\*\* worker native · verifier codex\/cli default · high \(codex-cli 9\.9\.9; probed\)/,
     );
   });
 });

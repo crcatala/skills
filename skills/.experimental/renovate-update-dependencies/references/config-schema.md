@@ -111,27 +111,39 @@ Omitting `model` or `effort` uses that CLI's own default, which can change
 when the CLI updates; reports then show `cli default`. Pin both when you want
 results you can compare across runs.
 
-`model` and `effort` are passed through unchecked (Codex `-m` /
-`model_reasoning_effort`, Claude `--model` / `--effort`, pi `--model` /
-`--thinking`, Antigravity `--model` / `--effort`), so verify them live:
+`model` and `effort` map to Codex `-m` / `model_reasoning_effort`, Claude
+`--model` / `--effort`, pi `--model` / `--thinking`, and Antigravity
+`--model` / `--effort`. Preflight checks them in two layers:
+
+| Layer | Codex | Claude Code | pi | Antigravity |
+| --- | --- | --- | --- | --- |
+| **Free** (no inference, every check) | `codex login status`; model and per-model effort against `codex debug models` | `claude auth status` (skipped when an API key/OAuth token env var is set); effort against `low, medium, high, xhigh, max` | model via `pi --list-models`; thinking against `off … max` | sign-in via `models` |
+| **Live** (one tiny request) | plan entitlement, quota | the model (Claude has no model list), quota | provider auth, quota | model, effort |
+
+The live probe also fails when Claude Code or pi print that they are ignoring
+an unknown effort level (both otherwise fall back to their default silently).
 
 ```bash
-# CLI on PATH only (Antigravity: also sign-in)
-node {baseDir}/scripts/cli.ts spawn --check
+# Free checks only
+node {baseDir}/scripts/cli.ts spawn --check [--role verifier | --spec codex:<model>:high]
 
-# One tiny real request per external role: proves sign-in, model, and effort
+# Free checks + a live request (always sent; a pass refreshes the cache below)
 node {baseDir}/scripts/cli.ts spawn --check --probe [--role verifier | --spec codex:<model>:high]
 ```
 
-`init-run` runs the `--probe` check automatically for every mode except
-`plan-only`, sharing one request between roles with identical settings, and
-refuses to create a run when any role fails. It also fails when Claude Code or
-pi print that they are ignoring an unknown effort level (both CLIs otherwise
-fall back to their default silently). `--skip-preflight` skips the requests
-but still requires each CLI to be installed.
+`init-run` runs both layers for every external role, sharing one check between
+roles with identical settings, and refuses to create a run when any fails
+(`plan-only` records problems without failing or probing). A passing live
+probe is cached in `<cache root>/preflight-probes.json` for 7 days per
+harness, model, effort, CLI path, and CLI version, so normal runs send no
+request; changing a setting or updating the CLI triggers a new one.
+`--fresh-preflight` ignores the cache; `--skip-preflight` runs only the free
+layer. Subscription sign-ins (ChatGPT, claude.ai) spend a little plan quota per
+probe rather than API dollars.
 
 Each run's `run.json` records the resolved `agents` (`harness`, `model`,
-`effort`, `cliPath`, `cliVersion`, `preflight`, and for Claude the
+`effort`, `cliPath`, `cliVersion`, `preflight` — `live`, `cached` (with
+`probedAt`), `offline`, `failed`, or `native` — and for Claude the
 `resolvedModels` that actually served the probe). Per-PR `state.json` records
 `harness`/`model`/`effort` and `verifierHarness`/`verifierModel`/`verifierEffort`;
 `verifier.json` records the Verifier's `harness`, `model`, `effort`, and

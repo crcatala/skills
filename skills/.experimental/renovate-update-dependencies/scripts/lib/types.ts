@@ -283,8 +283,18 @@ export interface RunAgentRecord {
   effort?: string;
   cliPath?: string;
   cliVersion?: string;
-  /** `passed`: live probe succeeded. `skipped`: probe not run. `native`: host harness, nothing to probe. */
-  preflight: "passed" | "skipped" | "native";
+  /**
+   * `live`: free checks and a live probe passed during this run's init.
+   * `cached`: free checks passed and a live probe of the same settings and CLI
+   * version passed within the cache window (see `probedAt`).
+   * `offline`: only the free checks ran (`--skip-preflight`, plan-only).
+   * `failed`: a check failed (recorded, not enforced, in plan-only).
+   * `native`: host harness, nothing to check.
+   */
+  preflight: "live" | "cached" | "offline" | "failed" | "native";
+  /** When the live probe this run relies on succeeded. */
+  probedAt?: string;
+  problem?: string;
   /** Models the CLI reported serving the probe, when it reports them (Claude). */
   resolvedModels?: string[];
 }

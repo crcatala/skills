@@ -200,7 +200,7 @@ function verifierBadge(entry: ReportPrEntry): string {
 
 /**
  * One-line summary of the agent settings recorded in run.json, e.g.
- * `worker native · verifier codex/gpt-6.2-sol · high (codex-cli 0.173.0)`.
+ * `worker native · verifier codex/gpt-6.2-sol · high (codex-cli 0.173.0; probe cached 2026-12-01)`.
  */
 export function formatRunAgents(meta: RunMeta | null): string | null {
   const agents = meta?.agents;
@@ -209,7 +209,18 @@ export function formatRunAgents(meta: RunMeta | null): string | null {
   for (const role of ["worker", "verifier", "triage"] as const) {
     const a = agents[role];
     if (!a) continue;
-    const version = a.cliVersion ? ` (${a.cliVersion})` : "";
+    const preflight =
+      a.preflight === "cached" && a.probedAt
+        ? `probe cached ${a.probedAt.slice(0, 10)}`
+        : a.preflight === "live"
+          ? "probed"
+          : a.preflight === "offline"
+            ? "free checks only"
+            : a.preflight === "failed"
+              ? "preflight failed"
+              : "";
+    const detailParts = [a.cliVersion, preflight].filter(Boolean);
+    const version = detailParts.length > 0 ? ` (${detailParts.join("; ")})` : "";
     const served =
       a.resolvedModels && a.resolvedModels.length > 0 && !a.model
         ? ` [served by ${a.resolvedModels.join(", ")}]`

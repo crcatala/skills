@@ -162,7 +162,7 @@ export function parseHoldMarker(text: string): string | null {
   return match ? match[1] : null;
 }
 
-function writeJsonAtomic(filePath: string, data: unknown): void {
+export function writeJsonAtomic(filePath: string, data: unknown): void {
   mkdirSync(dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, "utf8");

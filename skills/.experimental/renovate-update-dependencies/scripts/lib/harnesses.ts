@@ -313,7 +313,7 @@ function killProcessGroup(pid: number | undefined, signal: NodeJS.Signals): void
   }
 }
 
-function runProcessCapture(
+export function runProcessCapture(
   cmd: string,
   args: string[],
   options: {

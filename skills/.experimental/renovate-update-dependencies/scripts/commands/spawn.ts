@@ -11,16 +11,13 @@ import { loadConfig } from "../lib/config.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
 import { detectRepoFromCwd, repoRootForTarget } from "../lib/git.ts";
 import {
-  checkHarnessReadiness,
   formatAgentLabel,
-  getCliVersion,
   harnessSpecFromRoleConfig,
   invokeHarness,
   parseHarnessSpec,
-  probeHarness,
-  type HarnessReadiness,
   type HarnessSpec,
 } from "../lib/harnesses.ts";
+import { checkAgentSpec, type AgentCheckResult } from "../lib/preflight.ts";
 import { isFullCommitSha, parseVerifierOutput } from "../lib/security.ts";
 import {
   prDirPath,
@@ -29,12 +26,7 @@ import {
   verifierMdPath,
   writeVerifierRecord,
 } from "../lib/state.ts";
-import type {
-  AgentRoleConfig,
-  RunAgentRecord,
-  SpawnRole,
-  VerifierRecord,
-} from "../lib/types.ts";
+import type { SpawnRole, VerifierRecord } from "../lib/types.ts";
 
 const VALID_ROLES: ReadonlySet<SpawnRole> = new Set([
   "worker",
@@ -49,7 +41,10 @@ function isValidRole(value: string): value is SpawnRole {
 export interface RunSpawnCheckOptions {
   role?: SpawnRole;
   spec?: string;
-  /** Run a live probe request per external role (model, effort, sign-in). */
+  /**
+   * Also send one tiny live request per external role (always, ignoring the
+   * probe cache; a pass refreshes it). Without it only free checks run.
+   */
   probe?: boolean;
   probeTimeoutMs?: number;
   configPath?: string;
@@ -61,20 +56,16 @@ export interface RunSpawnCheckOptions {
 
 export async function runSpawnCheck(
   options: RunSpawnCheckOptions = {},
-): Promise<{ ok: boolean; results: Record<string, HarnessReadiness> }> {
+): Promise<{ ok: boolean; results: Record<string, AgentCheckResult> }> {
   const env = options.env ?? process.env;
-  const results: Record<string, HarnessReadiness> = {};
+  const results: Record<string, AgentCheckResult> = {};
   const check = (spec: HarnessSpec) =>
-    options.probe
-      ? probeHarness(spec, {
-          env,
-          timeoutMs: options.probeTimeoutMs,
-          checkTimeoutMs: options.checkTimeoutMs,
-        })
-      : checkHarnessReadiness(spec, {
-          env,
-          checkTimeoutMs: options.checkTimeoutMs,
-        });
+    checkAgentSpec(spec, {
+      live: options.probe ? "always" : "never",
+      env,
+      probeTimeoutMs: options.probeTimeoutMs,
+      checkTimeoutMs: options.checkTimeoutMs,
+    });
 
   if (options.spec) {
     const parsed = parseHarnessSpec(options.spec);
@@ -105,94 +96,6 @@ export async function runSpawnCheck(
 
   const ok = Object.values(results).every((r) => r.ready);
   return { ok, results };
-}
-
-const ALL_ROLES: SpawnRole[] = ["worker", "verifier", "triage"];
-
-/**
- * Resolves every agent role for a new run and, when `probe` is set, sends one
- * live request per distinct external harness/model/effort to prove it works.
- * Returns the provenance records `init-run` stores in `run.json`.
- *
- * - `probe: true` (default for dry-run, pr-only, autonomous): any failing role
- *   makes `ok` false.
- * - `probe: false, enforce: true` (`--skip-preflight`): only checks the CLI exists.
- * - `enforce: false` (plan-only, which never spawns workers or verifiers):
- *   records the settings without failing.
- */
-export async function preflightRunAgents(options: {
-  agents: { default_harness: string; roles: Partial<Record<SpawnRole, AgentRoleConfig>> };
-  probe: boolean;
-  enforce: boolean;
-  env?: NodeJS.ProcessEnv;
-  probeTimeoutMs?: number;
-  checkTimeoutMs?: number;
-}): Promise<{
-  ok: boolean;
-  agents: Partial<Record<SpawnRole, RunAgentRecord>>;
-  results: Partial<Record<SpawnRole, HarnessReadiness>>;
-}> {
-  const env = options.env ?? process.env;
-  const specs = ALL_ROLES.map((role) => ({
-    role,
-    spec: harnessSpecFromRoleConfig(
-      options.agents.roles[role] ?? { harness: options.agents.default_harness },
-    ),
-  }));
-
-  // Identical specs (e.g. worker and triage on the same model) share one probe.
-  const pending = new Map<string, Promise<HarnessReadiness>>();
-  const checkOnce = (spec: HarnessSpec): Promise<HarnessReadiness> => {
-    const key = `${spec.harness}\u0000${spec.model ?? ""}\u0000${spec.effort ?? ""}`;
-    let p = pending.get(key);
-    if (!p) {
-      p = (async () => {
-        if (options.probe) {
-          return probeHarness(spec, {
-            env,
-            timeoutMs: options.probeTimeoutMs,
-            checkTimeoutMs: options.checkTimeoutMs,
-          });
-        }
-        const r = await checkHarnessReadiness(spec, {
-          env,
-          checkTimeoutMs: options.checkTimeoutMs,
-        });
-        if (r.ready && r.cliPath) {
-          const cliVersion = await getCliVersion(spec.harness, r.cliPath, env);
-          if (cliVersion) return { ...r, cliVersion };
-        }
-        return r;
-      })();
-      pending.set(key, p);
-    }
-    return p;
-  };
-
-  const checked = await Promise.all(specs.map(({ spec }) => checkOnce(spec)));
-  const agents: Partial<Record<SpawnRole, RunAgentRecord>> = {};
-  const results: Partial<Record<SpawnRole, HarnessReadiness>> = {};
-  let ok = true;
-  specs.forEach(({ role, spec }, i) => {
-    const r = checked[i];
-    results[role] = r;
-    if (options.enforce && !r.ready) ok = false;
-    agents[role] = {
-      harness: spec.harness,
-      ...(spec.model ? { model: spec.model } : {}),
-      ...(spec.effort ? { effort: spec.effort } : {}),
-      ...(r.cliPath ? { cliPath: r.cliPath } : {}),
-      ...(r.cliVersion ? { cliVersion: r.cliVersion } : {}),
-      preflight:
-        spec.harness === "native"
-          ? "native"
-          : r.probe?.ok
-            ? "passed"
-            : "skipped",
-      ...(r.probe?.resolvedModels ? { resolvedModels: r.probe.resolvedModels } : {}),
-    };
-  });
-  return { ok, agents, results };
 }
 
 export interface RunSpawnOptions {
@@ -473,9 +376,10 @@ export async function cliSpawn(argv: string[]): Promise<void> {
         "  cli.ts spawn --role <worker|verifier|triage> --worktree <path> --prompt-file <path> [options]",
         "",
         "Options:",
-        "  --check                         Verify harness CLI availability (and Antigravity CLI sign-in)",
-        "  --probe                         With --check: send one tiny live request per external role to",
-        "                                  confirm sign-in, model, and effort actually work (costs one call each)",
+        "  --check                         Free checks per role: CLI installed, signed in, and model/effort",
+        "                                  valid where the CLI can list them (codex, pi; claude effort only)",
+        "  --probe                         With --check: also send one tiny live request per external role",
+        "                                  (uses a little plan quota; refreshes init-run's probe cache)",
         "  --role <worker|verifier|triage> Agent role (default config lookup)",
         "  --spec <harness[:model[:effort]]> Override configured harness (codex, claude, pi, antigravity)",
         "  --worktree <path>               Isolated worktree working directory",

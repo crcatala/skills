@@ -105,12 +105,13 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
    node {baseDir}/scripts/cli.ts init-run --mode <plan-only|dry-run|pr-only|autonomous> [--repos <a,b> | --owner <owner>]
    ```
 
-   Outside `plan-only`, `init-run` first sends one tiny live request per
-   external agent role to prove its sign-in, model, and effort work, and creates
-   no run if any fails (`ok: false` with a `preflight` problem per role). Report
-   those problems verbatim and stop; do not retry with `--skip-preflight` unless
-   the user asks. The resolved agent settings are recorded in `run.json`
-   (`agents`) and shown in the reports.
+   `init-run` preflights external agent roles: free checks every run (CLI,
+   sign-in, model/effort where the CLI can list them), plus one tiny live
+   request unless the same settings and CLI version passed within 7 days.
+   Outside `plan-only` it creates no run if any check fails (`ok: false` with a
+   `preflight` problem per role). Report those problems verbatim and stop; do
+   not retry with `--skip-preflight` unless the user asks. The resolved agent
+   settings are recorded in `run.json` (`agents`) and shown in the reports.
 
    Show the user both optional live-watch commands before proceeding:
 
