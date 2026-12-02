@@ -1,9 +1,9 @@
 ---
 name: prune-dependencies
-description: "Periodic dependency-reduction audit for any language or stack: inventories a repository's direct dependencies, measures how much of each is actually used, classifies each as remove, replace with a native API, swap, inline, vendor, keep, or never-home-roll, researches ambiguous candidates, and, for the ones the user picks, produces one behavior-preserving draft PR per dependency with characterization tests, a blind verifier and proof. Asks whether a dependency should exist at all; not for upgrading dependencies or handling Renovate/Dependabot PRs."
+description: "Periodic dependency-reduction audit for any language or stack: inventories a repository's direct dependencies, measures how much of each is actually used, classifies each as remove, replace with a native API, swap, inline, vendor, trim unused framework parts, move to a narrower group, keep, or never-home-roll, researches ambiguous candidates, and, for the ones the user picks, produces one behavior-preserving draft PR per dependency with characterization tests, a blind verifier and proof. Asks whether a dependency should exist at all; not for upgrading dependencies or handling Renovate/Dependabot PRs."
 compatibility: "Requires git. Draft PRs need the gh CLI (authenticated) and network access. Ecosystem tools (Knip, deptry, go mod, bundler, …) are used when present and never required."
 disable-model-invocation: true
-argument-hint: "[--audit-only] [--max-candidates N] [--parallel N] [--ledger-dir PATH] [notes]"
+argument-hint: "[--audit-only] [--here] [--max-candidates N] [--parallel N] [--ledger-dir PATH] [notes]"
 ---
 
 # Prune Dependencies
@@ -41,6 +41,7 @@ generic method otherwise.
 | Option | Effect |
 | --- | --- |
 | `--audit-only` | Run Phase A, write the report, and stop. No branches, no PRs. |
+| `--here` | Audit the current checkout as it is (uncommitted changes included) instead of a fresh worktree at `origin/<default-branch>`. |
 | `--max-candidates N` | Cap on candidates that get web/registry research (default 15). |
 | `--parallel N` | Max workers at once in Phase B (default 3; the user confirms at the gate). |
 | `--ledger-dir PATH` | Ledger location in the repo (default `docs/dependency-decisions/`). |
@@ -59,7 +60,7 @@ generic method otherwise.
 3. **Never home-roll the core.** For a package in a never-home-roll domain
    (`references/classification.md`) the allowed verdicts are `remove` (unused),
    `replace-native` (a runtime or standard-library API), `swap` (another
-   maintained library) and `keep-core`. Never `inline`, `vendor` or rewrite it
+   maintained library), `trim`, `regroup` and `keep-core`. Never `inline`, `vendor` or rewrite it
    by hand unless the user names that package in an explicit override.
 4. **Licenses.** Inline or vendor only permissive licenses, and keep the
    notice. Copyleft or unknown licenses mean `keep` or `swap`.
@@ -79,15 +80,25 @@ generic method otherwise.
 
 ### A1. Preflight
 
-1. Confirm a git repository, note the default branch (`git symbolic-ref
-   refs/remotes/origin/HEAD` or `gh repo view --json defaultBranchRef`) and
-   whether the working tree is clean. A dirty tree is fine for the audit;
-   Phase B works only from the default branch in fresh worktrees. If the
-   checked-out branch is not the default branch, say so in the report; workers
-   re-check usage on the default branch anyway.
+1. Confirm a git repository and find the default branch (`git symbolic-ref
+   refs/remotes/origin/HEAD` or `gh repo view --json defaultBranchRef`).
 2. Create the run directory outside the repo and print its path:
    `${XDG_STATE_HOME:-$HOME/.local/state}/prune-dependencies/<owner>-<repo>/<UTC timestamp>/`.
-3. Read the ledger (`docs/dependency-decisions/` or `--ledger-dir`) if present.
+3. **Audit a fresh worktree by default**, so the audit sees the latest default
+   branch and never touches the user's checkout:
+
+   ```bash
+   git fetch origin <default-branch>
+   git worktree add --detach <run-dir>/audit origin/<default-branch>
+   ```
+
+   All of Phase A reads from `<run-dir>/audit`. With `--here`, audit the
+   current checkout instead and note its branch and uncommitted changes in the
+   report. Remove the audit worktree at the end of the run.
+4. **Full history.** If `git rev-parse --is-shallow-repository` prints `true`,
+   ask before running `git fetch --unshallow`; without history, A2's "why was
+   this added" step is guesswork, so lower confidence and say so.
+5. Read the ledger (`docs/dependency-decisions/` or `--ledger-dir`) if present.
    Prior decisions stand unless their `revisit` date or trigger has been met.
 
 ### A2. Inventory
@@ -101,12 +112,24 @@ Follow `references/ecosystems.md`:
    optional/peer.
 3. For each, record: used surface (symbols/APIs used, call-site count, files),
    implicit usage (config, scripts, CI, autoload, plugins, binaries),
-   transitive count, install scripts/native code, and the version in use.
-4. Run optional accelerators that are audit-safe (`references/ecosystems.md`,
+   transitive and exclusive counts, the published runtime closure if the
+   project is published to a registry, install scripts/native code, the
+   source (registry, git, path/URL) and the version in use.
+4. **Why is it here?** For every dependency with no usage found, or an unclear
+   reason to exist, read comments next to it in the manifest and find the
+   commit that added it: `git log --format='%h %ad %s' -S'<name>' -- <manifest>`.
+   A stated reason (a security pin, a deliberately declared transitive import)
+   changes the verdict; record it.
+5. **Framework components.** Where a meta-package loads optional parts (Rails
+   frameworks in `config/application.rb`, Django `INSTALLED_APPS`, Spring
+   starters, Nest/Next modules), list which parts are loaded and whether the
+   app uses each (`references/ecosystems.md`).
+6. Run optional accelerators that are audit-safe (`references/ecosystems.md`,
    "Audit safety") and record their output as evidence. Ask before running one
-   that executes project code, and run it only in a throwaway worktree.
-   Disagreement between a tool and the usage search is a reason to look
-   closer, not a verdict.
+   that executes project code; run it only in the audit worktree with
+   lifecycle scripts disabled. Disagreement between a tool and the usage
+   search is a reason to look closer, not a verdict. Raw tool output has known
+   false positives; check the notes in `references/ecosystems.md`.
 
 Write `inventory.md` to the run dir.
 
@@ -127,6 +150,12 @@ Using `references/classification.md`:
    advisories that affect the source package at `source_version` and were
    published since the entry's `decided` date, and list any hits at the top of
    the report.
+5. **Advisory scan.** Query OSV once for every package in each lockfile
+   (`querybatch`, `references/ecosystems.md`). Advisories in a package or
+   component the app does not use raise the payoff of removing it. Advisories
+   that need an *upgrade* are out of scope: list them in the report's
+   "Out of scope: upgrades" section and hand them off to the project's update
+   tooling (Renovate, Dependabot or an upgrade skill), without acting on them.
 
 ### A4. Report
 
@@ -184,8 +213,10 @@ the commits and proof defined there for the candidate's proof path:
 - **Characterization path** (default for `replace-native`, `swap`, `inline`,
   `vendor`): commit 1 adds characterization tests passing against the current
   dependency; commit 2 makes the change; commit 3 adds the ledger entry.
-- **Removal path** (`remove`): commit 1 removes the dependency; commit 2 adds
-  the ledger entry.
+- **Removal path** (`remove`, `trim`, `regroup`): commit 1 makes the change;
+  commit 2 adds the ledger entry. Proof is the implicit-usage checklist plus a
+  clean-install build and test run; `trim` and `regroup` also prove the app
+  still boots (see the worker playbook).
 - **Differential path** (no usable test harness in the repo): commit 1 makes
   the change; commit 2 adds the ledger entry; a differential harness in the
   run dir compares old and new.
@@ -253,7 +284,8 @@ under `<run-dir>/worktrees/ledger` on branch `prune-deps/ledger-<date>` from
 entries (`references/report-and-ledger.md`), pushed as a draft PR. It changes
 no code, so it needs no verifier.
 
-Write `summary.md` to the run dir and report to the user:
+Remove the audit worktree (`git worktree remove <run-dir>/audit`) unless
+`--here` was used. Write `summary.md` to the run dir and report to the user:
 
 - Draft PRs opened (links), each with its verdict and headline metric delta.
 - Candidates not pursued or unverified, with reasons and local branch names.

@@ -26,7 +26,7 @@ Pick one and record it in `proof/<slug>/path.txt`:
 | Path | When | Commits |
 |---|---|---|
 | **characterization** | `replace-native`, `swap`, `inline`, `vendor` in a repo with a usable test framework | 1 tests · 2 change · 3 ledger |
-| **removal** | `remove` | 1 change · 2 ledger |
+| **removal** | `remove`, `trim`, `regroup`, and a `swap` from a git/URL source to the same package's registry release | 1 change · 2 ledger |
 | **differential** | `replace-native`, `swap`, `inline`, `vendor` in a repo without a usable test framework | 1 change · 2 ledger |
 
 ## Steps
@@ -67,7 +67,13 @@ against any two checkouts, and write that command in
 this. Lower confidence one level in the PR body.
 
 **Removal path.** No behavior evidence beyond step 1; the clean-install test
-run in step 5 is the proof.
+run in step 5 is the proof. For `trim` and `regroup`, also capture a **boot
+check** before and after: start or load the app the way the project does
+(for example `bin/rails runner 'puts :ok'` and `bin/rails routes` in each
+environment the project defines; `python -c 'import <app>'` plus
+`manage.py check`; the production build), and save the output to
+`proof/<slug>/boot-before.txt` and `boot-after.txt`. For `trim`, the route or
+endpoint list must differ only by the trimmed component's entries.
 
 ### 3. The change
 
@@ -79,6 +85,19 @@ By verdict:
   API exists on the runtime floor. Watch for behavior differences (for
   example `fetch` does not reject on HTTP error statuses; `structuredClone`
   throws on functions).
+- **`trim`**: stop loading the unused component (for example remove its
+  `require` line, `INSTALLED_APPS` entry or starter), delete config that only
+  served it, and remove packages and system libraries kept only for it
+  (Dockerfile `apt-get install` lines included). Keep the meta-package unless
+  the user chose to replace it with individual component packages.
+- **`regroup`**: move the declaration to the narrower group (for example
+  Bundler `group :development`, a PEP 735 `[dependency-groups]` entry instead
+  of a published extra, `devDependencies` of a published npm package). Check
+  every place it runs (CI, Dockerfile, bin scripts) still installs that
+  group, and that a production install without it boots.
+- **`swap` to the same package's registry release** (from a git/URL source):
+  pin the released version that contains the locked revision, regenerate the
+  lockfile, and follow the removal path; the API is unchanged.
 - **`swap`**: switch to the replacement library at its latest stable release
   that is at least 7 days old. Use an official or community codemod if one
   exists; review its output. Check the replacement's license and transitive
@@ -155,7 +174,7 @@ Write `proof/<slug>/pr-body.md`:
 
 ## Proof (<characterization | removal | differential> path)
 - Characterization: tests added in <commit 1 SHA>, passing on the base and unchanged after the change
-- Removal: implicit-usage checklist clear; build, typecheck and suite pass from a clean install
+- Removal: implicit-usage checklist clear; build, typecheck and suite pass from a clean install; boot check and route diff (trim/regroup)
 - Differential: <N> cases, <M> generated inputs, 0 mismatches (harness kept locally, not in the repo)
 - Suite: <before summary> → <after summary, from a clean install>
 - <screenshots, if any>

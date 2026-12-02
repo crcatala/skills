@@ -8,6 +8,7 @@
 inventory.md        every direct dependency with evidence
 report.md           the audit report (template below)
 proof/<slug>/       per-candidate proof, PR body, differential harness
+audit/              detached worktree at origin/<default> the audit reads (removed at the end)
 worktrees/<slug>/   worker worktrees (removed after each PR, stop or reject)
 verify/<slug>/      verifier worktrees (removed after each verdict)
 env/<slug>/         virtualenvs, gem paths and other install state
@@ -26,13 +27,18 @@ Inverted pyramid: the first screen should be enough to decide.
 <2–4 sentences: direct deps by role (e.g. 42 runtime, 61 dev), candidates by
 verdict, expected reduction if the quick wins land (direct and transitive),
 and anything urgent (ledger re-check hits, deprecated or advisory-laden
-runtime deps).>
+runtime deps, upgrades to hand off). For a published package, give the
+reduction in the published runtime closure too.>
 
 ## Recommended shortlist
 
 | # | Package | Role | Verdict | Payoff | Effort | Risk | Confidence | Why |
 |---|---|---|---|---|---|---|---|---|
 | 1 | node-fetch | runtime | replace-native | high | low | low | high | 3 call sites; Node 20 floor has fetch; 5 transitive pkgs |
+
+## Out of scope: upgrades
+<advisories that need an upgrade, from the OSV lockfile scan: package@version, advisory ids, fixed version,
+and which tool should handle it (Renovate, Dependabot, an upgrade skill); or "None.">
 
 ## Ledger re-checks
 <inlined/vendored code whose source package has advisories affecting source_version, published since the entry's decided date; or "None.">
@@ -83,7 +89,7 @@ package: lodash
 ecosystem: npm
 workspace: packages/web    # optional; omit when the decision is repo-wide
 packages: []               # optional; other packages in a coupled group
-verdict: inline            # remove | replace-native | swap | inline | vendor | keep | keep-core | not-pursued
+verdict: inline            # remove | trim | replace-native | swap | regroup | inline | vendor | keep | keep-core | not-pursued
 decided: 2026-12-02
 source_version: 4.17.21    # inline/vendor: the version the code was derived from; else the version removed or kept
 license: MIT

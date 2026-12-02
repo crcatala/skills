@@ -42,7 +42,10 @@ Any failed item is blocking. Items 1–2 depend on the proof path.
    - *Removal path:* no characterization tests are expected. The
      implicit-usage checklist in `ecosystems.md` is clear on your own search,
      and the full suite, build and typecheck pass at HEAD from a clean
-     install.
+     install. For `trim`/`regroup`, the boot check passes at HEAD in every
+     environment the project defines, the route/endpoint diff contains only
+     the trimmed component, and a production-style install without the
+     regrouped package still boots.
    - *Differential path:* re-run the differential harness yourself against
      the base (old dependency) and HEAD (new code). It must cover the used
      surface and edge cases, and report no mismatches.
@@ -69,7 +72,7 @@ Any failed item is blocking. Items 1–2 depend on the proof path.
 5. **Runtime floor.** Native APIs exist on every supported runtime/browser
    target the project declares.
 6. **Verdict rules.** A never-home-roll package is only removed, replaced by
-   a native API, or swapped for a maintained library; no `inline`, `vendor` or
+   a native API, swapped for a maintained library, trimmed or regrouped; no `inline`, `vendor` or
    hand-written reimplementation without a recorded user override. No
    `inline`/`vendor` of copyleft or unknown-license code. `swap` targets have
    compatible licenses.
