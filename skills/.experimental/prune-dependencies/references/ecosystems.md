@@ -229,6 +229,13 @@ install from the new lockfile before the "after" test run.
   transitive security fix, unused Rails frameworks (see "Framework
   components"), `git:`/`github:` sources, and deploy tools such as `kamal` in
   the default group, which puts them in the production image (`regroup`).
+- **Active Storage image gems:** `rails new` adds `image_processing` (and
+  `ruby-vips`, with `libvips` in the Dockerfile) even when the app has no
+  attachments. After removing them, set
+  `config.active_storage.variant_processor = :disabled` in
+  `config/application.rb`: `load_defaults` 8.x selects `:vips`, and each
+  production boot then logs a missing-gem warning. Boot each environment
+  with eager loading to check.
 
 ### Python
 

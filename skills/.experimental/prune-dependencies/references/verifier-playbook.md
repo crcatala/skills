@@ -27,7 +27,8 @@ Give the verifier:
 All referenced playbooks are in the skill's `references/` directory; the
 orchestrator passes their absolute paths.
 
-Do **not** give it the worker's narrative, self-assessment or chat history.
+Do **not** give it the worker's narrative, self-assessment, PR body
+(`<run-dir>/pr/<slug>.md`) or chat history.
 Judge from code, diff and evidence only.
 
 ## Checklist

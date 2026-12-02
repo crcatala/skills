@@ -7,7 +7,8 @@
 ```text
 inventory.md        every direct dependency with evidence
 report.md           the audit report (template below)
-proof/<slug>/       per-candidate proof, PR body, differential harness
+proof/<slug>/       per-candidate proof and differential harness (the verifier reads this)
+pr/<slug>.md        PR body (kept out of proof/ so the verifier stays blind)
 audit/              detached worktree at origin/<default> the audit reads (removed at the end)
 worktrees/<slug>/   worker worktrees (removed after each PR, stop or reject)
 verify/<slug>/      verifier worktrees (removed after each verdict)

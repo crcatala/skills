@@ -51,6 +51,16 @@ where the project keeps tests:
 - Cover the edge cases the code actually feeds it: empty/null inputs,
   Unicode, large values, error cases (error type and message if callers
   inspect them), ordering, defaults, async/timing behavior, mutation vs copy.
+- Assert what the user sees, not the exact bytes. Native APIs and
+  replacement libraries often emit different but equivalent output (ANSI
+  reset order, HTML attribute order, JSON whitespace). Compare the rendered
+  meaning (visible text plus per-character style, a parsed DOM, parsed JSON)
+  so the same tests pass on both sides.
+- Pin only behavior the call sites rely on. Incidental behavior of the old
+  package (for example a process-global `enabled` flag that leaks between
+  instances) cannot pass on both sides if the replacement behaves better.
+  Leave it out of the tests and list it in the PR body as a behavior
+  difference.
 - Run them against the current dependency. They must pass. Save the output
   to `proof/<slug>/characterization-before.txt`.
 - Commit: `test(deps): characterize <package> usage before <verdict>`.
@@ -119,7 +129,15 @@ Never-home-roll packages (`classification.md`) only get `remove`,
 Then:
 
 - Regenerate the lockfile with the project's pinned tool version. The
-  lockfile diff should only remove (or, for `swap`, replace) entries.
+  lockfile diff should only remove (or, for `swap`, replace) entries, and
+  its header (format version, `revision`) must not change: an older local
+  tool can rewrite it (uv 0.9 turned `revision = 5` into `3`). Run a matching
+  or newer version without a system install (`uvx --from uv uv lock`,
+  `corepack`, `mise exec`).
+- For `remove` and `trim`, also delete config and docs that only served the
+  package (per-environment overrides, troubleshooting entries, Dockerfile
+  packages). If a framework default still points at the removed backend, set
+  it explicitly (see the Ruby notes in `ecosystems.md`).
 - Do not modify commit 1's tests. If one now fails, fix the implementation.
 - If a characterization test turns out to be wrong about the **old**
   behavior, you may fix it in commit 1 (rewrite the branch) so it still passes
@@ -147,19 +165,31 @@ Collect in `<run-dir>/proof/<slug>/`:
   typecheck, lint and build if the project has them. Produce the after-run
   from a **clean reinstall** (`ecosystems.md`, "Clean reinstall"), so a
   removed package left in the install directory cannot keep tests passing.
-  Failures already in the baseline are listed, not hidden.
+  Run it at the final HEAD (after the ledger commit). Failures already in the
+  baseline are listed, not hidden.
+- Runtime floor (`replace-native`): run the suite on the lowest runtime the
+  project supports (`engines`, `requires-python`, CI matrix), installed in
+  user space (`mise exec node@<floor> --`).
+- A changed Dockerfile or deploy image you cannot build locally: name the CI
+  job that builds it on the PR, and say the build was not run locally.
 - Characterization path: `characterization-before.txt` and
   `characterization-after.txt`. Differential path: the harness output.
 - `metrics.md`: direct dependency count, transitive package count from the
-  lockfile, packages with install scripts, installed size and bundle size
+  lockfile (say what is counted: `lockweight.py` counts distinct
+  `name@version`, which can differ from the raw lockfile entry count), packages with install scripts, installed size and bundle size
   where measurable, before → after.
 - Screenshots or a short recording **only** when the change is user-visible
   (UI components, formatted output shown to users, CLI output). Capture the
-  same screen on the base and the branch.
+  same screen on the base and the branch. For terminal output, a stronger
+  proof is to capture the real command under a pseudo-terminal on both
+  (`script -qec "<cmd>" /dev/null > cli-before.raw`) and compare the
+  rendered text and style per character; when they match, screenshots would
+  be identical and add nothing.
 
 ### 6. PR body
 
-Write `proof/<slug>/pr-body.md`:
+Write `<run-dir>/pr/<slug>.md` (outside `proof/`, so the verifier does not
+read it):
 
 ```markdown
 ## Why

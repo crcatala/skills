@@ -191,7 +191,10 @@ risk, one-line reason) and ask:
 3. Whether to record researched `keep` decisions and any `not-pursued`
    results in the ledger, as one small separate draft PR at the end.
 
-Use the harness's question tool if it has one; otherwise ask in plain text and
+Say in the question that Phase B starts one fresh-context verifier agent per
+candidate (and worker agents when running in parallel), so choosing candidates
+is also the go-ahead for those agents; some users only allow subagents when
+asked. Use the harness's question tool if it has one; otherwise ask in plain text and
 end the turn. Do not start Phase B without an answer. Note any never-home-roll
 override the user gives here, per package.
 
@@ -214,10 +217,19 @@ for that candidate and ask the user whether to reuse, rename or delete it.
 
 Record the base SHA. Install dependencies inside the worktree with the
 frozen, script-free command for the stack, keeping environments and caches in
-the run dir (`references/ecosystems.md`, "Installing in a worktree"). Run the
-existing test suite once and save the output as the baseline. If the baseline
-fails, record which tests fail, and compare against that later rather than
-treating them as new failures.
+the run dir (`references/ecosystems.md`, "Installing in a worktree"). If the
+repo pins a runtime version you do not have, install it in user space with a
+version manager (`mise install ruby@<v>`, `uv python install`) rather than
+using a different version or a system package.
+
+Run the project's checks once (tests, typecheck, lint, format check, build)
+and save the output as the baseline. Use the check variants: a script named
+`format` or `lint` may rewrite files, so confirm `git status` is clean
+afterwards. If a test fails only because of this machine (terminal width,
+locale, timezone, temp path length), pin that variable for both the baseline
+and the after-run (for example `COLUMNS=200`) and say so in the proof. If the
+baseline still fails, record which tests fail, and compare against that later
+rather than treating them as new failures.
 
 ### B2. Worker
 
@@ -252,7 +264,8 @@ remove`); keep the branch locally for inspection.
 Start a fresh-context reviewer (a different model if the harness allows) with
 the inputs in `{baseDir}/references/verifier-playbook.md`: the diff, the
 used-surface inventory, the proof outputs, the base SHA and the HEAD SHA under
-review, but not the worker's narrative. The verifier works in its own detached
+review, but not the worker's narrative or the PR body (`<run-dir>/pr/`).
+The verifier works in its own detached
 worktree so it can install the old dependency without touching the worker's.
 It returns `VERDICT: APPROVE`, `REQUEST_CHANGES` or `REJECT`, with the
 `HEAD_SHA` it reviewed.
@@ -279,13 +292,19 @@ test "$(git -C <worktree> rev-parse HEAD)" = "<HEAD_SHA from the verdict>"
 git -C <worktree> push -u origin "<HEAD_SHA>:refs/heads/prune-deps/<slug>"
 gh pr create --draft --head prune-deps/<slug> --base <default-branch> \
   --title "<type>(deps): <verdict summary, e.g. replace node-fetch with native fetch>" \
-  --body-file <run-dir>/proof/<slug>/pr-body.md
-gh pr view prune-deps/<slug> --json headRefOid --jq .headRefOid   # must equal HEAD_SHA
+  --body-file <run-dir>/pr/<slug>.md
+gh pr view prune-deps/<slug> --json url,headRefOid   # headRefOid must equal HEAD_SHA
 ```
+
+Take the PR URL from `gh pr view`, not from the last line of `gh pr create`
+(gh can print notices after the URL). Before retrying a create that seemed to
+fail, check `gh pr view prune-deps/<slug>`; `gh pr list --search` can lag
+behind a PR that was just opened.
 
 If the SHAs differ at any point, do not open (or un-draft) the PR; run the
 verifier again on the new HEAD. Any commit added after approval needs a new
-verdict.
+verdict. Non-blocking verifier notes can be folded into the PR body, which
+does not move the branch.
 
 Use the PR body template from `{baseDir}/references/worker-playbook.md`.
 Attach screenshots or recordings with the harness's screenshot/attachment

@@ -1,6 +1,6 @@
 # Design Plan: `prune-dependencies`
 
-> **Status:** Phases 0 and 1 done (scaffold; audit dogfooded on three repos and tuned). Phase 2 next. December 2026.
+> **Status:** Phases 0 and 1 done (scaffold; audit dogfooded on three repos and tuned). Phase 2 in progress: lockfile helper done; `remove` and `replace-native` lanes run end to end on three repos. December 2026.
 > **Target skill path:** `skills/.experimental/prune-dependencies/`
 > **Lifecycle note:** Temporary design plan to guide build-out and dogfooding.
 > When the skill is promoted to `skills/prune-dependencies/`, remove this file
@@ -380,7 +380,50 @@ packages). Go and a stack without accelerators were not covered.
   evaluated; the Go closure is module-level.
 - `remove`, `trim`, `regroup` and `replace-native` lanes end to end: worktree
   → proof → verifier → draft PR.
-- Confirm the commit-split proof works across test frameworks.
+  *Done for `remove` and `replace-native`:* three candidates from the Phase 1
+  shortlists, each ending in a draft PR after a blind verifier (a fresh-context
+  agent on a different model) returned APPROVE at the pushed SHA:
+
+  | Repo | Candidate | Lane / proof | Result |
+  |---|---|---|---|
+  | hotella (TS, pnpm) | kleur → `util.styleText` | replace-native / characterization (vitest) | 20 characterization tests pass on base and after; CLI help rendered identically cell by cell; suite also passes on the Node 22.22.2 floor; −1 runtime package |
+  | monarch-cli (Python, uv) | drop `pytest-cov` | remove / removal (pytest) | suite, mypy, ruff and wheel smoke install pass from a fresh venv; −2 locked packages |
+  | a private Rails + Svelte app | drop `image_processing` + `ruby-vips` (+ `libvips` in the image) | remove / removal + boot check (minitest) | 690 runs unchanged; boots in all three environments; routes identical; −3 gems |
+
+  What the runs changed in the skill:
+  - **Lockfile header drift:** the local uv (0.9) rewrote `uv.lock`
+    `revision = 5` to `3`. The worker now checks the lockfile header is
+    unchanged and relocks with a matching tool run in user space.
+  - **Machine-specific baseline failures:** one test failed only at 80
+    columns. Such variables are now pinned for both runs and noted in the
+    proof.
+  - **Check scripts that write:** hotella's `format` script rewrites files.
+    The baseline now uses check variants and confirms `git status` is clean.
+  - **Rendered output, not bytes:** kleur and `styleText` emit equivalent
+    but different bytes (reset order). Characterization now asserts rendered
+    meaning (text plus per-character style) and leaves out incidental
+    old-library behavior that no call site relies on (kleur's global
+    `enabled` flag), listing it in the PR body instead.
+  - **Terminal proof:** pseudo-terminal captures compared per character
+    beat screenshots for CLI output.
+  - **Framework defaults:** removing the Active Storage image gems needs
+    `variant_processor = :disabled` app-wide, or production logs a
+    missing-gem warning on every boot. This was found by the boot check and
+    added to the Ruby notes.
+  - **Verifier blindness:** the PR body had sat in `proof/`, where the
+    verifier reads. It now lives in `<run-dir>/pr/`.
+  - **Gate consent:** the gate question now says it also approves the
+    verifier agents, for users whose rules allow subagents only on request.
+  - **`gh pr create` output:** it can print notices after the URL, and the
+    search index lags, so B4 reads the URL from `gh pr view`.
+  - **Runtimes:** missing runtimes (Ruby 4.0.10, Node 22.22.2) came prebuilt
+    from mise in seconds; no system installs were needed.
+  - **No container runtime:** without one, the Dockerfile change is checked
+    by the repo's PR image-build workflow, and the PR says so.
+- Still to run: the `trim` and `regroup` lanes (candidates exist in the
+  Phase 1 reports: unused Rails frameworks, `kamal` in the default group).
+- Confirm the commit-split proof works across test frameworks. *Partly done:*
+  vitest (characterization), pytest and minitest (removal).
 - Settle leftover-branch handling (the audit now reads the default branch by
   default; decision 19).
 - Audit a Go repo and a repo in a stack with no listed accelerators.
