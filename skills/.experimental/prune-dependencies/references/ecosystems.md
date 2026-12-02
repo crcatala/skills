@@ -6,6 +6,27 @@ the verdict. Before running a tool that is not already installed or listed in
 the repo, ask the user or skip it: downloading a linter at audit time is
 itself new third-party code.
 
+## Audit safety
+
+Phase A must not execute project code in the user's checkout. Many tools do
+so implicitly by loading config or build files that are themselves programs.
+
+- **Audit-safe** (read files statically; fine in the user's checkout): reading
+  manifests and lockfiles directly, `git grep`/`rg`, `npm explain`,
+  `pnpm why`, `yarn why`, deptry, `uv tree`, `go mod why`, `go mod graph`,
+  `go mod tidy -diff` (may download module sources, runs none),
+  `cargo tree`, `govulncheck`, OSV/deps.dev/registry queries.
+- **Executes project code** (only in a throwaway worktree, with lifecycle
+  scripts disabled, after the user agrees): Knip (loads `knip.config.ts` and
+  framework configs such as Vite, ESLint, Jest), any `bundle` command
+  (the `Gemfile` is Ruby), Maven/Gradle tasks (`mvn dependency:analyze` runs
+  `test-compile`), `mix`, `composer` scripts, anything that runs `setup.py`,
+  and `cargo machete`/`udeps` (build scripts may run). For Ruby, read
+  `Gemfile.lock` directly instead of calling `bundle info` during the audit.
+
+When unsure whether a tool evaluates project files, treat it as executing
+project code.
+
 ## Generic method (any stack)
 
 1. **Manifests and lockfiles.** Search the repo (excluding vendored and build
@@ -58,6 +79,10 @@ A package can be in use with no import anywhere. Check each:
   its types too.
 - **Peer requirements**: another dependency declares it as a peer or optional
   requirement and expects the app to provide it.
+- **Phantom dependencies**: code imports a package that is not declared
+  anywhere and is present only because the dependency being removed pulls it
+  in transitively. Search for imports of the candidate's transitive packages
+  too; removing it would break those imports.
 - **Generated code and templates**: code generators, scaffolds, templates,
   `//go:generate` lines, migration files.
 - **Non-code assets**: CSS/SCSS `@import`, HTML `<script>`/`<link>` tags,
@@ -67,12 +92,15 @@ A package can be in use with no import anywhere. Check each:
 
 If any item is uncertain, confidence is at most medium.
 
-## Installing in a worker's worktree
+## Installing in a worktree
 
 Install only what the lockfile already pins, and disable lifecycle scripts
 where the package manager allows. If the project genuinely needs a build
 script to run tests, run that one package's script explicitly and say so in
-the proof.
+the proof. Keep virtualenvs, gem paths and similar state in the run dir
+(`<run-dir>/env/<slug>/`), never in the user's environment or as files that
+`git add` could pick up. Stage commits by explicit path and check
+`git status` for install artifacts before every commit.
 
 | Stack | Frozen install with scripts disabled |
 |---|---|
@@ -81,10 +109,10 @@ the proof.
 | Yarn (Berry) | `yarn install --immutable --mode=skip-build` |
 | Yarn (classic) | `yarn install --frozen-lockfile --ignore-scripts` |
 | Bun | `bun install --frozen-lockfile --ignore-scripts` |
-| Bundler | `bundle config set --local frozen true && bundle config set --local path vendor/bundle && bundle install` (gems with native extensions still compile; there is no switch to skip that) |
-| uv | `uv sync --frozen` (add `--no-build` to refuse source builds when wheels exist) |
-| Poetry | `poetry sync` (Poetry 2) or `poetry install --sync` (1.x), lockfile unchanged |
-| pip | `pip install --require-hashes -r requirements.txt` when hashes exist; prefer `--only-binary :all:` |
+| Bundler | `BUNDLE_FROZEN=true BUNDLE_PATH=<run-dir>/env/<slug>/bundle bundle install` (environment variables, so no `.bundle/config` is written; gems with native extensions still compile, and there is no switch to skip that) |
+| uv | `UV_PROJECT_ENVIRONMENT=<run-dir>/env/<slug>/venv uv sync --frozen` (add `--no-build` to refuse source builds when wheels exist) |
+| Poetry | `poetry sync` (Poetry 2) or `poetry install --sync` (1.x) with `POETRY_VIRTUALENVS_PATH=<run-dir>/env/<slug>`, lockfile unchanged |
+| pip | `python -m venv <run-dir>/env/<slug>/venv`, then that venv's `pip install --require-hashes -r requirements.txt` when hashes exist; prefer `--only-binary :all:`. Never install into the user's environment |
 | Go | `go mod download` (Go modules have no install hooks) |
 
 After the change, regenerate the lockfile with the same tool and version the
@@ -92,13 +120,20 @@ project uses (check `packageManager`, `.tool-versions`, `.ruby-version`,
 `.python-version`, CI config), so the lockfile diff contains only the intended
 removals.
 
+**Clean reinstall before the final test run.** A removed package can linger
+in `node_modules`, a virtualenv or the gem path and keep tests passing
+locally. After regenerating the lockfile, delete the installed dependencies
+(`node_modules`, the run-dir venv or bundle path) and repeat the frozen
+install from the new lockfile before the "after" test run.
+
 ## Per-ecosystem accelerators
 
 ### JavaScript / TypeScript
 
 - **Unused dependencies:** Knip (`knip --dependencies`, or
   `--include dependencies,unlisted,binaries`) understands most frameworks and
-  monorepos. depcheck is unmaintained; its README points to Knip.
+  monorepos, but loads project config files, so it is not audit-safe (see
+  "Audit safety"). depcheck is unmaintained; its README points to Knip.
 - **Why is it here:** `npm explain <pkg>`, `pnpm why <pkg>`, `yarn why <pkg>`.
 - **Native and lighter replacements:** the e18e `module-replacements` dataset
   (github.com/e18e/module-replacements, also searchable at replacements.fyi)
@@ -119,8 +154,9 @@ removals.
   nothing; search for the gem's constants (`Faraday`, `Nokogiri::`),
   initializers, middleware, rake tasks, generators and CLI usage instead.
   Gems with `require: false` must be required explicitly somewhere.
-- **Why is it here:** `bundle info <gem>`, and the `DEPENDENCIES` and indented
-  specs in `Gemfile.lock` for reverse dependencies.
+- **Why is it here:** the `DEPENDENCIES` section and indented specs in
+  `Gemfile.lock` show reverse dependencies without running anything;
+  `bundle info <gem>` evaluates the `Gemfile`, so use it only in a worktree.
 - **Native replacements:** standard library and Rails/ActiveSupport features
   the app already loads often cover small gems (HTTP via `Net::HTTP` only for
   simple cases; JSON, `Set`, `Data`, `Comparable`, ActiveSupport core
@@ -173,13 +209,15 @@ generic method above is enough.
 
 ## Registry signals (any ecosystem)
 
-URL-encode package names (`@scope/name` → `%40scope%2Fname`).
+When a package name goes into a **URL path**, URL-encode it
+(`@scope/name` → `%40scope%2Fname`). In a **JSON body** (OSV), use the raw
+name: an encoded name there silently returns no advisories.
 
-- **OSV advisories:**
-  `curl -s https://api.osv.dev/v1/query -d '{"package":{"name":"<name>","ecosystem":"<npm|PyPI|RubyGems|Go|crates.io|Packagist|Maven|NuGet>"},"version":"<version>"}'`
+- **OSV advisories** (raw name in the body):
+  `curl -s https://api.osv.dev/v1/query -d '{"package":{"name":"<raw name>","ecosystem":"<npm|PyPI|RubyGems|Go|crates.io|Packagist|Maven|NuGet>"},"version":"<version>"}'`
 - **deps.dev (licenses, advisories, dependents, linked repository and its
-  Scorecard) for supported systems:**
-  `curl -s https://api.deps.dev/v3/systems/<npm|pypi|go|cargo|maven|nuget>/packages/<name>/versions/<version>`
+  Scorecard) for supported systems** (encoded name in the path):
+  `curl -s https://api.deps.dev/v3/systems/<npm|pypi|rubygems|go|cargo|maven|nuget>/packages/<encoded name>/versions/<version>`
 - **Registry metadata:** `npm view <pkg> time.modified maintainers deprecated license`;
   `https://rubygems.org/api/v1/gems/<name>.json`; `https://pypi.org/pypi/<name>/json`;
   `https://proxy.golang.org/<module>/@latest`.

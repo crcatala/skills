@@ -13,7 +13,7 @@ evidence in `inventory.md`, not from the package's reputation.
 | `inline` | A micro-utility, or a narrow slice of a larger library | Small used surface, few call sites, reimplementation of roughly 50 lines or less, permissive license, behavior testable. |
 | `vendor` | Upstream is abandoned or needs a local patch, and nothing maintained replaces it | Too big to inline, small enough to own, permissive license, and someone accepts owning its security fixes (the ledger re-check covers this). |
 | `keep` | It earns its place | Broad use, healthy upstream, no clearly lighter alternative, or replacement effort far above payoff. |
-| `keep-core` | It is in a never-home-roll domain | Domain match (below). `swap` to another maintained library is still allowed. |
+| `keep-core` | It is in a never-home-roll domain and none of `remove`, `replace-native` or `swap` applies | Domain match (below). |
 
 Prefer, in order: `remove` > `replace-native` > `swap` > `inline` > `vendor`.
 Vendoring is the last resort because it keeps all the code and drops the
@@ -21,9 +21,19 @@ patch stream.
 
 ## Never home-roll
 
-Packages whose main job falls in one of these domains are `keep-core` unless
-the user explicitly overrides for that specific package. They may still be
-`swap`ped for a different maintained library, or `remove`d if unused.
+For a package whose main job falls in one of these domains, the only allowed
+verdicts are:
+
+- `remove`, if nothing uses it;
+- `replace-native`, if the runtime or standard library provides it (for
+  example `node-fetch` → `fetch`, `pytz` → `zoneinfo`, `toml` → `tomllib`):
+  the platform's maintainers then own the subtle bugs;
+- `swap`, to another maintained library;
+- `keep-core` otherwise.
+
+Never `inline`, `vendor` or rewrite it by hand, unless the user explicitly
+overrides for that specific package. This rule is stated the same way in
+`SKILL.md` and checked by the verifier.
 
 - Cryptography, hashing for security, random tokens, key handling, JWT/JOSE
 - TLS, HTTP client/server internals, WebSocket protocol handling

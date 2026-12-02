@@ -8,7 +8,9 @@
 inventory.md        every direct dependency with evidence
 report.md           the audit report (template below)
 proof/<slug>/       per-candidate proof, PR body, differential harness
-worktrees/<slug>/   worker worktrees (removed after each PR)
+worktrees/<slug>/   worker worktrees (removed after each PR, stop or reject)
+verify/<slug>/      verifier worktrees (removed after each verdict)
+env/<slug>/         virtualenvs, gem paths and other install state
 summary.md          end-of-run summary: PRs, not-pursued, re-check hits
 ```
 
@@ -33,7 +35,7 @@ runtime deps).>
 | 1 | node-fetch | runtime | replace-native | high | low | low | high | 3 call sites; Node 20 floor has fetch; 5 transitive pkgs |
 
 ## Ledger re-checks
-<inlined/vendored code whose source package has advisories after source_version; or "None.">
+<inlined/vendored code whose source package has advisories affecting source_version, published since the entry's decided date; or "None.">
 
 ## Previously decided
 <package: verdict (date) — revisit trigger met? one line each>
@@ -56,31 +58,51 @@ runtime deps).>
 ## Ledger
 
 Default directory `docs/dependency-decisions/` (override with
-`--ledger-dir`). One file per decided dependency, named
-`<ecosystem>--<package-slug>.md` (`npm--lodash.md`,
+`--ledger-dir`). One file per decided dependency, so parallel PRs never
+conflict.
+
+**File name:** `<ecosystem>--<package-slug>.md`, where the slug is the
+package name lowercased, a leading `@` replaced by `at-`, and every character
+outside `[a-z0-9.-]` replaced by `-` (`npm--lodash.md`,
 `npm--at-babel-core.md`, `rubygems--httparty.md`, `pypi--requests.md`,
-`go--github.com-pkg-errors.md`), so parallel PRs never conflict.
+`go--github.com-pkg-errors.md`).
+
+- **Scoped to a workspace:** when a package is declared in more than one
+  workspace and the decision applies to only one, append
+  `--<workspace-slug>` (the manifest's directory, slugged the same way) and
+  set `workspace:`. A file without `workspace:` applies repo-wide.
+- **Coupled group** (for example a plugin family removed together): name the
+  file after the primary package and list the others in `packages:`.
+- **Second vendored copy:** if the same package is inlined or vendored twice
+  at different versions, use one file per workspace as above, each with its
+  own `source_version`.
 
 ```markdown
 ---
 package: lodash
 ecosystem: npm
+workspace: packages/web    # optional; omit when the decision is repo-wide
+packages: []               # optional; other packages in a coupled group
 verdict: inline            # remove | replace-native | swap | inline | vendor | keep | keep-core | not-pursued
 decided: 2026-12-02
 source_version: 4.17.21    # inline/vendor: the version the code was derived from; else the version removed or kept
 license: MIT
 replacement: src/lib/collections.ts   # inline/vendor path, swap target, or native API
 revisit: 2027-06-01        # a date, or a trigger such as "runtime floor reaches Node 24"
-pr: https://github.com/org/repo/pull/123
 ---
 
 <One paragraph: the evidence behind the decision (used surface, payoff),
 and what would change it.>
 ```
 
+There is no `pr:` field: the entry is committed before its PR exists, and
+adding the link afterwards would move the branch past the verified commit.
+Find the PR from history (`git log --format=%H -1 -- <ledger file>`, then
+`gh pr list --search <sha> --state all`).
+
 How entries reach the repo:
 
-- Each draft PR includes its own ledger entry (worker commit 3).
+- Each draft PR includes its own ledger entry (the worker's last commit).
 - `keep` decisions that took research and `not-pursued` results (worker
   stopped or verifier rejected) go into one separate draft PR at the end of
   the run, only if the user said yes at the gate. Otherwise they stay in

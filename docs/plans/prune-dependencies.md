@@ -125,19 +125,19 @@ We want a **manually invoked, roughly quarterly** skill that:
 | 1 | **Separate skill** | New `prune-dependencies`, not a mode of `renovate-update-dependencies` | Different question (*keep?* vs *upgrade?*), cadence (quarterly vs continuous), input (manifests vs open PRs) and risk (rewrites code vs bumps versions). The Renovate plan explicitly defers a "remove/rewrite dependency" lane; this is that lane, owned separately. Fewer dependencies also means fewer Renovate PRs. |
 | 2 | **Name** | `prune-dependencies` | Verb–noun like the rest of the repo (`review-branch`, `create-pr`). "Prune" states the intent. "Audit" was rejected because it collides with `npm audit` / `bundle audit` (vulnerability scanning). |
 | 3 | **Invocation** | User-invoked only (`disable-model-invocation: true`) | It is an occasional, deliberate workflow that can open several PRs; it should never trigger from an unrelated prompt. Keeps the description out of the model's context. |
-| 4 | **Two phases with a human gate** | Phase A: read-only audit → report. Gate: user picks candidates and parallelism. Phase B: workers → draft PRs. | The audit is cheap and safe; execution rewrites code. Splitting them lets the user run `--audit-only` and decide later. Asking before spawning workers also satisfies "only use subagents when the user asks" rules common in agent instructions. |
+| 4 | **Two phases with a human gate** | Phase A: read-only audit → report, running no project code in the user's checkout (tools that load config or build files, such as Knip, `bundle` or Maven, only in a throwaway worktree with the user's agreement). Gate: user picks candidates and parallelism. Phase B: workers → draft PRs. | The audit is cheap and safe; execution rewrites code. Splitting them lets the user run `--audit-only` and decide later. Asking before spawning workers also satisfies "only use subagents when the user asks" rules common in agent instructions. |
 | 5 | **Stack-agnostic core, optional accelerators** | A generic method (manifests → usage surface → implicit usage → lockfile weight → registry signals) works for any language; per-ecosystem tools (Knip, deptry, `go mod why`, …) are optional speed-ups whose output is evidence, not verdicts | The user's repos are mostly JS/TS, then Ruby and Python, occasionally Go, and agents now build in whatever stack. A skill that only works with Knip would miss half the repos. Tools are also often absent or misconfigured, so the generic path must stand alone. |
 | 6 | **Unit of analysis** | Direct dependencies only; transitive weight is reported as a payoff signal | You can only act on what you declare. Swapping a direct dependency is how a transitive subtree goes away. |
 | 7 | **Verdict vocabulary** | Seven verdicts: `remove`, `replace-native`, `swap`, `inline`, `vendor`, `keep`, `keep-core` (never home-roll) | Mirrors e18e's native/micro-utility/preferred buckets, adds the unused and vendored cases, and gives "keep" two flavors so the report shows *why* something stays. |
 | 8 | **Rubric** | Ordinal levels (low/medium/high) for payoff, effort, risk and confidence, each with one line of evidence; no weighted numeric score | Models are poorly calibrated with numbers; ordinal levels with cited evidence are easier to review and harder to game. The report sorts by payoff vs effort+risk. |
-| 9 | **Hard "never home-roll" list** | Crypto, TLS, auth/sessions/tokens, HTML/SQL sanitization, time zones and calendars, complex format parsers, DB drivers, framework cores, native bindings | Subtle-bug domains where an upstream fix *is* the product. `swap` to another maintained library is still allowed; `inline`/`vendor` needs an explicit per-package user override. |
+| 9 | **Hard "never home-roll" list** | Crypto, TLS, auth/sessions/tokens, HTML/SQL sanitization, time zones and calendars, complex format parsers, DB drivers, framework cores, native bindings | Subtle-bug domains where an upstream fix *is* the product. Allowed verdicts: `remove` (unused), `replace-native` (the platform's maintainers own the bugs, e.g. `node-fetch` → `fetch`, `pytz` → `zoneinfo`), `swap` to another maintained library, or `keep-core`. `inline`/`vendor`/hand rewrites need an explicit per-package user override. |
 | 10 | **Research on demand** | Web/registry research only for candidates, capped (default 15), and package text treated as untrusted data | A repo can have hundreds of dependencies; researching all of them is slow and expensive. Obvious keeps (frameworks, test runners in use) need no research. Package READMEs and changelogs can carry prompt injection. |
 | 11 | **Proof standard** | Commit 1 adds characterization tests that pass against the *current* dependency; commit 2 replaces it and those tests must pass unchanged. When no test harness exists, a differential harness (old vs new over edge-case and generated inputs) runs outside the repo and its output is attached. Plus before/after suite results, metric deltas, and screenshots only when the change is user-visible | Behavior preservation is the whole claim, and tests pinned *before* the swap are the strongest evidence. The commit split makes it checkable: the verifier confirms commit 1 is green on the old code and that commit 2 does not touch those tests. Screenshots prove little for a string helper, so they are conditional. |
-| 12 | **Blind verifier on every PR** | A fresh-context reviewer gets the diff, the used-surface inventory and the proof, but not the worker's rationale; it must return `VERDICT: APPROVE` before a draft PR is opened | Every Phase B PR rewrites code by definition. A persuasive worker write-up is the main source of confirmation bias. |
+| 12 | **Blind verifier on every PR** | A fresh-context reviewer gets the diff, the used-surface inventory and the proof, but not the worker's rationale; it must return `VERDICT: APPROVE` for the exact HEAD SHA being pushed before a draft PR is opened; without a fresh-context reviewer the branch stays local as `unverified` | Every Phase B PR rewrites code by definition. A persuasive worker write-up is the main source of confirmation bias, and an agent reviewing its own work is the extreme case. Pinning the SHA stops a stale approval from covering later commits. |
 | 13 | **Draft PRs only, one per dependency** | Never merge; one PR per dependency (or one per tightly coupled group, such as a plugin family) | Keeps blast radius, review and `git revert` small. Nothing merges without a human, so the heavy merge-gate machinery from the Renovate skill is unnecessary here. |
 | 14 | **Decision ledger in the target repo** | One Markdown file per dependency under `docs/dependency-decisions/` (path overridable), plus a provenance header on inlined/vendored code | The skill runs quarterly; without memory it re-litigates last quarter's "keep" decisions. One file per dependency avoids merge conflicts between parallel PRs. Provenance (source package, version, license, date) is what lets the next run re-check upstream advisories and keeps license notices intact. Committing it makes the reasoning reviewable by the team, not just the agent. |
 | 15 | **No helper scripts in v1** | Prose skill plus reference playbooks; the agent runs ecosystem commands directly | Unlike the Renovate skill, nothing here merges, so there are no merge-time invariants that scripts must enforce. Inventory logic varies by stack and is better left to the agent while the rubric is still being tuned. Revisit after dogfooding if inventories come out inconsistent (candidate: a zero-dependency inventory normalizer). |
-| 16 | **Isolation & supply-chain hygiene** | Each worker uses its own `git worktree` off the default branch; installs run with lifecycle scripts disabled where the package manager supports it; vendored code is copied from the registry artifact at the *locked* version (checksum checked against the lockfile where possible), never from a repo's default branch | Workers must not dirty the user's checkout or run untrusted install scripts. Copying from the locked artifact ensures the vendored code is what was already running, not newer unreviewed code. |
+| 16 | **Isolation & supply-chain hygiene** | Each worker uses its own `git worktree` off the default branch; installs are frozen, run with lifecycle scripts disabled where the package manager supports it, keep virtualenvs and gem paths in the run dir, and are redone from scratch before the final test run; vendored code is copied from the registry artifact at the *locked* version (checksum checked against the lockfile where possible), never from a repo's default branch | Workers must not dirty the user's checkout or run untrusted install scripts. Copying from the locked artifact ensures the vendored code is what was already running, not newer unreviewed code. |
 | 17 | **License guardrails** | Inline/vendor only permissive licenses and keep the notice; copyleft (GPL/LGPL/AGPL/MPL/EPL) or unknown licenses force `keep` or `swap`, never inline/vendor or "clean-room" rewrite | The `chardet` dispute shows that agent rewrites of copyleft code are contested; the skill should not create that question for the user. |
 | 18 | **Portability** | No Claude-only syntax, `SKILL.md` < 500 lines, detail in `references/`; harness-native subagents when available, otherwise sequential in-session execution | Required by `docs/authoring.md`; the skill must run in Claude Code, pi and other harnesses. |
 
@@ -150,7 +150,14 @@ We want a **manually invoked, roughly quarterly** skill that:
   the report.
 - Language-server-based precise usage analysis (v1 uses search + tooling).
 - External-harness workers (Codex/pi/Antigravity) for cross-model review; v1
-  uses the host harness's own subagents.
+  uses the host harness's own subagents, or another agent CLI only as the
+  verifier fallback with the user's agreement.
+- Recognizing open or closed-unmerged `prune-deps/*` PRs from earlier runs, so
+  they are not re-proposed (Phase 3, with the second-run ledger work).
+- Reusing or cleaning up branches left by earlier runs; v1 stops and asks
+  when `prune-deps/<slug>` already exists (Phase 2).
+- In-repo tests for inlined code in repos without a test framework; v1 keeps
+  the differential harness local (revisit with Phase 3 evidence).
 
 ---
 
@@ -162,7 +169,7 @@ We want a **manually invoked, roughly quarterly** skill that:
 /prune-dependencies [--audit-only] [--max-candidates N] [--parallel N] [notes]
   │
   ▼ Phase A — Audit (read-only)
-  1. Preflight: clean git repo, default branch, run dir, read ledger
+  1. Preflight: git repo, default branch, run dir, read ledger
   2. Inventory: manifests → direct deps (runtime/dev/build/optional), workspaces
   3. Evidence per dep: usage surface, implicit usage, transitive weight,
      install scripts, registry/maintenance signals, license, advisories
@@ -232,7 +239,7 @@ than dev-only tooling, but an unused dev dependency is still a near-free win.
 
 ### 4.4 Report
 
-Written to the run dir (`${XDG_STATE_HOME:-~/.local/state}/prune-dependencies/<repo>/<timestamp>/`),
+Written to the run dir (`${XDG_STATE_HOME:-~/.local/state}/prune-dependencies/<owner>-<repo>/<timestamp>/`),
 inverted-pyramid:
 
 1. One-paragraph summary: direct deps by role, candidates by verdict, the
@@ -248,46 +255,65 @@ inverted-pyramid:
 See `references/worker-playbook.md` and `references/verifier-playbook.md` in
 the skill for the full contracts. Summary:
 
-- **Commit 1 — characterization tests** for the used surface, run against the
-  current dependency (must pass). Commit 2 replaces/removes the dependency; it
-  must not modify commit 1's tests. Commit 3 adds the ledger entry.
-- **`remove` verdicts** skip characterization tests but must show a clean
-  build/typecheck/test run plus the implicit-usage checklist.
-- **No test harness in the repo:** a throwaway differential harness outside the
-  repo compares old vs new over edge cases and generated inputs; its output is
-  attached to the PR and confidence is lowered one level.
+Three proof paths:
+
+- **Characterization** (default): commit 1 adds characterization tests for
+  the used surface, run against the current dependency (must pass). Commit 2
+  makes the change and must not modify commit 1's tests. Commit 3 adds the
+  ledger entry. If a commit-1 test was wrong about the *old* behavior, the
+  worker may fix it, but must log the change with base-run evidence; the
+  verifier compares the log against the saved first version.
+- **Removal** (`remove`): change + ledger commits; proof is the
+  implicit-usage checklist plus a clean build/typecheck/test run.
+- **Differential** (no test harness in the repo): change + ledger commits; a
+  throwaway harness in the run dir compares old vs new over edge cases and
+  generated inputs, the verifier re-runs it, and confidence is lowered one
+  level.
+
+The "after" test run always comes from a clean reinstall, so a removed package
+left in `node_modules` or a virtualenv cannot keep tests passing.
 - **Metric deltas:** direct and transitive dependency counts from the lockfile,
   install/bundle size when measurable.
 - **Visual proof** only when behavior is user-visible (UI components,
   formatting shown to users, CLI output).
-- **Blind verifier:** fresh context, gets diff + used-surface inventory + proof
-  outputs; checks commit 1 passes on the base, commit 2 does not weaken tests,
+- **Blind verifier:** fresh context in its own detached worktree, gets diff +
+  used-surface inventory + proof outputs + the HEAD SHA under review; checks
+  the path's behavior evidence, that tests were not weakened,
   all call sites migrated (including implicit ones), license/provenance header
   present, no never-home-roll violation. Returns `VERDICT: APPROVE`,
   `REQUEST_CHANGES` (back to worker, max two rounds) or `REJECT` (no PR;
   recorded as `not-pursued` with the reason in the run summary, and in the
-  ledger PR if the user opted in).
+  ledger PR if the user opted in). A draft PR is pushed only if the
+  verdict's `HEAD_SHA` equals the worktree HEAD and the PR's head. If no
+  fresh-context reviewer is available (no subagent tool and no other agent CLI
+  the user allows), the branch stays local as `unverified`; the agent never
+  verifies its own work.
 
 ### 4.6 Ledger
 
-`docs/dependency-decisions/<ecosystem>--<package-slug>.md`, one per dependency
-the skill has decided on, including `keep` decisions that took research:
+`docs/dependency-decisions/<ecosystem>--<package-slug>.md` (directory
+overridable with `--ledger-dir`), one per dependency the skill has decided on,
+including `keep` decisions that took research. A `--<workspace-slug>` suffix and
+`workspace:` field scope a decision to one workspace of a monorepo:
 
 ```markdown
 ---
 package: lodash
 ecosystem: npm
+workspace: packages/web    # optional
 verdict: inline            # remove | replace-native | swap | inline | vendor | keep | keep-core | not-pursued
 decided: 2026-12-02
 source_version: 4.17.21    # for inline/vendor: what the code was derived from
 license: MIT
+replacement: src/lib/collections.ts
 revisit: 2027-06-01        # or a trigger, e.g. "if runtime floor reaches Node 24"
-pr: https://github.com/org/repo/pull/123
 ---
 One paragraph: why, the used surface, and what would change the decision.
 ```
 
-Each draft PR carries its own ledger entry. Researched `keep` decisions and
+There is no `pr:` field: the entry is committed before the PR exists, and
+adding it later would move the branch past the verified commit. Each draft PR
+carries its own ledger entry. Researched `keep` decisions and
 `not-pursued` results go into one separate draft "ledger" PR at the end of the
 run, only if the user opts in at the gate; obvious keeps are never recorded.
 Inlined/vendored files carry a short provenance header naming the source
@@ -313,10 +339,13 @@ package, version, license and ledger file.
 - `remove` and `replace-native` lanes end to end: worktree → proof → verifier
   → draft PR.
 - Confirm the commit-split proof works across test frameworks.
+- Settle leftover-branch handling and whether the audit should always read the
+  default branch rather than the checked-out one.
 
 ### Phase 3 — Inline / swap / vendor lanes
 - Characterization and differential harnesses on real candidates.
-- Ledger re-check flow on a second run.
+- Ledger re-check flow on a second run, including recognizing earlier
+  `prune-deps/*` PRs that are still open or were closed without merging.
 
 ### Phase 4 — Harden and graduate
 - Decide whether a helper script is warranted (inventory normalizer, ledger
