@@ -1,0 +1,312 @@
+export type ExecutionMode = "plan-only" | "dry-run" | "pr-only" | "autonomous";
+
+export type MergeStrategy = "squash" | "merge" | "rebase" | "auto";
+
+export type CommentPolicy = "never" | "holds-only" | "migrated-and-holds" | "all";
+
+export type MonitorAutoLaunch = "none" | "web";
+
+export type PrPhase =
+  | "queued"
+  | "preflight"
+  | "researching"
+  | "planning"
+  | "migrating"
+  | "proving"
+  | "verifying"
+  | "ci-wait"
+  | "merged-clean"
+  | "migrated-merged"
+  | "ready-for-human-merge"
+  | "held"
+  | "skipped"
+  | "failed";
+
+export type SkipReason =
+  | "cooldown"
+  | "action-age"
+  | "already-held"
+  | "automerge-green";
+
+export type PrPriority =
+  | "osv"
+  | "stuck-automerge"
+  | "runtime"
+  | "major"
+  | "minor-0x"
+  | "grouped"
+  | "other";
+
+export type PrTrack = "fast-path" | "migrate" | "hold";
+
+export type CheckState = "pass" | "fail" | "pending" | "neutral" | "skipped";
+
+export interface AgentRoleConfig {
+  harness: string;
+  model?: string;
+  effort?: string;
+}
+
+export interface VerifyConfig {
+  commands?: string[];
+  start?: string;
+  url?: string;
+  smoke_flows?: string[];
+}
+
+export interface RepoOverride {
+  merge_strategy?: MergeStrategy;
+  github?: {
+    post_comments?: CommentPolicy;
+    attach_proof?: boolean;
+    hold_label?: string;
+  };
+  policy?: {
+    respect_stability_days?: boolean;
+    verify_pinned_action_age?: boolean;
+    min_action_age_days?: number;
+    ignore_scripts?: boolean;
+    require_blind_verifier_on_edits?: boolean;
+    forbid_paths?: string[];
+    high_scrutiny_patterns?: string[];
+  };
+  runtime_constraints?: Record<string, string>;
+  verify?: VerifyConfig;
+}
+
+export interface SkillConfig {
+  scope: {
+    default_owner: string;
+    include_repos: string[];
+    exclude_repos: string[];
+    prioritize_osv: boolean;
+  };
+  orchestration: {
+    mode: ExecutionMode;
+    max_parallel_repos: number;
+    max_parallel_per_repo: number;
+    ci_timeout_minutes: number;
+    ci_grace_seconds: number;
+    worker_timeout_minutes: number;
+    max_ci_retries: number;
+    max_review_rounds: number;
+  };
+  agents: {
+    default_harness: string;
+    roles: {
+      worker: AgentRoleConfig;
+      verifier: AgentRoleConfig;
+      triage: AgentRoleConfig;
+    };
+  };
+  policy: {
+    bias: "upgrade" | "conservative";
+    auto_merge_source_migrations: boolean;
+    require_blind_verifier_on_edits: boolean;
+    respect_stability_days: boolean;
+    verify_pinned_action_age: boolean;
+    min_action_age_days: number;
+    ignore_scripts: boolean;
+    merge_strategy: MergeStrategy;
+    forbid_paths: string[];
+    high_scrutiny_patterns: string[];
+  };
+  github: {
+    post_comments: CommentPolicy;
+    attach_proof: boolean;
+    hold_label: string;
+  };
+  monitor: {
+    auto_launch: MonitorAutoLaunch;
+    web_port: number;
+    keep_runs: number;
+  };
+  repos: Record<string, RepoOverride>;
+}
+
+export interface ResolvedRepoConfig extends SkillConfig {
+  repo?: string;
+  runtime_constraints: Record<string, string>;
+  verify: VerifyConfig;
+  config_sources: string[];
+}
+
+export interface NormalizedCheck {
+  name: string;
+  state: CheckState;
+  rawState: string;
+  kind: "check-run" | "status";
+  url?: string;
+  jobId?: string;
+  isRenovateGate: boolean;
+  isBaselineFailure: boolean;
+}
+
+export interface ActionAgeFinding {
+  workflowPath: string;
+  uses: string;
+  actionRepo: string;
+  sha: string;
+  committedAt?: string;
+  ageDays?: number;
+  minAgeDays: number;
+  meetsAge: boolean;
+  error?: string;
+}
+
+export interface BranchProtectionInfo {
+  requiresApprovingReviews: boolean;
+  requiredApprovingReviewCount: number;
+  requiresCommitSignatures: boolean;
+  requiresStatusChecks: boolean;
+  requiredStatusCheckContexts: string[];
+  isProtected: boolean;
+}
+
+export interface HoldMarkerInfo {
+  source: "local" | "github";
+  headSha: string;
+  reason?: string;
+  heldAt?: string;
+}
+
+export interface DiscoveredPr {
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  author: string;
+  headRef: string;
+  baseRef: string;
+  headSha: string;
+  isDraft: boolean;
+  labels: string[];
+  mergeable: string;
+  mergeStateStatus: string;
+  autoMergeEnabled: boolean;
+  priority: PrPriority;
+  priorityRank: number;
+  isOsv: boolean;
+  isMajor: boolean;
+  isZeroX: boolean;
+  isGrouped: boolean;
+  isRuntime: boolean;
+  hasExternalCommits: boolean;
+  checks: NormalizedCheck[];
+  renovateGates: NormalizedCheck[];
+  baselineFailingChecks: string[];
+  effectiveFailingChecks: NormalizedCheck[];
+  effectivePendingChecks: NormalizedCheck[];
+  actionAgeFindings: ActionAgeFinding[];
+  branchProtection: BranchProtectionInfo;
+  skipReason: SkipReason | null;
+  holdMarker: HoldMarkerInfo | null;
+  requiresHumanMerge: boolean;
+}
+
+export interface DiscoveredRepoSummary {
+  repo: string;
+  defaultBranch: string;
+  baselineFailingChecks: string[];
+  defaultBranchRed: boolean;
+  branchProtection: BranchProtectionInfo;
+  prs: DiscoveredPr[];
+  error?: string;
+}
+
+export interface DiscoverResult {
+  generatedAt: string;
+  scope: {
+    mode: "current-repo" | "explicit-repos" | "owner";
+    owner?: string;
+    repos: string[];
+  };
+  totals: {
+    reposScanned: number;
+    reposWithRedBase: number;
+    prsFound: number;
+    actionable: number;
+    skippedCooldown: number;
+    skippedActionAge: number;
+    skippedAlreadyHeld: number;
+    skippedAutomergeGreen: number;
+    osvCount: number;
+  };
+  repos: DiscoveredRepoSummary[];
+  queue: DiscoveredPr[];
+}
+
+export interface RunMeta {
+  runId: string;
+  startedAt: string;
+  finishedAt?: string;
+  mode: ExecutionMode;
+  scope: {
+    repos: string[];
+    owner?: string;
+  };
+  stateDir: string;
+  configSources: string[];
+}
+
+export interface PrStateRecord {
+  repo: string;
+  prNumber: number;
+  title?: string;
+  url?: string;
+  headRef?: string;
+  baseRef?: string;
+  headSha?: string;
+  phase: PrPhase;
+  track?: PrTrack;
+  priority?: PrPriority;
+  skipReason?: SkipReason | null;
+  edited?: boolean;
+  verifierApprovedSha?: string | null;
+  harness?: string;
+  model?: string;
+  ciState?: "pending" | "green" | "failed" | "timeout" | "unknown";
+  message?: string;
+  holdReason?: string;
+  proofFiles: string[];
+  updatedAt: string;
+}
+
+export interface RunEvent {
+  ts: string;
+  type: string;
+  runId?: string;
+  repo?: string;
+  prNumber?: number;
+  phase?: PrPhase;
+  message?: string;
+  data?: Record<string, unknown>;
+}
+
+export interface HoldRecord {
+  repo: string;
+  prNumber: number;
+  headSha: string;
+  reason: string;
+  heldAt: string;
+  runId?: string;
+  assessmentPath?: string;
+}
+
+export interface CommandResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+}
+
+export interface CommandOptions {
+  cwd?: string;
+  env?: Record<string, string | undefined>;
+  timeoutMs?: number;
+}
+
+export type CommandRunner = (
+  cmd: string,
+  args: string[],
+  opts?: CommandOptions,
+) => Promise<CommandResult>;

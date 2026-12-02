@@ -1,0 +1,439 @@
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { assertCommandOk, defaultCommandRunner } from "./exec.ts";
+import { prKey } from "./state.ts";
+import type { CommandRunner } from "./types.ts";
+
+export function parseGitHubRepoSlug(remoteUrl: string): string | null {
+  const trimmed = remoteUrl.trim();
+  // Matches:
+  //   git@github.com:owner/repo.git
+  //   ssh://git@github.com/owner/repo.git
+  //   https://github.com/owner/repo.git
+  //   https://github.com/owner/repo
+  const match = trimmed.match(
+    /(?:github\.com[:/])([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+?)(?:\.git)?\/?$/,
+  );
+  if (!match) return null;
+  return `${match[1]}/${match[2]}`;
+}
+
+export async function detectRepoFromCwd(
+  cwd: string,
+  runner: CommandRunner = defaultCommandRunner,
+): Promise<{ repo: string; repoRoot: string } | null> {
+  const rootRes = await runner(
+    "git",
+    ["rev-parse", "--show-toplevel"],
+    { cwd },
+  );
+  if (rootRes.exitCode !== 0) return null;
+  const repoRoot = rootRes.stdout.trim();
+  if (!repoRoot) return null;
+
+  const remoteRes = await runner(
+    "git",
+    ["remote", "get-url", "origin"],
+    { cwd: repoRoot },
+  );
+  if (remoteRes.exitCode !== 0) return null;
+  const repo = parseGitHubRepoSlug(remoteRes.stdout);
+  if (!repo) return null;
+
+  return { repo, repoRoot };
+}
+
+/**
+ * Returns the repo root whose repo-local config applies to `targetRepo`: the
+ * detected cwd repository only when it is the same repository, otherwise none.
+ */
+export function repoRootForTarget(
+  detected: { repo: string; repoRoot: string } | null | undefined,
+  targetRepo: string | undefined,
+): string | undefined {
+  if (!detected) return undefined;
+  if (targetRepo && targetRepo.toLowerCase() !== detected.repo.toLowerCase()) {
+    return undefined;
+  }
+  return detected.repoRoot;
+}
+
+const SLUG_PART = /^[A-Za-z0-9_.-]+$/;
+
+/** Validates an `owner/repo` slug so it is safe to join into cache paths. */
+export function assertRepoSlug(repo: string): [string, string] {
+  const parts = repo.split("/");
+  const [owner, name] = parts;
+  const ok =
+    parts.length === 2 &&
+    [owner, name].every(
+      (part) => SLUG_PART.test(part) && part !== "." && part !== "..",
+    );
+  if (!ok) {
+    throw new Error(`Invalid repository slug (expected owner/repo): "${repo}"`);
+  }
+  return [owner, name];
+}
+
+/** Validates a run id so it is safe to join into cache paths. */
+export function assertRunId(runId: string): string {
+  if (!SLUG_PART.test(runId) || runId === "." || runId === "..") {
+    throw new Error(`Invalid run id: "${runId}"`);
+  }
+  return runId;
+}
+
+export function mirrorPath(cacheRoot: string, repo: string): string {
+  const [owner, name] = assertRepoSlug(repo);
+  return join(cacheRoot, "repos", owner, `${name}.git`);
+}
+
+export function worktreesRoot(cacheRoot: string): string {
+  return join(cacheRoot, "worktrees");
+}
+
+export function worktreePathForPr(
+  cacheRoot: string,
+  runId: string,
+  repo: string,
+  prNumber: number,
+): string {
+  assertRepoSlug(repo);
+  return join(worktreesRoot(cacheRoot), assertRunId(runId), prKey(repo, prNumber));
+}
+
+/** True when `target` resolves strictly inside `root`. */
+export function isStrictlyInside(root: string, target: string): boolean {
+  const rel = relative(resolve(root), resolve(target));
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+export async function ensureMirror(
+  repo: string,
+  options: {
+    cacheRoot: string;
+    remoteUrl?: string;
+    runner?: CommandRunner;
+  },
+): Promise<{ mirrorDir: string; created: boolean }> {
+  const runner = options.runner ?? defaultCommandRunner;
+  const mirrorDir = mirrorPath(options.cacheRoot, repo);
+  const url = options.remoteUrl ?? `https://github.com/${repo}.git`;
+
+  if (!existsSync(mirrorDir)) {
+    mkdirSync(dirname(mirrorDir), { recursive: true });
+    // Bare repo with standard origin fetch refspec so origin/<branch> refs stay predictable.
+    const res = await runner("git", ["clone", "--bare", url, mirrorDir]);
+    assertCommandOk("git", ["clone", "--bare", url, mirrorDir], res);
+    // Ensure origin remote fetches heads cleanly into refs/remotes/origin/*.
+    const cfgRes = await runner(
+      "git",
+      [
+        "--git-dir",
+        mirrorDir,
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+      ],
+    );
+    assertCommandOk("git", ["config", "remote.origin.fetch"], cfgRes);
+    const fetchRes = await runner(
+      "git",
+      ["--git-dir", mirrorDir, "fetch", "--prune", "origin"],
+    );
+    assertCommandOk("git", ["fetch", "--prune", "origin"], fetchRes);
+    return { mirrorDir, created: true };
+  }
+
+  const fetchRes = await runner(
+    "git",
+    ["--git-dir", mirrorDir, "fetch", "--prune", "origin"],
+  );
+  assertCommandOk("git", ["fetch", "--prune", "origin"], fetchRes);
+  return { mirrorDir, created: false };
+}
+
+export async function prepareWorktree(
+  repo: string,
+  options: {
+    cacheRoot: string;
+    runId: string;
+    prNumber: number;
+    headRef: string;
+    remoteUrl?: string;
+    runner?: CommandRunner;
+  },
+): Promise<{
+  mirrorDir: string;
+  worktreeDir: string;
+  branchName: string;
+  headSha: string;
+}> {
+  const runner = options.runner ?? defaultCommandRunner;
+  const { mirrorDir } = await ensureMirror(repo, {
+    cacheRoot: options.cacheRoot,
+    remoteUrl: options.remoteUrl,
+    runner,
+  });
+
+  const worktreeDir = worktreePathForPr(
+    options.cacheRoot,
+    options.runId,
+    repo,
+    options.prNumber,
+  );
+  const branchName = `renovate-work/${options.runId}/pr-${options.prNumber}`;
+
+  if (existsSync(worktreeDir)) {
+    await runner("git", [
+      "--git-dir",
+      mirrorDir,
+      "worktree",
+      "remove",
+      "--force",
+      worktreeDir,
+    ]);
+    rmSync(worktreeDir, { recursive: true, force: true });
+  }
+  await runner("git", ["--git-dir", mirrorDir, "worktree", "prune"]);
+  await runner("git", [
+    "--git-dir",
+    mirrorDir,
+    "branch",
+    "-D",
+    branchName,
+  ]);
+
+  mkdirSync(dirname(worktreeDir), { recursive: true });
+  const targetRef = `refs/remotes/origin/${options.headRef}`;
+  const addRes = await runner("git", [
+    "--git-dir",
+    mirrorDir,
+    "worktree",
+    "add",
+    "-B",
+    branchName,
+    worktreeDir,
+    targetRef,
+  ]);
+  assertCommandOk("git", ["worktree", "add"], addRes);
+
+  const shaRes = await runner("git", ["rev-parse", "HEAD"], {
+    cwd: worktreeDir,
+  });
+  const headSha = assertCommandOk("git", ["rev-parse", "HEAD"], shaRes).trim();
+
+  return { mirrorDir, worktreeDir, branchName, headSha };
+}
+
+export async function rebaseWorktreeOntoBase(
+  worktreeDir: string,
+  baseRef: string,
+  options: {
+    abortOnConflict?: boolean;
+    runner?: CommandRunner;
+  } = {},
+): Promise<{
+  status: "clean" | "conflict" | "error";
+  headSha: string;
+  conflictFiles: string[];
+  error?: string;
+}> {
+  const runner = options.runner ?? defaultCommandRunner;
+  const fetchRes = await runner("git", ["fetch", "origin", baseRef], {
+    cwd: worktreeDir,
+  });
+  assertCommandOk("git", ["fetch", "origin", baseRef], fetchRes);
+
+  const rebaseRes = await runner("git", ["rebase", `origin/${baseRef}`], {
+    cwd: worktreeDir,
+  });
+  if (rebaseRes.exitCode === 0) {
+    const shaRes = await runner("git", ["rev-parse", "HEAD"], {
+      cwd: worktreeDir,
+    });
+    return {
+      status: "clean",
+      headSha: assertCommandOk("git", ["rev-parse", "HEAD"], shaRes).trim(),
+      conflictFiles: [],
+    };
+  }
+
+  const conflictRes = await runner(
+    "git",
+    ["diff", "--name-only", "--diff-filter=U"],
+    { cwd: worktreeDir },
+  );
+  const conflictFiles = conflictRes.stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  // A rebase can fail without conflicts (no committer identity, dirty tree,
+  // hooks). Report that as an error rather than sending a worker to resolve
+  // conflicts that do not exist.
+  const isConflict = conflictFiles.length > 0;
+  if (!isConflict || options.abortOnConflict !== false) {
+    await runner("git", ["rebase", "--abort"], { cwd: worktreeDir });
+  }
+
+  const shaRes = await runner("git", ["rev-parse", "HEAD"], {
+    cwd: worktreeDir,
+  });
+  if (!isConflict) {
+    return {
+      status: "error",
+      headSha: shaRes.stdout.trim(),
+      conflictFiles: [],
+      error: (rebaseRes.stderr || rebaseRes.stdout || `exit ${rebaseRes.exitCode}`).trim(),
+    };
+  }
+  return {
+    status: "conflict",
+    headSha: shaRes.stdout.trim(),
+    conflictFiles,
+  };
+}
+
+export async function cleanupWorktree(
+  repo: string,
+  worktreeDir: string,
+  options: {
+    cacheRoot: string;
+    branchName?: string;
+    runner?: CommandRunner;
+  },
+): Promise<void> {
+  const runner = options.runner ?? defaultCommandRunner;
+  const mirrorDir = mirrorPath(options.cacheRoot, repo);
+  // Only ever delete ephemeral worktrees under <cacheRoot>/worktrees: a wrong
+  // path from a caller must never remove a user's checkout.
+  const root = worktreesRoot(options.cacheRoot);
+  if (!isStrictlyInside(root, worktreeDir)) {
+    throw new Error(
+      `Refusing to clean up ${worktreeDir}: not inside the worktree cache ${root}`,
+    );
+  }
+  if (existsSync(mirrorDir)) {
+    await runner("git", [
+      "--git-dir",
+      mirrorDir,
+      "worktree",
+      "remove",
+      "--force",
+      worktreeDir,
+    ]);
+    await runner("git", ["--git-dir", mirrorDir, "worktree", "prune"]);
+    if (options.branchName) {
+      await runner("git", [
+        "--git-dir",
+        mirrorDir,
+        "branch",
+        "-D",
+        options.branchName,
+      ]);
+    }
+  }
+  if (existsSync(worktreeDir)) {
+    rmSync(worktreeDir, { recursive: true, force: true });
+  }
+}
+
+export function matchGlob(pattern: string, filePath: string): boolean {
+  // Convert glob (`**`, `*`, `?`) to a safe anchored regex. `**/` matches zero
+  // or more directories, so `**/x` also matches a root-level `x`.
+  const escaped = pattern
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*\*\//g, "\u0001")
+    .replace(/\*\*/g, "\u0000")
+    .replace(/\*/g, "[^/]*")
+    .replace(/\?/g, "[^/]")
+    .replace(/\u0001/g, "(?:.*/)?")
+    .replace(/\u0000/g, ".*");
+  return new RegExp(`^${escaped}$`).test(filePath);
+}
+
+/** Parses `git diff --name-status -z` output; renames and copies yield both paths. */
+export function parseNameStatusZ(output: string): string[] {
+  const tokens = output.split("\0").filter((t) => t.length > 0);
+  const files: string[] = [];
+  for (let i = 0; i < tokens.length; ) {
+    const status = tokens[i];
+    i += 1;
+    if (status.startsWith("R") || status.startsWith("C")) {
+      files.push(tokens[i], tokens[i + 1]);
+      i += 2;
+    } else {
+      files.push(tokens[i]);
+      i += 1;
+    }
+  }
+  return files.filter((f): f is string => typeof f === "string" && f.length > 0);
+}
+
+/** Parses `git status --porcelain -z` output; renames and copies yield both paths. */
+export function parsePorcelainZ(output: string): string[] {
+  const tokens = output.split("\0").filter((t) => t.length > 0);
+  const files: string[] = [];
+  for (let i = 0; i < tokens.length; ) {
+    const entry = tokens[i];
+    i += 1;
+    const xy = entry.slice(0, 2);
+    files.push(entry.slice(3));
+    if (xy.includes("R") || xy.includes("C")) {
+      if (tokens[i]) files.push(tokens[i]);
+      i += 1;
+    }
+  }
+  return files.filter((f) => f.length > 0);
+}
+
+export async function inspectWorktreeDiff(
+  worktreeDir: string,
+  originalSha: string,
+  options: {
+    forbidPaths?: string[];
+    runner?: CommandRunner;
+  } = {},
+): Promise<{
+  changedFiles: string[];
+  hasEdits: boolean;
+  forbiddenTouches: string[];
+}> {
+  const runner = options.runner ?? defaultCommandRunner;
+
+  // The base must be an ancestor of HEAD. After `workspace rebase`, the
+  // pre-rebase Renovate SHA is not, and diffing against it would report
+  // everything that landed on the default branch as agent edits.
+  const ancestorRes = await runner(
+    "git",
+    ["merge-base", "--is-ancestor", originalSha, "HEAD"],
+    { cwd: worktreeDir },
+  );
+  if (ancestorRes.exitCode !== 0) {
+    throw new Error(
+      `--base-sha ${originalSha} is not an ancestor of HEAD in ${worktreeDir}. ` +
+        "After `workspace rebase`, pass the headSha it returned.",
+    );
+  }
+
+  const diffArgs = ["diff", "--name-status", "-z", "-M", `${originalSha}..HEAD`];
+  const diffRes = await runner("git", diffArgs, { cwd: worktreeDir });
+  const committed = parseNameStatusZ(assertCommandOk("git", diffArgs, diffRes));
+
+  const statusArgs = ["status", "--porcelain", "-z", "-uall"];
+  const statusRes = await runner("git", statusArgs, { cwd: worktreeDir });
+  const uncommitted = parsePorcelainZ(assertCommandOk("git", statusArgs, statusRes));
+
+  const changedFiles = Array.from(new Set([...committed, ...uncommitted])).sort();
+  const forbidPatterns = options.forbidPaths ?? [];
+  const forbiddenTouches = changedFiles.filter((file) =>
+    forbidPatterns.some((pat) => matchGlob(pat, file)),
+  );
+
+  return {
+    changedFiles,
+    hasEdits: changedFiles.length > 0,
+    forbiddenTouches,
+  };
+}
