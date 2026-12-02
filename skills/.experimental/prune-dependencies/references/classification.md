@@ -9,15 +9,17 @@ evidence in `inventory.md`, not from the package's reputation.
 |---|---|---|
 | `remove` | Nothing references it, directly or implicitly | Empty usage search **and** every item on the implicit-usage checklist (`ecosystems.md`) checked. A tool such as Knip or deptry agreeing raises confidence. |
 | `replace-native` | The language, runtime or standard library now does it | The API exists on the project's *supported runtime floor* (from `engines`, `.nvmrc`, `.ruby-version`, `requires-python`, the `go` directive, Dockerfiles, CI matrices), and its behavior covers the used surface. |
-| `swap` | A lighter or better-maintained library does the same job | Smaller transitive tree or healthier upstream, compatible enough API for the used surface, permissive license, not itself brand new. |
+| `swap` | A lighter or better-maintained library does the same job, or the same package from a safer source | Smaller transitive tree or healthier upstream, compatible enough API for the used surface, permissive license, not itself brand new. Also covers moving a git/URL-sourced dependency to the registry release of the same package when one exists (check the pinned revision has nothing unreleased). |
 | `inline` | A micro-utility, or a narrow slice of a larger library | Small used surface, few call sites, reimplementation of roughly 50 lines or less, permissive license, behavior testable. |
 | `vendor` | Upstream is abandoned or needs a local patch, and nothing maintained replaces it | Too big to inline, small enough to own, permissive license, and someone accepts owning its security fixes (the ledger re-check covers this). |
+| `trim` | The package stays, but the app loads components of it that it does not use | Meta-packages and frameworks with optional parts: Rails frameworks required in `config/application.rb`, Django `INSTALLED_APPS`, Spring starters, framework modules. Evidence that the component is unused (no models/tables/routes/config using it) and what loading it costs (routes or endpoints exposed, advisories in it, system libraries or gems kept only for it). |
+| `regroup` | It is used, but declared in a wider scope than it needs | A deploy or dev tool in the production group (installed into production images), dev tools published as a package extra instead of a dev-only group, a build tool in runtime `dependencies` of a *published* package. Evidence of where it is actually used. |
 | `keep` | It earns its place | Broad use, healthy upstream, no clearly lighter alternative, or replacement effort far above payoff. |
 | `keep-core` | It is in a never-home-roll domain and none of `remove`, `replace-native` or `swap` applies | Domain match (below). |
 
-Prefer, in order: `remove` > `replace-native` > `swap` > `inline` > `vendor`.
-Vendoring is the last resort because it keeps all the code and drops the
-patch stream.
+Prefer, in order: `remove` > `trim` > `replace-native` > `swap` > `regroup` >
+`inline` > `vendor`. Vendoring is the last resort because it keeps all the
+code and drops the patch stream.
 
 ## Never home-roll
 
@@ -28,7 +30,8 @@ verdicts are:
 - `replace-native`, if the runtime or standard library provides it (for
   example `node-fetch` → `fetch`, `pytz` → `zoneinfo`, `toml` → `tomllib`):
   the platform's maintainers then own the subtle bugs;
-- `swap`, to another maintained library;
+- `swap`, to another maintained library (or the same package from the registry);
+- `trim` or `regroup`, which change what is loaded or where, not the code;
 - `keep-core` otherwise.
 
 Never `inline`, `vendor` or rewrite it by hand, unless the user explicitly
@@ -59,10 +62,16 @@ function the repo does not use), judge by the used surface.
 Give each candidate four ordinal ratings, each with one line of evidence.
 No numeric scores.
 
-**Payoff**: what removing it buys.
+**Payoff**: what removing it buys. Judge the tree that matters: for a package
+published to a registry (a CLI or library), the **published runtime closure**
+users install, not the repo's dev tree, where shared packages make a runtime
+dependency look free ("exclusive 0"); for an application, the production
+install (image or bundle).
 - high: runtime dependency with install scripts or native code, large
-  transitive tree (roughly 10+), deprecated or unmaintained, open advisories,
-  or a package in a recently compromised family
+  transitive tree (roughly 10+), deprecated or unmaintained, open advisories
+  (including advisories in a component the app loads but does not use),
+  a git/URL source tracking a branch, or a package in a recently compromised
+  family
 - medium: runtime dependency with a modest tree, or a dev dependency with a
   large tree
 - low: small dev-only dependency, or already a single tiny package with no

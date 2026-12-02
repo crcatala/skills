@@ -1,6 +1,6 @@
 # Design Plan: `prune-dependencies`
 
-> **Status:** Phase 0 (design plan + experimental scaffold). December 2026.
+> **Status:** Phases 0 and 1 done (scaffold; audit dogfooded on three repos and tuned). Phase 2 next. December 2026.
 > **Target skill path:** `skills/.experimental/prune-dependencies/`
 > **Lifecycle note:** Temporary design plan to guide build-out and dogfooding.
 > When the skill is promoted to `skills/prune-dependencies/`, remove this file
@@ -128,7 +128,7 @@ We want a **manually invoked, roughly quarterly** skill that:
 | 4 | **Two phases with a human gate** | Phase A: read-only audit → report, running no project code in the user's checkout (tools that load config or build files, such as Knip, `bundle` or Maven, only in a throwaway worktree with the user's agreement). Gate: user picks candidates and parallelism. Phase B: workers → draft PRs. | The audit is cheap and safe; execution rewrites code. Splitting them lets the user run `--audit-only` and decide later. Asking before spawning workers also satisfies "only use subagents when the user asks" rules common in agent instructions. |
 | 5 | **Stack-agnostic core, optional accelerators** | A generic method (manifests → usage surface → implicit usage → lockfile weight → registry signals) works for any language; per-ecosystem tools (Knip, deptry, `go mod why`, …) are optional speed-ups whose output is evidence, not verdicts | The user's repos are mostly JS/TS, then Ruby and Python, occasionally Go, and agents now build in whatever stack. A skill that only works with Knip would miss half the repos. Tools are also often absent or misconfigured, so the generic path must stand alone. |
 | 6 | **Unit of analysis** | Direct dependencies only; transitive weight is reported as a payoff signal | You can only act on what you declare. Swapping a direct dependency is how a transitive subtree goes away. |
-| 7 | **Verdict vocabulary** | Seven verdicts: `remove`, `replace-native`, `swap`, `inline`, `vendor`, `keep`, `keep-core` (never home-roll) | Mirrors e18e's native/micro-utility/preferred buckets, adds the unused and vendored cases, and gives "keep" two flavors so the report shows *why* something stays. |
+| 7 | **Verdict vocabulary** | Nine verdicts: `remove`, `trim`, `replace-native`, `swap`, `regroup`, `inline`, `vendor`, `keep`, `keep-core` (never home-roll) | Mirrors e18e's native/micro-utility/preferred buckets, adds the unused and vendored cases, and gives "keep" two flavors so the report shows *why* something stays. `trim` (stop loading unused parts of a meta-package, such as Rails frameworks) and `regroup` (move to a narrower scope, such as a deploy tool out of the production group) were added after Phase 1: both were real findings with no category. |
 | 8 | **Rubric** | Ordinal levels (low/medium/high) for payoff, effort, risk and confidence, each with one line of evidence; no weighted numeric score | Models are poorly calibrated with numbers; ordinal levels with cited evidence are easier to review and harder to game. The report sorts by payoff vs effort+risk. |
 | 9 | **Hard "never home-roll" list** | Crypto, TLS, auth/sessions/tokens, HTML/SQL sanitization, time zones and calendars, complex format parsers, DB drivers, framework cores, native bindings | Subtle-bug domains where an upstream fix *is* the product. Allowed verdicts: `remove` (unused), `replace-native` (the platform's maintainers own the bugs, e.g. `node-fetch` → `fetch`, `pytz` → `zoneinfo`), `swap` to another maintained library, or `keep-core`. `inline`/`vendor`/hand rewrites need an explicit per-package user override. |
 | 10 | **Research on demand** | Web/registry research only for candidates, capped (default 15), and package text treated as untrusted data | A repo can have hundreds of dependencies; researching all of them is slow and expensive. Obvious keeps (frameworks, test runners in use) need no research. Package READMEs and changelogs can carry prompt injection. |
@@ -136,10 +136,13 @@ We want a **manually invoked, roughly quarterly** skill that:
 | 12 | **Blind verifier on every PR** | A fresh-context reviewer gets the diff, the used-surface inventory and the proof, but not the worker's rationale; it must return `VERDICT: APPROVE` for the exact HEAD SHA being pushed before a draft PR is opened; without a fresh-context reviewer the branch stays local as `unverified` | Every Phase B PR rewrites code by definition. A persuasive worker write-up is the main source of confirmation bias, and an agent reviewing its own work is the extreme case. Pinning the SHA stops a stale approval from covering later commits. |
 | 13 | **Draft PRs only, one per dependency** | Never merge; one PR per dependency (or one per tightly coupled group, such as a plugin family) | Keeps blast radius, review and `git revert` small. Nothing merges without a human, so the heavy merge-gate machinery from the Renovate skill is unnecessary here. |
 | 14 | **Decision ledger in the target repo** | One Markdown file per dependency under `docs/dependency-decisions/` (path overridable), plus a provenance header on inlined/vendored code | The skill runs quarterly; without memory it re-litigates last quarter's "keep" decisions. One file per dependency avoids merge conflicts between parallel PRs. Provenance (source package, version, license, date) is what lets the next run re-check upstream advisories and keeps license notices intact. Committing it makes the reasoning reviewable by the team, not just the agent. |
-| 15 | **No helper scripts in v1** | Prose skill plus reference playbooks; the agent runs ecosystem commands directly | Unlike the Renovate skill, nothing here merges, so there are no merge-time invariants that scripts must enforce. Inventory logic varies by stack and is better left to the agent while the rubric is still being tuned. Revisit after dogfooding if inventories come out inconsistent (candidate: a zero-dependency inventory normalizer). |
+| 15 | **No helper scripts in v1** | Prose skill plus reference playbooks; the agent runs ecosystem commands directly | Unlike the Renovate skill, nothing here merges, so there are no merge-time invariants that scripts must enforce. Inventory logic varies by stack and is better left to the agent while the rubric is still being tuned. **Revisited after Phase 1:** computing per-dependency closure meant hand-writing a parser per lockfile format (pnpm v9 multi-document, package-lock v3, uv.lock, Gemfile.lock), the slowest and most error-prone part of each audit. A zero-dependency lockfile-weight helper is now planned for Phase 2. |
 | 16 | **Isolation & supply-chain hygiene** | Each worker uses its own `git worktree` off the default branch; installs are frozen, run with lifecycle scripts disabled where the package manager supports it, keep virtualenvs and gem paths in the run dir, and are redone from scratch before the final test run; vendored code is copied from the registry artifact at the *locked* version (checksum checked against the lockfile where possible), never from a repo's default branch | Workers must not dirty the user's checkout or run untrusted install scripts. Copying from the locked artifact ensures the vendored code is what was already running, not newer unreviewed code. |
 | 17 | **License guardrails** | Inline/vendor only permissive licenses and keep the notice; copyleft (GPL/LGPL/AGPL/MPL/EPL) or unknown licenses force `keep` or `swap`, never inline/vendor or "clean-room" rewrite | The `chardet` dispute shows that agent rewrites of copyleft code are contested; the skill should not create that question for the user. |
 | 18 | **Portability** | No Claude-only syntax, `SKILL.md` < 500 lines, detail in `references/`; harness-native subagents when available, otherwise sequential in-session execution | Required by `docs/authoring.md`; the skill must run in Claude Code, pi and other harnesses. |
+| 19 | **Audit a fresh worktree by default** | Phase A reads a detached worktree at `origin/<default>` in the run dir; `--here` audits the current checkout | Phase 1 audits ran on fresh copies because local checkouts were behind; it is also the only way to guarantee the audit never touches the user's working tree, and it gives config-loading tools (Knip) a throwaway place to run. Full history is required to explain why a dependency was added (a shallow clone hid it). |
+| 20 | **Payoff counts the tree that ships** | Published runtime closure for packages on a registry; production install for apps | In a published CLI a runtime dependency (`ora`) looked free in the repo ("exclusive 0", because dev tools shared its packages) yet added 16 of ~47 packages for users. |
+| 21 | **Advisory scan, upgrades handed off** | One OSV `querybatch` over every lockfile package; advisories in unused components raise removal payoff; advisories that need an upgrade go in an "Out of scope: upgrades" section | Cheap (hundreds of packages per request) and it surfaced an urgent framework security release in Phase 1. Upgrading stays with Renovate / `renovate-update-dependencies` to keep the two skills' scopes apart. |
 
 ### Explicitly deferred
 
@@ -166,13 +169,16 @@ We want a **manually invoked, roughly quarterly** skill that:
 ### 4.1 Flow
 
 ```text
-/prune-dependencies [--audit-only] [--max-candidates N] [--parallel N] [notes]
+/prune-dependencies [--audit-only] [--here] [--max-candidates N] [--parallel N] [notes]
   │
   ▼ Phase A — Audit (read-only)
-  1. Preflight: git repo, default branch, run dir, read ledger
+  1. Preflight: default branch, run dir, detached audit worktree at
+     origin/<default> (full history), read ledger
   2. Inventory: manifests → direct deps (runtime/dev/build/optional), workspaces
-  3. Evidence per dep: usage surface, implicit usage, transitive weight,
-     install scripts, registry/maintenance signals, license, advisories
+  3. Evidence per dep: usage surface, implicit usage, why it was added,
+     framework components, transitive/published weight, source, install
+     scripts, registry/maintenance signals, license; OSV scan of every
+     lockfile package
   4. Triage: obvious keeps out; candidates classified with rubric
   5. Research (capped): ambiguous candidates only
   6. Ledger re-checks: vendored/inlined items vs upstream advisories
@@ -228,7 +234,9 @@ Tools speed this up; the method does not depend on them.
 | `inline` | Micro-utility or narrow slice of a larger library, testable, permissive license | Small used surface, few call sites, ≤ ~50 lines to reimplement |
 | `vendor` | Upstream abandoned or needs a local patch, small, permissive license, and we accept owning updates | Stale upstream, no maintained alternative, used surface too big to inline |
 | `keep` | Earns its place | Broad use, healthy upstream, no lighter alternative |
-| `keep-core` | Never home-roll domain (decision 9) | Domain match; `swap` to another maintained library remains possible |
+| `trim` | The package stays, but unused components of it are loaded | Rails frameworks required in `config/application.rb`, Django `INSTALLED_APPS`, Spring starters with no models/routes/config using them |
+| `regroup` | Used, but declared in a wider scope than needed | Deploy tool in the production group; dev tools published as a package extra |
+| `keep-core` | Never home-roll domain (decision 9) | Domain match; `remove`, `replace-native`, `swap`, `trim` and `regroup` remain possible |
 
 Each candidate gets **payoff** (supply-chain exposure removed, transitive
 weight, runtime vs dev, install scripts), **effort** (used surface, call sites),
@@ -323,24 +331,53 @@ package, version, license and ledger file.
 
 ## 5. Implementation Phases
 
-### Phase 0 — Design plan + experimental scaffold *(this PR)*
+### Phase 0 — Design plan + experimental scaffold *(done)*
 - This plan.
 - `skills/.experimental/prune-dependencies/SKILL.md` with the end-to-end flow.
 - `references/`: classification rubric, ecosystem accelerators, worker
   playbook, verifier playbook, report and ledger templates.
 
-### Phase 1 — Dogfood the audit
+### Phase 1 — Dogfood the audit *(done)*
 - Run `--audit-only` on at least one JS/TS, one Ruby and one Python repo (plus
   a Go repo if handy) and one repo in a stack without accelerators listed.
 - Tune the rubric, the implicit-usage checklist (false `remove`s are the
   biggest risk), the research cap, and report readability.
 
-### Phase 2 — Dogfood low-risk execution
-- `remove` and `replace-native` lanes end to end: worktree → proof → verifier
-  → draft PR.
+**Results (2026-12-02).** Audited three repos read-only, following the skill
+by hand: a published TypeScript CLI (hotella, 337 npm packages), a Python CLI
+(monarch-cli, 67 packages) and a private Rails + Svelte app (127 gems, 342 npm
+packages). Go and a stack without accelerators were not covered.
+
+- *Outcomes matched expectations:* the lean Python CLI came back mostly
+  `keep` (one unused dev dependency); the TypeScript CLI had three real wins
+  (a spinner library adding 16 packages for users, a pinned compiler preview
+  redundant with the stable compiler, a color library replaceable by
+  `util.styleText`); the template-born Rails app had the most (unused Rails
+  frameworks with open advisories and the gems/system libraries kept for them,
+  a git-sourced gem tracking `master`, two unused npm packages).
+- *No false `remove` by the skill.* Cross-checking in throwaway clones, Knip
+  and deptry agreed on every `remove` (or missed it through their peer
+  heuristics), while their raw output would have produced 15+ false removals
+  (Vite Ruby entry points, CSS-only usage, CLI tools, config-registered
+  plugins, name mapping without an installed environment). This confirms
+  decision 5.
+- *Changes made from the findings:* decisions 7, 15, 19, 20 and 21; a
+  "why was it added" step (`git log -S`, manifest comments); a framework
+  components section; git sources as a payoff signal; known tool false
+  positives in `ecosystems.md`; an "Out of scope: upgrades" report section.
+- The research cap never came into play; registry and OSV lookups were
+  enough. Leave the default at 15 until a run hits it.
+
+### Phase 2 — Lockfile helper + dogfood low-risk execution
+- Zero-dependency lockfile-weight helper (decision 15): per direct dependency,
+  closure, exclusive count, published runtime closure, install scripts and
+  source, for pnpm, npm, Yarn, Bun, uv, Poetry, Bundler and Go; with tests.
+- `remove`, `trim`, `regroup` and `replace-native` lanes end to end: worktree
+  → proof → verifier → draft PR.
 - Confirm the commit-split proof works across test frameworks.
-- Settle leftover-branch handling and whether the audit should always read the
-  default branch rather than the checked-out one.
+- Settle leftover-branch handling (the audit now reads the default branch by
+  default; decision 19).
+- Audit a Go repo and a repo in a stack with no listed accelerators.
 
 ### Phase 3 — Inline / swap / vendor lanes
 - Characterization and differential harnesses on real candidates.
@@ -348,8 +385,7 @@ package, version, license and ledger file.
   `prune-deps/*` PRs that are still open or were closed without merging.
 
 ### Phase 4 — Harden and graduate
-- Decide whether a helper script is warranted (inventory normalizer, ledger
-  parser).
+- Decide whether a ledger parser is warranted.
 - Routing check against `renovate-update-dependencies` if both are promoted.
 - Promote to `skills/prune-dependencies/`, add to README catalog and
   CHANGELOG, remove or condense this plan.

@@ -16,8 +16,8 @@ so implicitly by loading config or build files that are themselves programs.
   `pnpm why`, `yarn why`, deptry, `uv tree`, `go mod why`, `go mod graph`,
   `go mod tidy -diff` (may download module sources, runs none),
   `cargo tree`, `govulncheck`, OSV/deps.dev/registry queries.
-- **Executes project code** (only in a throwaway worktree, with lifecycle
-  scripts disabled, after the user agrees): Knip (loads `knip.config.ts` and
+- **Executes project code** (only in the audit worktree or another
+  throwaway worktree, with lifecycle scripts disabled, after the user agrees): Knip (loads `knip.config.ts` and
   framework configs such as Vite, ESLint, Jest), any `bundle` command
   (the `Gemfile` is Ruby), Maven/Gradle tasks (`mvn dependency:analyze` runs
   `test-compile`), `mix`, `composer` scripts, anything that runs `setup.py`,
@@ -50,12 +50,31 @@ project code.
    files. Fast and portable: `git grep -nE '<pattern>'` or `rg`.
 5. **Implicit usage.** Work through the checklist below before calling
    anything unused.
-6. **Weight.** Count transitive packages from the lockfile (entries pulled in
-   only by this package), note install scripts / compiled extensions, and
-   measure installed or bundled size if cheap.
-7. **Health.** Version in use vs latest, last release date, deprecation
+6. **Weight.** From the lockfile, count each dependency's transitive closure
+   and its *exclusive* part (packages nothing else pulls in). If the project
+   is published to a registry (an npm/PyPI/RubyGems package, a CLI), also
+   count the **published runtime closure**: the runtime dependencies' trees
+   only, which is what users install. A runtime dependency can look free in
+   the repo because dev tools share its packages while still adding many
+   packages for users. Note install scripts / compiled extensions, and
+   measure installed or bundled size if cheap. Lockfile formats to expect:
+   pnpm v9 (may hold several YAML documents; the project graph is the one
+   with `importers` and `snapshots`), npm `package-lock.json` v3 (`packages`
+   keyed by `node_modules/...` path), `uv.lock`/`poetry.lock` (TOML),
+   `Gemfile.lock` (indented specs under `GEM`/`GIT`), `go.sum` with `go mod graph`.
+7. **Source.** Registry, git (branch, tag or commit), path or URL. A git
+   source tracking a branch bypasses registry advisories, audit tools such as
+   bundler-audit, and release-age cooldowns; check whether the same package
+   has a registry release that contains the locked revision.
+8. **Health.** Version in use vs latest, last release date, deprecation
    notice, maintainer count, open advisories, license, and repository
    Scorecard where available (see "Registry signals").
+9. **Why it was added.** Comments beside it in the manifest, and
+   `git log --format='%h %ad %s' -S'<name>' -- <manifest>` for the commit
+   that added it (needs full history). Pins with a stated reason (security
+   fix, deliberately declared transitive import) are evidence for `keep`;
+   a reason that no longer applies (the package it was pinned for has
+   changed) is evidence for `remove`.
 
 ## Implicit-usage checklist
 
@@ -89,6 +108,33 @@ A package can be in use with no import anywhere. Check each:
   fonts or images copied from a package directory.
 - **Documentation-only promises**: the README tells users to rely on it (a
   library re-exporting a package is part of its public API).
+- **Optional peers that hide non-use**: a package declared only to satisfy
+  another package's *optional* peer (for example `yaml` for Vite) looks used
+  to tools but may serve nothing; check whether the feature needing it (a
+  YAML config file) exists.
+
+## Framework components
+
+Meta-packages load optional parts that are not separate manifest entries, so a
+package-level audit misses them. List what is loaded and check each:
+
+- **Rails:** `config/application.rb` requires (`active_storage/engine`,
+  `action_text/engine`, `action_mailbox/engine`, `action_cable/engine`, …) or
+  `require "rails/all"`. Unused if there are no tables/migrations, models,
+  routes, channels or config that use it (`has_one_attached`,
+  `has_rich_text`, `ApplicationMailbox`, `ApplicationCable`). Loaded engines
+  mount routes (`/rails/active_storage/*`, `/rails/action_mailbox/*`), and
+  their advisories apply even if unused. Gems and system libraries kept only
+  for a component (`image_processing`, `ruby-vips`, `libvips`) go with it.
+- **Django:** `INSTALLED_APPS` and `MIDDLEWARE` entries (admin, sessions,
+  messages, sites, sitemaps) with no URLs, models or templates using them.
+- **Spring Boot / others:** starters or modules on the classpath with no
+  configuration or injection points using them.
+
+Removing the require is a `trim`; the meta-package usually stays, so its
+components stay installed. Replacing the meta-package with individual
+component packages is a larger, separate change; propose it only when the
+payoff is clear.
 
 If any item is uncertain, confidence is at most medium.
 
@@ -134,6 +180,16 @@ install from the new lockfile before the "after" test run.
   `--include dependencies,unlisted,binaries`) understands most frameworks and
   monorepos, but loads project config files, so it is not audit-safe (see
   "Audit safety"). depcheck is unmaintained; its README points to Knip.
+  Known false positives, so never take its "unused" list as a verdict:
+  - Entry points it cannot detect, such as Rails + Vite Ruby
+    (`app/frontend/entrypoints/*`) or Inertia pages: everything imported only
+    from there shows as unused. Give it `entry`/`project` globs in a
+    temporary `knip.json` in the audit worktree.
+  - Packages used only from CSS (`@import "tailwindcss"`, `@plugin`).
+  - Test helpers or lint-rule tests outside its default project globs.
+  - The reverse: it treats a package as used when another package lists it as
+    a peer (even an optional one), and treats `typescript` as used when a
+    `tsconfig.json` exists, so it can miss real non-use.
 - **Why is it here:** `npm explain <pkg>`, `pnpm why <pkg>`, `yarn why <pkg>`.
 - **Native and lighter replacements:** the e18e `module-replacements` dataset
   (github.com/e18e/module-replacements, also searchable at replacements.fyi)
@@ -164,14 +220,24 @@ install from the new lockfile before the "after" test run.
 - **Advisories:** `bundle-audit check --update` if installed (bundler-audit),
   or OSV with ecosystem `RubyGems`.
 - **Watch for:** railties that act on load (logging, CORS, boot speed),
-  gems only in `development`/`test` groups used by CI, and gems pinned for a
-  transitive security fix.
+  gems only in `development`/`test` groups used by CI, gems pinned for a
+  transitive security fix, unused Rails frameworks (see "Framework
+  components"), `git:`/`github:` sources, and deploy tools such as `kamal` in
+  the default group, which puts them in the production image (`regroup`).
 
 ### Python
 
 - **Unused / missing / transitive-only:** deptry (`deptry .`) maps
   distribution names to import names and reports unused (DEP002), missing
-  (DEP001) and transitively relied-on (DEP003) dependencies.
+  (DEP001) and transitively relied-on (DEP003) dependencies. Without an
+  installed environment it cannot map names (`monarchmoneycommunity` →
+  `monarchmoney` shows as unused *and* missing), and it reports every CLI tool
+  (pytest, ruff, mypy, twine) and config-registered plugin as unused. Use its
+  DEP002 list only as a list of things to check.
+- **Dev tools published as an extra:** dev tools under
+  `[project.optional-dependencies]` are published in package metadata
+  (`pkg[dev]`); a PEP 735 `[dependency-groups]` table keeps them local
+  (`regroup`).
 - **Why is it here:** `uv tree --invert --package <name>`, `pipdeptree -r -p <name>`.
 - **Native replacements:** `tomllib` (3.11+), `zoneinfo` (3.9+),
   `dataclasses`, `functools.cache`, `pathlib`, `importlib.resources`,
@@ -213,7 +279,12 @@ When a package name goes into a **URL path**, URL-encode it
 (`@scope/name` → `%40scope%2Fname`). In a **JSON body** (OSV), use the raw
 name: an encoded name there silently returns no advisories.
 
-- **OSV advisories** (raw name in the body):
+- **OSV advisories for a whole lockfile** in one request (up to 1,000
+  queries per call; raw names):
+  `curl -s https://api.osv.dev/v1/querybatch -d '{"queries":[{"package":{"name":"<raw name>","ecosystem":"<ecosystem>"},"version":"<version>"}, …]}'`
+  Results come back in query order; follow up with
+  `https://api.osv.dev/v1/vulns/<id>` for the summary and fixed versions.
+- **OSV advisories for one package** (raw name in the body):
   `curl -s https://api.osv.dev/v1/query -d '{"package":{"name":"<raw name>","ecosystem":"<npm|PyPI|RubyGems|Go|crates.io|Packagist|Maven|NuGet>"},"version":"<version>"}'`
 - **deps.dev (licenses, advisories, dependents, linked repository and its
   Scorecard) for supported systems** (encoded name in the path):
