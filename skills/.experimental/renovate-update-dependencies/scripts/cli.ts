@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
+import { closeSync, existsSync, openSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   getBoolFlag,
   getListFlag,
@@ -12,11 +16,110 @@ import { initRun } from "./lib/state.ts";
 import { cliCiWait } from "./commands/ci-wait.ts";
 import { cliDiscover } from "./commands/discover.ts";
 import { cliEmit } from "./commands/emit.ts";
+import { cliMonitor } from "./commands/monitor.ts";
 import { cliReport } from "./commands/report.ts";
 import { cliSafeMerge } from "./commands/safe-merge.ts";
 import { cliSpawn } from "./commands/spawn.ts";
 import { cliWorkspace } from "./commands/workspace.ts";
 import type { ExecutionMode } from "./lib/types.ts";
+
+const CLI_SCRIPT_PATH = fileURLToPath(import.meta.url);
+
+function shellQuote(arg: string): string {
+  if (/^[A-Za-z0-9._/@:=-]+$/.test(arg)) return arg;
+  return `'${arg.replace(/'/g, `'\\''`)}'`;
+}
+
+async function launchDetachedWebMonitor(options: {
+  runId: string;
+  runDir: string;
+  stateRoot: string;
+  port: number;
+  configPath?: string;
+  timeoutMs?: number;
+}): Promise<{
+  launched?: { url: string; baseUrl: string; port: number; pid: number; readyFile: string };
+  launchError?: string;
+}> {
+  const readyFile = join(options.runDir, "monitor-web.json");
+  const logFile = join(options.runDir, "monitor-web.log");
+  const args = [
+    CLI_SCRIPT_PATH,
+    "monitor",
+    "--web",
+    "--run",
+    options.runId,
+    "--port",
+    String(options.port),
+    "--state-root",
+    options.stateRoot,
+    "--ready-file",
+    readyFile,
+    ...(options.configPath ? ["--config", options.configPath] : []),
+  ];
+
+  const logFd = openSync(logFile, "a", 0o600);
+  let child: ReturnType<typeof spawn>;
+  try {
+    child = spawn(process.execPath, args, {
+      detached: true,
+      stdio: ["ignore", logFd, logFd],
+    });
+  } finally {
+    closeSync(logFd);
+  }
+
+  let exited = false;
+  let exitCode: number | null = null;
+  let spawnErr: string | null = null;
+  child.once("exit", (code) => {
+    exited = true;
+    exitCode = code;
+  });
+  child.once("error", (err) => {
+    exited = true;
+    spawnErr = err.message;
+  });
+
+  const deadline = Date.now() + (options.timeoutMs ?? 5000);
+  while (Date.now() < deadline) {
+    if (existsSync(readyFile)) {
+      try {
+        const parsed = JSON.parse(readFileSync(readyFile, "utf8")) as {
+          url: string;
+          baseUrl: string;
+          port: number;
+          pid: number;
+        };
+        child.unref();
+        return {
+          launched: {
+            url: parsed.url,
+            baseUrl: parsed.baseUrl,
+            port: parsed.port,
+            pid: parsed.pid,
+            readyFile,
+          },
+        };
+      } catch {
+        // Ready file still finalizing; retry briefly.
+      }
+    }
+    if (exited) {
+      return {
+        launchError:
+          spawnErr ??
+          `monitor --web exited early with code ${String(exitCode)} (see ${logFile})`,
+      };
+    }
+    await new Promise((r) => setTimeout(r, 40));
+  }
+
+  child.unref();
+  return {
+    launchError: `Timed out waiting for monitor --web readiness file (${readyFile})`,
+  };
+}
 
 function printRootHelp(): void {
   console.log(
@@ -35,6 +138,7 @@ function printRootHelp(): void {
       "  ci-wait      Deterministically poll SHA-pinned CI checks with log tails",
       "  safe-merge   Verify state-backed invariants (SHA, verifier, Action age, CI) and merge",
       "  report       Render executive report.md and offline self-contained report.html",
+      "  monitor      Live ANSI TUI or localhost (--web) SSE dashboard for runs",
       "",
       "Run `node scripts/cli.ts <command> --help` for command-specific options.",
     ].join("\n"),
@@ -78,14 +182,14 @@ async function cliConfig(argv: string[]): Promise<void> {
 
 async function cliInitRun(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
-    booleanFlags: ["dry-run", "plan-only", "help"],
+    booleanFlags: ["dry-run", "plan-only", "auto-launch", "help"],
     multiFlags: ["repos"],
     valueFlags: ["owner", "mode", "config", "state-root"],
   });
   if (getBoolFlag(flags, "help")) {
     console.log(
       [
-        "Usage: cli.ts init-run [--repos <a,b>] [--owner <owner>] [--mode <plan-only|dry-run|pr-only|autonomous>] [--config <path>]",
+        "Usage: cli.ts init-run [--repos <a,b>] [--owner <owner>] [--mode <plan-only|dry-run|pr-only|autonomous>] [--config <path>] [--state-root <path>] [--no-auto-launch]",
       ].join("\n"),
     );
     return;
@@ -98,8 +202,9 @@ async function cliInitRun(argv: string[]): Promise<void> {
       ? "dry-run"
       : (getStringFlag(flags, "mode") as ExecutionMode | undefined);
 
+  const configPath = getStringFlag(flags, "config");
   const cfg = loadConfig({
-    configPath: getStringFlag(flags, "config"),
+    configPath,
     repo: detected?.repo,
     repoRoot: detected?.repoRoot,
     cliOverrides: modeFlag ? { mode: modeFlag } : undefined,
@@ -109,7 +214,8 @@ async function cliInitRun(argv: string[]): Promise<void> {
   const effectiveRepos =
     repos.length > 0 ? repos : detected ? [detected.repo] : [];
 
-  const stateRoot = getStringFlag(flags, "state-root") ?? getStateRoot();
+  const explicitStateRoot = getStringFlag(flags, "state-root");
+  const stateRoot = explicitStateRoot ?? getStateRoot();
   const { runDir, meta } = initRun({
     stateRoot,
     mode: cfg.orchestration.mode,
@@ -119,7 +225,40 @@ async function cliInitRun(argv: string[]): Promise<void> {
     keepRuns: cfg.monitor.keep_runs,
   });
 
-  console.log(JSON.stringify({ runDir, meta }, null, 2));
+  const stateRootArg = explicitStateRoot
+    ? ` --state-root ${shellQuote(explicitStateRoot)}`
+    : "";
+  const tuiCommand = `node ${shellQuote(CLI_SCRIPT_PATH)} monitor --run ${shellQuote(meta.runId)}${stateRootArg}`;
+  const webCommand = `node ${shellQuote(CLI_SCRIPT_PATH)} monitor --web --run ${shellQuote(meta.runId)}${stateRootArg}`;
+
+  const monitorInfo: {
+    autoLaunch: string;
+    tuiCommand: string;
+    webCommand: string;
+    launched?: { url: string; baseUrl: string; port: number; pid: number; readyFile: string };
+    launchError?: string;
+  } = {
+    autoLaunch: cfg.monitor.auto_launch,
+    tuiCommand,
+    webCommand,
+  };
+
+  if (
+    cfg.monitor.auto_launch === "web" &&
+    getBoolFlag(flags, "auto-launch") !== false
+  ) {
+    const launchRes = await launchDetachedWebMonitor({
+      runId: meta.runId,
+      runDir,
+      stateRoot,
+      port: cfg.monitor.web_port,
+      configPath,
+    });
+    if (launchRes.launched) monitorInfo.launched = launchRes.launched;
+    if (launchRes.launchError) monitorInfo.launchError = launchRes.launchError;
+  }
+
+  console.log(JSON.stringify({ runDir, meta, monitor: monitorInfo }, null, 2));
 }
 
 async function main(): Promise<void> {
@@ -156,6 +295,9 @@ async function main(): Promise<void> {
       return;
     case "report":
       await cliReport(rest);
+      return;
+    case "monitor":
+      await cliMonitor(rest);
       return;
     default:
       console.error(`Unknown command: ${command}`);

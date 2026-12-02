@@ -267,15 +267,15 @@ export function classifyPr(input: {
     /to v?0\.\d+/i.test(input.title) ||
     /`0\.\d+\.\d+`\s*->\s*`0\.\d+/i.test(input.body);
 
+  const runtimeTokenRe =
+    /(?<![@/._a-z0-9-])(?:ruby|node\.?js|node|python|golang|go|rust|typescript)(?![@/._a-z0-9-])/i;
+  const runtimeBranchRe =
+    /(?:^|\/)(?:major-)?(?:ruby|node\.?js|node|python|golang|go|rust|typescript)(?:[-/.]|$)/i;
+  const runtimeTitlePhraseRe =
+    /\b(?:update|bump|upgrade)\s+(?:dependency\s+)?(?:ruby|node\.?js|node|python|golang|go|rust|typescript)(?![@/._a-z0-9-])/i;
   const isRuntime =
-    /\b(ruby|node\.?js|node|python|golang|go|rust|typescript)\b/i.test(input.title) &&
-    (lowerBranch.includes("ruby") ||
-      lowerBranch.includes("node") ||
-      lowerBranch.includes("python") ||
-      lowerBranch.includes("typescript") ||
-      /update\s+(?:dependency\s+)?(ruby|node\.?js|node|python|typescript)/i.test(
-        input.title,
-      ));
+    runtimeTokenRe.test(input.title) &&
+    (runtimeBranchRe.test(lowerBranch) || runtimeTitlePhraseRe.test(input.title));
 
   const isGrouped =
     lowerTitle.includes("non-major") ||
@@ -1350,11 +1350,16 @@ export async function discoverRepoPrs(
       recheck: options.recheck,
     });
 
+    const blockedByChecksOrGates =
+      effectiveFailingChecks.length > 0 ||
+      effectivePendingChecks.length > 0 ||
+      renovateGates.some((g) => g.state === "fail" || g.state === "pending");
+
     const requiresHumanMerge =
       (prProtection.requiresApprovingReviews &&
         prProtection.requiredApprovingReviewCount > 0) ||
       prProtection.requiresCommitSignatures ||
-      node.mergeStateStatus === "BLOCKED";
+      (node.mergeStateStatus === "BLOCKED" && !blockedByChecksOrGates);
 
     prs.push({
       repo,

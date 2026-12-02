@@ -87,6 +87,101 @@ describe("Renovate helpers", () => {
     assert.equal(sec.isMajor, true);
     assert.equal(sec.priority, "osv");
   });
+
+  test("tightens isRuntime so library packages containing node/ruby/typescript classify as major", () => {
+    const adapterNode = classifyPr({
+      title: "chore(deps): update dependency @sveltejs/adapter-node to v6",
+      body: "| `@sveltejs/adapter-node` | major |",
+      labels: ["dependencies"],
+      headRef: "renovate/sveltejs-adapter-node-6.x",
+      autoMergeEnabled: false,
+      mergeable: "MERGEABLE",
+      effectiveFailingChecks: [],
+      prioritizeOsv: true,
+    });
+    assert.equal(adapterNode.isRuntime, false);
+    assert.equal(adapterNode.isMajor, true);
+    assert.equal(adapterNode.priority, "major");
+
+    const sentryRuby = classifyPr({
+      title: "chore(deps): update dependency sentry-ruby to v6",
+      body: "| `sentry-ruby` | major |",
+      labels: ["dependencies"],
+      headRef: "renovate/sentry-ruby-6.x",
+      autoMergeEnabled: false,
+      mergeable: "MERGEABLE",
+      effectiveFailingChecks: [],
+      prioritizeOsv: true,
+    });
+    assert.equal(sentryRuby.isRuntime, false);
+    assert.equal(sentryRuby.isMajor, true);
+    assert.equal(sentryRuby.priority, "major");
+
+    const typesNode = classifyPr({
+      title: "chore(deps): update dependency @types/node to v24",
+      body: "| `@types/node` | major |",
+      labels: ["dependencies"],
+      headRef: "renovate/types-node-24.x",
+      autoMergeEnabled: false,
+      mergeable: "MERGEABLE",
+      effectiveFailingChecks: [],
+      prioritizeOsv: true,
+    });
+    assert.equal(typesNode.isRuntime, false);
+    assert.equal(typesNode.priority, "major");
+
+    const tsEslint = classifyPr({
+      title: "chore(deps): update dependency typescript-eslint to v9",
+      body: "| `typescript-eslint` | major |",
+      labels: ["dependencies"],
+      headRef: "renovate/typescript-eslint-9.x",
+      autoMergeEnabled: false,
+      mergeable: "MERGEABLE",
+      effectiveFailingChecks: [],
+      prioritizeOsv: true,
+    });
+    assert.equal(tsEslint.isRuntime, false);
+    assert.equal(tsEslint.priority, "major");
+
+    const actualNode = classifyPr({
+      title: "chore(deps): update dependency node to v22",
+      body: "| `node` | major |",
+      labels: ["dependencies"],
+      headRef: "renovate/node-22.x",
+      autoMergeEnabled: false,
+      mergeable: "MERGEABLE",
+      effectiveFailingChecks: [],
+      prioritizeOsv: true,
+    });
+    assert.equal(actualNode.isRuntime, true);
+    assert.equal(actualNode.priority, "runtime");
+
+    const actualRuby = classifyPr({
+      title: "chore(deps): update ruby docker tag to v3.4",
+      body: "| `ruby` | minor |",
+      labels: ["dependencies"],
+      headRef: "renovate/ruby-3.x",
+      autoMergeEnabled: false,
+      mergeable: "MERGEABLE",
+      effectiveFailingChecks: [],
+      prioritizeOsv: true,
+    });
+    assert.equal(actualRuby.isRuntime, true);
+    assert.equal(actualRuby.priority, "runtime");
+
+    const actualTs = classifyPr({
+      title: "chore(deps): update dependency typescript to v6",
+      body: "| `typescript` | major |",
+      labels: ["dependencies"],
+      headRef: "renovate/typescript-6.x",
+      autoMergeEnabled: false,
+      mergeable: "MERGEABLE",
+      effectiveFailingChecks: [],
+      prioritizeOsv: true,
+    });
+    assert.equal(actualTs.isRuntime, true);
+    assert.equal(actualTs.priority, "runtime");
+  });
 });
 
 describe("runDiscover", () => {
@@ -1055,5 +1150,50 @@ describe("runDiscover", () => {
       [22],
     );
     assert.equal(result.repos[0].prs[0].hasExternalCommits, true);
+  });
+
+  test("does not set requiresHumanMerge when BLOCKED is caused by failing required CI checks", async () => {
+    const blockedByFailingCi = {
+      ...renovatePr(31, "chore(deps): update dependency vitest to v4 (major)", [
+        { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE" },
+      ]),
+      autoMergeRequest: null,
+      mergeStateStatus: "BLOCKED",
+    };
+    const blockedWithGreenCi = {
+      ...renovatePr(32, "chore(deps): update dependency eslint to v10 (major)", [
+        { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" },
+      ]),
+      autoMergeRequest: null,
+      mergeStateStatus: "BLOCKED",
+    };
+    const payload = repoPayload([blockedByFailingCi, blockedWithGreenCi]);
+    const runner: CommandRunner = async (cmd, args) => {
+      if (cmd === "git") return { stdout: "", stderr: "not a git repo", exitCode: 128 };
+      if (args[1] === "graphql") return { stdout: payload, stderr: "", exitCode: 0 };
+      if (args[1]?.endsWith("/files")) return { stdout: "[]", stderr: "", exitCode: 0 };
+      throw new Error(`Unexpected command: ${cmd} ${args.join(" ")}`);
+    };
+
+    const result = await runDiscover({
+      repo: "acme/app",
+      env: { XDG_CONFIG_HOME: mkTemp(), RENOVATE_UPDATE_DEPENDENCIES_STATE_DIR: mkTemp() },
+      runner,
+    });
+
+    const pr31 = result.repos[0].prs.find((p) => p.number === 31);
+    const pr32 = result.repos[0].prs.find((p) => p.number === 32);
+    assert.ok(pr31);
+    assert.ok(pr32);
+    assert.equal(pr31.effectiveFailingChecks.length, 1);
+    assert.equal(pr31.requiresHumanMerge, false);
+    assert.equal(pr32.effectiveFailingChecks.length, 0);
+    assert.equal(pr32.requiresHumanMerge, true);
+
+    const human = formatDiscoverHuman(result);
+    const line31 = human.split("\n").find((l) => l.includes("acme/app#31")) ?? "";
+    const line32 = human.split("\n").find((l) => l.includes("acme/app#32")) ?? "";
+    assert.doesNotMatch(line31, /\[human-merge\]/);
+    assert.match(line32, /\[human-merge\]/);
   });
 });

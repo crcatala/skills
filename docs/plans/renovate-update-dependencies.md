@@ -1,6 +1,6 @@
 # Implementation Plan: `renovate-update-dependencies`
 
-> **Status:** Phases 0, 1, and 2 implemented (core primitives, playbooks, security/multi-harness runner, state-backed gates, and executive reports). Phases 3–4 pending. December 2026
+> **Status:** Phases 0, 1, 2, and 3 implemented (core primitives, playbooks, security/multi-harness runner, state-backed gates, executive reports, and live TUI/`--web` SSE observability). Phase 4 (dogfooding, hardening & graduation) pending. December 2026
 > **Target skill path:** `skills/.experimental/renovate-update-dependencies/`
 > **Lifecycle note:** This is a temporary design and implementation plan used to guide initial build-out and dogfooding. Once `renovate-update-dependencies` is implemented, dogfooded, and promoted to `skills/renovate-update-dependencies/`, this document should be removed (or condensed into a permanent ADR under `docs/decisions/`) and subsequent work tracked in GitHub Issues.
 
@@ -103,8 +103,6 @@ User invokes skill (/renovate-update-dependencies [args])
 
 ### Skill Directory Layout
 
-Files marked † are planned for later phases and do not exist yet.
-
 ```text
 skills/.experimental/renovate-update-dependencies/
 ├── SKILL.md                        # Concise orchestrator instructions (< 500 lines)
@@ -131,9 +129,9 @@ skills/.experimental/renovate-update-dependencies/
 │   │   ├── safe-merge.ts           # State-backed SHA, verifier, Action-age, CI gates + optional PR comment
 │   │   ├── emit.ts                 # Update per-PR state.json, persist verifier verdicts, record holds
 │   │   ├── report.ts               # Render executive report.md + self-contained offline report.html
-│   │   └── monitor.ts             † # Live ANSI TUI + `--web` localhost SSE dashboard
+│   │   └── monitor.ts              # Live ANSI TUI + `--web` localhost SSE dashboard
 │   └── assets/
-│       └── dashboard.html         † # Single-file HTML/CSS/JS live & historical viewer (no build step)
+│       └── dashboard.html          # Single-file HTML/CSS/JS live & historical viewer (no build step)
 └── test/
     ├── cli.test.ts
     ├── config.test.ts
@@ -145,7 +143,7 @@ skills/.experimental/renovate-update-dependencies/
     ├── security.test.ts
     ├── report.test.ts
     ├── harnesses.test.ts
-    └── monitor.test.ts     †
+    └── monitor.test.ts
 ```
 
 ---

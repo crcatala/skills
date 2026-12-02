@@ -96,12 +96,26 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
    If a configured external harness fails `--check`, report the setup message
    and stop (or switch roles only if the user asks).
 
-2. Initialize a run directory and print its path clearly so the user can watch
-   `events.ndjson` or inspect per-PR logs (`prs/<id>/worker.log`):
+2. Initialize a run directory and immediately print the run path plus the exact
+   copy-paste live monitor commands returned by `init-run` (and the localhost
+   URL if `monitor.auto_launch: "web"` started one):
 
    ```bash
    node {baseDir}/scripts/cli.ts init-run --mode <plan-only|dry-run|pr-only|autonomous> [--repos <a,b> | --owner <owner>]
    ```
+
+   Show the user both optional live-watch commands before proceeding:
+
+   ```bash
+   # Terminal live dashboard (ANSI TUI)
+   node {baseDir}/scripts/cli.ts monitor --run <runId>
+
+   # Localhost web dashboard (127.0.0.1 SSE + log drawer + proof viewer)
+   node {baseDir}/scripts/cli.ts monitor --web --run <runId>
+   ```
+
+   (`monitor.auto_launch` stays `"none"` by default; only when explicitly set to
+   `"web"` in config does `init-run` launch a detached `127.0.0.1` dashboard.)
 
 3. Discover, prioritize, and persist the queue into `<runDir>/discovery.json`
    and initial `prs/<id>/state.json` entries:
