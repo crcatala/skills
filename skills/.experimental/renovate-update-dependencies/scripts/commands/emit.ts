@@ -52,6 +52,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
       "ci-state",
       "harness",
       "model",
+      "effort",
       "message",
       "hold-reason",
       "refactor-summary",
@@ -83,6 +84,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
         "  --ci-state <pending|green|failed|timeout|unknown>",
         "  --harness <name>               Worker harness name",
         "  --model <name>                 Worker model identifier",
+        "  --effort <level>               Worker reasoning effort level",
         "  --refactor-summary <text>      One-line migration summary for executive reports",
         "  --diff-stats <text>            Compact diff summary (e.g. '4 files, +62/-38')",
         "  --proof <path>                 Register proof artifact path (repeatable)",
@@ -131,6 +133,8 @@ export async function cliEmit(argv: string[]): Promise<void> {
   if (harness !== undefined) patch.harness = harness;
   const model = getStringFlag(flags, "model");
   if (model !== undefined) patch.model = model;
+  const effort = getStringFlag(flags, "effort");
+  if (effort !== undefined) patch.effort = effort;
   const message = getStringFlag(flags, "message");
   if (message !== undefined) patch.message = message;
   const holdReason = getStringFlag(flags, "hold-reason");
@@ -226,6 +230,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
       verifierRecord.verdict === "APPROVE" ? normalizedHeadSha : null;
     patch.verifierHarness = verifierHarness;
     if (verifierModel) patch.verifierModel = verifierModel;
+    if (verifierEffort) patch.verifierEffort = verifierEffort;
   }
 
   const updated = upsertPrState(runDir, repo, prNumber, patch);

@@ -68,7 +68,8 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
    run with repo/registry/SSH **environment variables** scrubbed (this is
    environment cleanup, not OS/filesystem sandboxing—host files under `HOME`
    such as `~/.config/gh` or `~/.ssh` remain readable unless run inside a
-   container/VM). Workers never push or merge directly.
+   container/VM). Workers never push or merge directly. A `codex` Verifier
+   runs in Codex's `--sandbox read-only`; other harnesses have no equivalent.
 4. **State-backed Blind Verifier**: Whenever source, config, or test files are
    modified (or GitHub shows non-Renovate commits on the PR), a fresh-context
    Blind Verifier must review `git diff`, breaking changes, and proof—without
@@ -93,8 +94,11 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
    node {baseDir}/scripts/cli.ts spawn --check
    ```
 
-   If a configured external harness fails `--check`, report the setup message
-   and stop (or switch roles only if the user asks).
+   `spawn --check` runs free checks only (no model call). If a role fails it
+   outside `plan-only`, report the problem and stop (or switch roles only if
+   the user asks). In `plan-only` mode, mention it and continue: workers and
+   verifiers are never spawned, and `init-run` records the problem in
+   `run.json`.
 
 2. Initialize a run directory and immediately print the run path plus the exact
    copy-paste live monitor commands returned by `init-run` (and the localhost
@@ -103,6 +107,15 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
    ```bash
    node {baseDir}/scripts/cli.ts init-run --mode <plan-only|dry-run|pr-only|autonomous> [--repos <a,b> | --owner <owner>]
    ```
+
+   `init-run` preflights external agent roles: free checks every run (CLI,
+   sign-in, model/effort where the CLI can list them), plus one tiny live
+   request unless the same settings, CLI version, and sign-in passed within 7
+   days.
+   Outside `plan-only` it creates no run if any check fails (`ok: false` with a
+   `preflight` problem per role). Report those problems verbatim and stop; do
+   not retry with `--skip-preflight` unless the user asks. The resolved agent
+   settings are recorded in `run.json` (`agents`) and shown in the reports.
 
    Show the user both optional live-watch commands before proceeding:
 

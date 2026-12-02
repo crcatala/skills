@@ -107,11 +107,68 @@ Each role under `agents.roles` (`worker`, `verifier`, `triage`) accepts:
 - `"harness": "native"` — use the host agent's built-in subagent/delegation tool.
 - `"harness": "codex" | "claude" | "pi" | "antigravity"` with optional `"model"` and `"effort"` — invoke headlessly via `node {baseDir}/scripts/cli.ts spawn` (also overridable per invocation with `--spec harness[:model[:effort]]`).
 
-Verify configured harness availability before a run:
+Omitting `model` or `effort` uses that CLI's own default, which can change
+when the CLI updates; reports then show `cli default`. Pin both when you want
+results you can compare across runs.
+
+`model` and `effort` map to Codex `-m` / `model_reasoning_effort`, Claude
+`--model` / `--effort`, pi `--model` / `--thinking`, and Antigravity
+`--model` / `--effort`. Preflight checks them in two layers:
+
+| Layer | Codex | Claude Code | pi | Antigravity |
+| --- | --- | --- | --- | --- |
+| **Free** (no inference, every check) | `codex login status`; model and per-model effort against `codex debug models` | `claude auth status` (skipped when an API key/OAuth token env var is set); effort against `low, medium, high, xhigh, max` | model via `pi --list-models` (its fuzzy search); thinking against `off … max` | sign-in via `models` |
+| **Live** (one tiny request) | plan entitlement, quota | the model (Claude has no model list), quota | provider auth, quota | model, effort |
+
+Only a definite free-check failure blocks on its own: a missing CLI or a
+"signed out" answer. A sign-in check that times out or cannot run is a note,
+left to the live probe. A model or effort missing from a CLI's list is a
+*suspect*, not a failure, because the lists can be stale or incomplete (custom
+Codex providers, pi patterns such as `sonnet`, a newer Claude effort level).
+A suspect forces a live probe that ignores the cache, and the probe decides;
+an invalid model is rejected before any tokens are spent. The live probe also
+fails when Claude Code or pi print that they are ignoring an unknown effort
+level (both otherwise fall back to their default silently). The free-check
+timeout is `RENOVATE_UPDATE_DEPENDENCIES_CHECK_TIMEOUT` seconds (default 30).
 
 ```bash
-node {baseDir}/scripts/cli.ts spawn --check
+# Free checks only
+node {baseDir}/scripts/cli.ts spawn --check [--role verifier | --spec codex:<model>:high]
+
+# Free checks + a live request (always sent; a pass refreshes the cache below)
+node {baseDir}/scripts/cli.ts spawn --check --probe [--role verifier | --spec codex:<model>:high]
 ```
+
+`init-run` runs both layers for every external role, sharing one check between
+roles with identical settings, and refuses to create a run when any fails
+(`plan-only` records problems without failing or probing; an unknown harness
+name is recorded as a failed role). A passing live probe is cached in
+`<cache root>/preflight-probes.json` for 7 days per harness, model, effort,
+CLI path, CLI version, and a hashed sign-in fingerprint (Codex login mode,
+Claude auth method and org, and which API-key variables are set — hashed, never
+stored). Normal runs send no request; changing a setting, updating the CLI, or
+signing in differently triggers a new one. A failed probe evicts the cached
+pass for the same key. A cached pass does not prove the plan still has quota
+today. `--fresh-preflight` ignores the cache; `--skip-preflight` runs only the
+free layer and reports suspects as unconfirmed notes instead of probing.
+Subscription sign-ins (ChatGPT, claude.ai) spend a little plan quota per probe
+rather than API dollars.
+
+Each run's `run.json` records the resolved `agents` (`harness`, `model`,
+`effort`, `cliPath`, `cliVersion`, `preflight` — `live`, `cached` (with
+`probedAt`), `offline`, `failed`, or `native` — and for Claude the
+`resolvedModels` that actually served the probe). Per-PR `state.json` records
+`harness`/`model`/`effort` and `verifierHarness`/`verifierModel`/`verifierEffort`;
+`verifier.json` records the Verifier's `harness`, `model`, `effort`, and
+`resolvedModels`. Native roles record a model or effort only when the
+orchestrator passes them to `emit` (`--model`/`--effort`,
+`--verifier-model`/`--verifier-effort`).
+
+A `codex` Verifier (and every probe) runs with `--sandbox read-only`; Codex
+workers keep full access so they can edit and run installs. Claude, pi, and
+Antigravity have no OS-level sandbox flag and run unsandboxed in every role.
+Claude Code does offer tool restrictions (`--disallowedTools`,
+`--permission-mode`), which the skill does not yet apply to its Verifier.
 
 ## Live Monitor & Demo Mode
 

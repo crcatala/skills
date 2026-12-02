@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative } from "node:path";
 import { getBoolFlag, getStringFlag, parseArgs, UsageError } from "../lib/args.ts";
+import { formatAgentLabel } from "../lib/harnesses.ts";
 import {
   finishRun,
   listPrStates,
@@ -184,18 +185,49 @@ function extractAssessmentHighlights(markdown: string): ParsedAssessment {
 
 function verifierBadge(entry: ReportPrEntry): string {
   if (entry.verifier) {
-    const modelPart = entry.verifier.model
-      ? `${entry.verifier.harness}/${entry.verifier.model}`
-      : entry.verifier.harness;
-    return `${entry.verifier.verdict} (${modelPart})`;
+    return `${entry.verifier.verdict} (${formatAgentLabel(entry.verifier)})`;
   }
   if (entry.state.verifierVerdict) {
-    const modelPart = entry.state.verifierModel
-      ? `${entry.state.verifierHarness ?? "native"}/${entry.state.verifierModel}`
-      : entry.state.verifierHarness ?? "native";
-    return `${entry.state.verifierVerdict} (${modelPart})`;
+    const label = formatAgentLabel({
+      harness: entry.state.verifierHarness,
+      model: entry.state.verifierModel,
+      effort: entry.state.verifierEffort,
+    });
+    return `${entry.state.verifierVerdict} (${label})`;
   }
   return entry.state.edited ? "PENDING" : "N/A (no edits)";
+}
+
+/**
+ * One-line summary of the agent settings recorded in run.json, e.g.
+ * `worker native · verifier codex/gpt-6.2-sol · high (codex-cli 0.173.0; probe cached 2026-12-01)`.
+ */
+export function formatRunAgents(meta: RunMeta | null): string | null {
+  const agents = meta?.agents;
+  if (!agents) return null;
+  const parts: string[] = [];
+  for (const role of ["worker", "verifier", "triage"] as const) {
+    const a = agents[role];
+    if (!a) continue;
+    const preflight =
+      a.preflight === "cached" && a.probedAt
+        ? `probe cached ${a.probedAt.slice(0, 10)}`
+        : a.preflight === "live"
+          ? "probed"
+          : a.preflight === "offline"
+            ? "free checks only"
+            : a.preflight === "failed"
+              ? "preflight failed"
+              : "";
+    const detailParts = [a.cliVersion, preflight].filter(Boolean);
+    const version = detailParts.length > 0 ? ` (${detailParts.join("; ")})` : "";
+    const served =
+      a.resolvedModels && a.resolvedModels.length > 0 && !a.model
+        ? ` [served by ${a.resolvedModels.join(", ")}]`
+        : "";
+    parts.push(`${role} ${formatAgentLabel(a)}${version}${served}`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 function collectPrEntries(runDir: string): ReportPrEntry[] {
@@ -366,6 +398,11 @@ export function renderReportMarkdown(
   lines.push(`# Renovate Dependency Upgrade Report — ${runLabel}`);
   lines.push("");
   lines.push(`> **Scoreboard:** ${scoreboard}`);
+  const agentsLine = formatRunAgents(meta);
+  if (agentsLine) {
+    lines.push(">");
+    lines.push(`> **Agents:** ${agentsLine}`);
+  }
   lines.push("");
 
   const held = entries.filter((e) => e.state.phase === "held");
@@ -933,6 +970,7 @@ export function renderReportHtml(
   <header>
     <h1>${escapeHtml(title)}</h1>
     <div class="meta">Mode: <code>${escapeHtml(meta?.mode ?? "unknown")}</code> · ${escapeHtml(scoreboard)}</div>
+    ${formatRunAgents(meta) ? `<div class="meta">Agents: ${escapeHtml(formatRunAgents(meta) ?? "")}</div>` : ""}
     <section class="scoreboard" aria-label="Run scoreboard">
       <div class="stat"><span class="val">${counts.mergedTotal}</span><span class="lbl">Merged (${counts.mergedClean} clean, ${counts.migratedMerged} migrated)</span></div>
       ${counts.dryRunVerified > 0 ? `<div class="stat"><span class="val">${counts.dryRunVerified}</span><span class="lbl">Dry-Run Verified</span></div>` : ""}

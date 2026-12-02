@@ -20,6 +20,7 @@ import { cliMonitor } from "./commands/monitor.ts";
 import { cliReport } from "./commands/report.ts";
 import { cliSafeMerge } from "./commands/safe-merge.ts";
 import { cliSpawn } from "./commands/spawn.ts";
+import { preflightRunAgents } from "./lib/preflight.ts";
 import { cliWorkspace } from "./commands/workspace.ts";
 import type { ExecutionMode } from "./lib/types.ts";
 
@@ -257,14 +258,28 @@ async function cliConfig(argv: string[]): Promise<void> {
 
 async function cliInitRun(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
-    booleanFlags: ["dry-run", "plan-only", "auto-launch", "help"],
+    booleanFlags: [
+      "dry-run",
+      "plan-only",
+      "auto-launch",
+      "skip-preflight",
+      "fresh-preflight",
+      "help",
+    ],
     multiFlags: ["repos"],
     valueFlags: ["owner", "mode", "config", "state-root"],
   });
   if (getBoolFlag(flags, "help")) {
     console.log(
       [
-        "Usage: cli.ts init-run [--repos <a,b>] [--owner <owner>] [--mode <plan-only|dry-run|pr-only|autonomous>] [--config <path>] [--state-root <path>] [--no-auto-launch]",
+        "Usage: cli.ts init-run [--repos <a,b>] [--owner <owner>] [--mode <plan-only|dry-run|pr-only|autonomous>] [--config <path>] [--state-root <path>] [--no-auto-launch] [--skip-preflight | --fresh-preflight]",
+        "",
+        "Agent preflight (external harnesses only): free checks every run (CLI installed,",
+        "signed in, model/effort valid where the CLI can list them), plus one tiny live",
+        "request per distinct harness/model/effort unless the same settings and CLI",
+        "version passed a live request in the last 7 days. Outside plan-only, no run is",
+        "created if any check fails. --fresh-preflight ignores the cache;",
+        "--skip-preflight runs only the free checks. Settings go to run.json `agents`.",
       ].join("\n"),
     );
     return;
@@ -289,6 +304,34 @@ async function cliInitRun(argv: string[]): Promise<void> {
   const effectiveRepos =
     repos.length > 0 ? repos : detected ? [detected.repo] : [];
 
+  const planOnly = cfg.orchestration.mode === "plan-only";
+  const skipLive = getBoolFlag(flags, "skip-preflight") === true;
+  const freshLive = getBoolFlag(flags, "fresh-preflight") === true;
+  if (skipLive && freshLive) {
+    throw new UsageError("--skip-preflight and --fresh-preflight are mutually exclusive");
+  }
+  const preflight = await preflightRunAgents({
+    agents: cfg.agents,
+    live: planOnly || skipLive ? "never" : freshLive ? "always" : "cached",
+    enforce: !planOnly,
+  });
+  if (!preflight.ok) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: false,
+          error:
+            "Agent preflight failed; no run was created. Fix the agent settings below (or the CLI sign-in) and retry.",
+          preflight: preflight.results,
+        },
+        null,
+        2,
+      ),
+    );
+    process.exitCode = 1;
+    return;
+  }
+
   const explicitStateRoot = getStringFlag(flags, "state-root");
   const stateRoot = explicitStateRoot ?? getStateRoot();
   const { runDir, meta } = initRun({
@@ -298,6 +341,7 @@ async function cliInitRun(argv: string[]): Promise<void> {
     owner: getStringFlag(flags, "owner"),
     configSources: cfg.config_sources,
     keepRuns: cfg.monitor.keep_runs,
+    agents: preflight.agents,
   });
 
   const stateRootArg = explicitStateRoot

@@ -274,6 +274,31 @@ export interface DiscoverResult {
   queue: DiscoveredPr[];
 }
 
+/** Resolved agent role settings captured at `init-run` for run provenance. */
+export interface RunAgentRecord {
+  harness: string;
+  /** Configured model; absent means the harness CLI's own default. */
+  model?: string;
+  /** Configured reasoning effort; absent means the harness CLI's own default. */
+  effort?: string;
+  cliPath?: string;
+  cliVersion?: string;
+  /**
+   * `live`: free checks and a live probe passed during this run's init.
+   * `cached`: free checks passed and a live probe of the same settings and CLI
+   * version passed within the cache window (see `probedAt`).
+   * `offline`: only the free checks ran (`--skip-preflight`, plan-only).
+   * `failed`: a check failed (recorded, not enforced, in plan-only).
+   * `native`: host harness, nothing to check.
+   */
+  preflight: "live" | "cached" | "offline" | "failed" | "native";
+  /** When the live probe this run relies on succeeded. */
+  probedAt?: string;
+  problem?: string;
+  /** Models the CLI reported serving the probe, when it reports them (Claude). */
+  resolvedModels?: string[];
+}
+
 export interface RunMeta {
   runId: string;
   startedAt: string;
@@ -285,6 +310,8 @@ export interface RunMeta {
   };
   stateDir: string;
   configSources: string[];
+  /** Agent role settings in effect for this run (absent on runs created before this field existed). */
+  agents?: Partial<Record<SpawnRole, RunAgentRecord>>;
 }
 
 export interface DiffScopeRecord {
@@ -309,6 +336,8 @@ export interface VerifierRecord {
   harness: string;
   model?: string;
   effort?: string;
+  /** Models the CLI reported actually serving the review, when it reports them (Claude). */
+  resolvedModels?: string[];
   verifierFile: string;
   reviewedAt: string;
   summary?: string;
@@ -340,8 +369,10 @@ export interface PrStateRecord {
   verifierApprovedSha?: string | null;
   verifierHarness?: string;
   verifierModel?: string;
+  verifierEffort?: string;
   harness?: string;
   model?: string;
+  effort?: string;
   ciState?: "pending" | "green" | "failed" | "timeout" | "unknown";
   message?: string;
   holdReason?: string;

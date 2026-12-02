@@ -618,6 +618,14 @@
         return container;
       }
 
+      // Mirrors formatAgentLabel in scripts/lib/harnesses.ts.
+      function agentLabel(a) {
+        const harness = (a && a.harness) || "native";
+        const model = a && a.model ? a.model : harness === "native" ? "" : "cli default";
+        const base = model ? `${harness}/${model}` : harness;
+        return a && a.effort ? `${base} · ${a.effort}` : base;
+      }
+
       function formatElapsed(startedAt, finishedAt) {
         if (!startedAt) return "0s";
         const start = Date.parse(startedAt);
@@ -868,12 +876,18 @@
         }
 
         const repos = detail.meta?.scope?.repos || [];
-        scopeLabel.textContent =
+        const scopeText =
           detail.meta?.scope?.owner
             ? `owner: ${detail.meta.scope.owner}`
             : repos.length > 0
               ? repos.join(", ")
               : "";
+        const agents = detail.meta?.agents || {};
+        const agentText = ["worker", "verifier"]
+          .filter((role) => agents[role])
+          .map((role) => `${role}: ${agentLabel(agents[role])}`)
+          .join(" · ");
+        scopeLabel.textContent = [scopeText, agentText].filter(Boolean).join(" · ");
 
         const filtered = detail.prs.filter(matchesFilter);
         $("pr-count").textContent = `${filtered.length} / ${detail.prs.length}`;
@@ -916,14 +930,12 @@
 
           const harnessParts = [];
           if (s.harness || s.model) {
-            harnessParts.push(
-              s.model ? `${s.harness || "native"}/${s.model}` : s.harness || "native"
-            );
+            harnessParts.push(agentLabel({ harness: s.harness, model: s.model, effort: s.effort }));
           }
           const verifierLabel = entry.verifier
-            ? `${entry.verifier.verdict} (${entry.verifier.harness}${entry.verifier.model ? "/" + entry.verifier.model : ""})`
+            ? `${entry.verifier.verdict} (${agentLabel(entry.verifier)})`
             : s.verifierVerdict
-              ? `${s.verifierVerdict} (${s.verifierHarness || "native"})`
+              ? `${s.verifierVerdict} (${agentLabel({ harness: s.verifierHarness, model: s.verifierModel, effort: s.verifierEffort })})`
               : null;
 
           const artPills = [];

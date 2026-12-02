@@ -11,13 +11,13 @@ import { loadConfig } from "../lib/config.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
 import { detectRepoFromCwd, repoRootForTarget } from "../lib/git.ts";
 import {
-  checkHarnessReadiness,
+  formatAgentLabel,
   harnessSpecFromRoleConfig,
   invokeHarness,
   parseHarnessSpec,
-  type HarnessReadiness,
   type HarnessSpec,
 } from "../lib/harnesses.ts";
+import { checkAgentSpec, type AgentCheckResult } from "../lib/preflight.ts";
 import { isFullCommitSha, parseVerifierOutput } from "../lib/security.ts";
 import {
   prDirPath,
@@ -41,6 +41,12 @@ function isValidRole(value: string): value is SpawnRole {
 export interface RunSpawnCheckOptions {
   role?: SpawnRole;
   spec?: string;
+  /**
+   * Also send one tiny live request per external role (always, ignoring the
+   * probe cache; a pass refreshes it). Without it only free checks run.
+   */
+  probe?: boolean;
+  probeTimeoutMs?: number;
   configPath?: string;
   repo?: string;
   repoRoot?: string;
@@ -50,17 +56,21 @@ export interface RunSpawnCheckOptions {
 
 export async function runSpawnCheck(
   options: RunSpawnCheckOptions = {},
-): Promise<{ ok: boolean; results: Record<string, HarnessReadiness> }> {
+): Promise<{ ok: boolean; results: Record<string, AgentCheckResult> }> {
   const env = options.env ?? process.env;
-  const results: Record<string, HarnessReadiness> = {};
+  const results: Record<string, AgentCheckResult> = {};
+  const check = (spec: HarnessSpec) =>
+    checkAgentSpec(spec, {
+      live: options.probe ? "always" : "never",
+      env,
+      probeTimeoutMs: options.probeTimeoutMs,
+      checkTimeoutMs: options.checkTimeoutMs,
+    });
 
   if (options.spec) {
     const parsed = parseHarnessSpec(options.spec);
     const key = options.role ?? options.spec;
-    results[key] = await checkHarnessReadiness(parsed, {
-      env,
-      checkTimeoutMs: options.checkTimeoutMs,
-    });
+    results[key] = await check(parsed);
   } else {
     const cfg = loadConfig({
       configPath: options.configPath,
@@ -71,16 +81,17 @@ export async function runSpawnCheck(
     const roles: SpawnRole[] = options.role
       ? [options.role]
       : ["worker", "verifier", "triage"];
-    for (const role of roles) {
-      const roleCfg = cfg.agents.roles[role] ?? {
-        harness: cfg.agents.default_harness,
-      };
-      const spec = harnessSpecFromRoleConfig(roleCfg);
-      results[role] = await checkHarnessReadiness(spec, {
-        env,
-        checkTimeoutMs: options.checkTimeoutMs,
-      });
-    }
+    const checked = await Promise.all(
+      roles.map((role) => {
+        const roleCfg = cfg.agents.roles[role] ?? {
+          harness: cfg.agents.default_harness,
+        };
+        return check(harnessSpecFromRoleConfig(roleCfg));
+      }),
+    );
+    roles.forEach((role, i) => {
+      results[role] = checked[i];
+    });
   }
 
   const ok = Object.values(results).every((r) => r.ready);
@@ -116,6 +127,8 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
   timedOut: boolean;
   durationMs: number;
   sessionId?: string;
+  resolvedModels?: string[];
+  warnings?: string[];
   logFile: string;
   outputFile?: string;
   verifier?: VerifierRecord;
@@ -162,18 +175,22 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
   const timeoutMs = Math.max(1, timeoutMinutes * 60 * 1000);
 
   if (options.runDir && options.repo && options.prNumber !== undefined) {
+    // Model and effort are written even when unset (undefined drops the key on
+    // save), so a re-spawn on CLI defaults clears the previous attempt's values.
     if (options.role === "verifier") {
       upsertPrState(options.runDir, options.repo, options.prNumber, {
         phase: "verifying",
         verifierHarness: spec.harness,
-        ...(spec.model ? { verifierModel: spec.model } : {}),
-        message: `Running blind verifier (${spec.harness}${spec.model ? `:${spec.model}` : ""})`,
+        verifierModel: spec.model,
+        verifierEffort: spec.effort,
+        message: `Running blind verifier (${formatAgentLabel(spec)})`,
       });
     } else {
       upsertPrState(options.runDir, options.repo, options.prNumber, {
         harness: spec.harness,
-        ...(spec.model ? { model: spec.model } : {}),
-        message: `Running ${options.role} (${spec.harness}${spec.model ? `:${spec.model}` : ""})`,
+        model: spec.model,
+        effort: spec.effort,
+        message: `Running ${options.role} (${formatAgentLabel(spec)})`,
       });
     }
   }
@@ -186,6 +203,9 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
     outputFile,
     timeoutMs,
     ignoreScripts: options.ignoreScripts ?? cfg.policy.ignore_scripts,
+    // The Blind Verifier only reads the diff and evidence; deny it write access
+    // where the harness supports a sandbox (untrusted release notes are in its prompt).
+    readOnly: options.role === "verifier",
     env,
     checkTimeoutMs: options.checkTimeoutMs,
   });
@@ -201,6 +221,8 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
       timedOut: res.timedOut,
       durationMs: res.durationMs,
       sessionId: res.sessionId,
+      ...(res.resolvedModels ? { resolvedModels: res.resolvedModels } : {}),
+      ...(res.warnings ? { warnings: res.warnings } : {}),
       logFile: res.logFile,
       outputFile: res.outputFile,
       error: res.error,
@@ -292,6 +314,7 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
         harness: res.harness,
         ...(res.model ? { model: res.model } : {}),
         ...(res.effort ? { effort: res.effort } : {}),
+        ...(res.resolvedModels ? { resolvedModels: res.resolvedModels } : {}),
         verifierFile: mdPath,
         reviewedAt: new Date().toISOString(),
         ...(parsed.summary ? { summary: parsed.summary } : {}),
@@ -302,7 +325,8 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
         verifierVerdict: verifier.verdict,
         verifierApprovedSha: verifier.verdict === "APPROVE" ? normalizedSha : null,
         verifierHarness: res.harness,
-        ...(res.model ? { verifierModel: res.model } : {}),
+        verifierModel: res.model,
+        verifierEffort: res.effort,
         message: `Blind verifier: ${verifier.verdict}${parsed.summary ? ` — ${parsed.summary}` : ""}`,
       });
     }
@@ -318,6 +342,8 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
     timedOut: false,
     durationMs: res.durationMs,
     sessionId: res.sessionId,
+    ...(res.resolvedModels ? { resolvedModels: res.resolvedModels } : {}),
+    ...(res.warnings ? { warnings: res.warnings } : {}),
     logFile: res.logFile,
     outputFile: res.outputFile,
     ...(verifier ? { verifier } : {}),
@@ -326,7 +352,7 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
 
 export async function cliSpawn(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
-    booleanFlags: ["check", "help"],
+    booleanFlags: ["check", "probe", "help"],
     valueFlags: [
       "role",
       "spec",
@@ -348,11 +374,14 @@ export async function cliSpawn(argv: string[]): Promise<void> {
     console.log(
       [
         "Usage:",
-        "  cli.ts spawn --check [--role <worker|verifier|triage>] [--spec <harness[:model[:effort]]>]",
+        "  cli.ts spawn --check [--probe] [--role <worker|verifier|triage>] [--spec <harness[:model[:effort]]>]",
         "  cli.ts spawn --role <worker|verifier|triage> --worktree <path> --prompt-file <path> [options]",
         "",
         "Options:",
-        "  --check                         Verify harness CLI availability (and Antigravity CLI sign-in)",
+        "  --check                         Free checks per role: CLI installed, signed in, and model/effort",
+        "                                  valid where the CLI can list them (codex, pi; claude effort only)",
+        "  --probe                         With --check: also send one tiny live request per external role",
+        "                                  (uses a little plan quota; refreshes init-run's probe cache)",
         "  --role <worker|verifier|triage> Agent role (default config lookup)",
         "  --spec <harness[:model[:effort]]> Override configured harness (codex, claude, pi, antigravity)",
         "  --worktree <path>               Isolated worktree working directory",
@@ -382,10 +411,15 @@ export async function cliSpawn(argv: string[]): Promise<void> {
   const detected = await detectRepoFromCwd(process.cwd());
   const repoRoot = repo ? repoRootForTarget(detected, repo) : detected?.repoRoot;
 
+  if (getBoolFlag(flags, "probe") && !getBoolFlag(flags, "check")) {
+    throw new UsageError("--probe is only valid with --check");
+  }
+
   if (getBoolFlag(flags, "check")) {
     const check = await runSpawnCheck({
       role,
       spec: getStringFlag(flags, "spec"),
+      probe: getBoolFlag(flags, "probe") === true,
       configPath: getStringFlag(flags, "config"),
       repo,
       repoRoot,
