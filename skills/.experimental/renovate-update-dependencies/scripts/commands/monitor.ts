@@ -34,6 +34,7 @@ import {
   UsageError,
 } from "../lib/args.ts";
 import { getStateRoot, loadConfig } from "../lib/config.ts";
+import { formatAgentLabel } from "../lib/harnesses.ts";
 import { seedDemoState, startDemoSimulation } from "../lib/demo-fixture.ts";
 import { prKey, runsDir } from "../lib/state.ts";
 import type {
@@ -977,14 +978,18 @@ function colorizePriority(ansi: boolean, priority: PrPriority | undefined, padde
 
 function formatHarnessCell(state: PrStateRecord): string {
   if (state.phase === "verifying" && (state.verifierHarness || state.verifierModel)) {
-    return state.verifierModel
-      ? `${state.verifierHarness ?? "native"}/${state.verifierModel}`
-      : state.verifierHarness ?? "native";
+    return formatAgentLabel({
+      harness: state.verifierHarness,
+      model: state.verifierModel,
+      effort: state.verifierEffort,
+    });
   }
   if (state.harness || state.model) {
-    return state.model
-      ? `${state.harness ?? "native"}/${state.model}`
-      : state.harness ?? "native";
+    return formatAgentLabel({
+      harness: state.harness,
+      model: state.model,
+      effort: state.effort,
+    });
   }
   return "—";
 }

@@ -107,11 +107,41 @@ Each role under `agents.roles` (`worker`, `verifier`, `triage`) accepts:
 - `"harness": "native"` — use the host agent's built-in subagent/delegation tool.
 - `"harness": "codex" | "claude" | "pi" | "antigravity"` with optional `"model"` and `"effort"` — invoke headlessly via `node {baseDir}/scripts/cli.ts spawn` (also overridable per invocation with `--spec harness[:model[:effort]]`).
 
-Verify configured harness availability before a run:
+Omitting `model` or `effort` uses that CLI's own default, which can change
+when the CLI updates; reports then show `cli default`. Pin both when you want
+results you can compare across runs.
+
+`model` and `effort` are passed through unchecked (Codex `-m` /
+`model_reasoning_effort`, Claude `--model` / `--effort`, pi `--model` /
+`--thinking`, Antigravity `--model` / `--effort`), so verify them live:
 
 ```bash
+# CLI on PATH only (Antigravity: also sign-in)
 node {baseDir}/scripts/cli.ts spawn --check
+
+# One tiny real request per external role: proves sign-in, model, and effort
+node {baseDir}/scripts/cli.ts spawn --check --probe [--role verifier | --spec codex:<model>:high]
 ```
+
+`init-run` runs the `--probe` check automatically for every mode except
+`plan-only`, sharing one request between roles with identical settings, and
+refuses to create a run when any role fails. It also fails when Claude Code or
+pi print that they are ignoring an unknown effort level (both CLIs otherwise
+fall back to their default silently). `--skip-preflight` skips the requests
+but still requires each CLI to be installed.
+
+Each run's `run.json` records the resolved `agents` (`harness`, `model`,
+`effort`, `cliPath`, `cliVersion`, `preflight`, and for Claude the
+`resolvedModels` that actually served the probe). Per-PR `state.json` records
+`harness`/`model`/`effort` and `verifierHarness`/`verifierModel`/`verifierEffort`;
+`verifier.json` records the Verifier's `harness`, `model`, `effort`, and
+`resolvedModels`. Native roles record a model or effort only when the
+orchestrator passes them to `emit` (`--model`/`--effort`,
+`--verifier-model`/`--verifier-effort`).
+
+A `codex` Verifier (and every probe) runs with `--sandbox read-only`; Codex
+workers keep full access so they can edit and run installs. Claude, pi, and
+Antigravity have no equivalent sandbox flag and run unsandboxed in every role.
 
 ## Live Monitor & Demo Mode
 

@@ -6,12 +6,14 @@ import {
   createWriteStream,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { buildScrubbedEnv } from "./security.ts";
 import type { AgentRoleConfig, HarnessName } from "./types.ts";
@@ -30,14 +32,28 @@ export interface HarnessSpec {
   effort?: string;
 }
 
+export interface HarnessProbeResult {
+  ok: boolean;
+  durationMs: number;
+  /** Trimmed reply text (truncated) from the probe prompt. */
+  reply?: string;
+  /** Models the CLI reported actually serving the probe (Claude only today). */
+  resolvedModels?: string[];
+  /** Kept only when the probe failed, so the raw CLI output can be inspected. */
+  logFile?: string;
+}
+
 export interface HarnessReadiness {
   harness: HarnessName;
   model?: string;
   effort?: string;
   ready: boolean;
   cliPath?: string;
+  cliVersion?: string;
   problem?: string;
   note?: string;
+  /** Present when a live probe (`spawn --check --probe`, `init-run` preflight) ran. */
+  probe?: HarnessProbeResult;
 }
 
 export interface SpawnHarnessOptions {
@@ -48,6 +64,12 @@ export interface SpawnHarnessOptions {
   outputFile?: string;
   timeoutMs?: number;
   ignoreScripts?: boolean;
+  /**
+   * Run the harness without write access where the CLI supports an OS-level
+   * sandbox (Codex: `--sandbox read-only`). Used for the Blind Verifier and
+   * preflight probes. Other harnesses have no equivalent flag and run as before.
+   */
+  readOnly?: boolean;
   env?: NodeJS.ProcessEnv;
   checkTimeoutMs?: number;
 }
@@ -62,10 +84,106 @@ export interface SpawnHarnessResult {
   timedOut: boolean;
   durationMs: number;
   sessionId?: string;
+  /** Models the CLI reported actually serving the run (Claude only today). */
+  resolvedModels?: string[];
+  /** Configured settings the CLI accepted but silently ignored (e.g. unknown effort). */
+  warnings?: string[];
   outputText: string;
   logFile: string;
   outputFile?: string;
   error?: string;
+}
+
+const ANSI_RE = /\x1b\[[0-9;]*m/g;
+
+function stripAnsi(text: string): string {
+  return text.replace(ANSI_RE, "");
+}
+
+function truncate(text: string, max = 300): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** Last human-readable line of CLI output (skips JSON event lines and log banners). */
+function lastMeaningfulLine(text: string): string | undefined {
+  const lines = stripAnsi(text)
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("{") && !l.startsWith("==="));
+  const last = lines.at(-1);
+  return last ? truncate(last) : undefined;
+}
+
+/** Extracts the failure message from `codex exec --json` events (unwrapping nested API errors). */
+export function codexFailureDetail(stdout: string): string | undefined {
+  let detail: string | undefined;
+  for (const line of stdout.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      const evt = JSON.parse(trimmed) as {
+        type?: string;
+        message?: string;
+        error?: { message?: string };
+      };
+      if (evt.type === "turn.failed" && evt.error?.message) {
+        detail = evt.error.message;
+      } else if (evt.type === "error" && evt.message) {
+        detail = evt.message;
+      }
+    } catch {
+      // Ignore non-JSON lines.
+    }
+  }
+  if (detail?.trim().startsWith("{")) {
+    try {
+      const nested = JSON.parse(detail) as {
+        message?: string;
+        error?: { message?: string };
+      };
+      detail = nested.error?.message ?? nested.message ?? detail;
+    } catch {
+      // Keep raw detail.
+    }
+  }
+  return detail ? truncate(detail.trim()) : undefined;
+}
+
+/**
+ * Detects configured settings a CLI accepted but silently ignored. Claude Code
+ * and pi both warn on stderr and fall back to their default reasoning level
+ * instead of failing, which would make the recorded effort a lie.
+ */
+export function detectIgnoredSettings(harness: HarnessName, output: string): string[] {
+  const text = stripAnsi(output);
+  const patterns: RegExp[] =
+    harness === "claude"
+      ? [/Unknown --effort value[^\n]*/]
+      : harness === "pi"
+        ? [/Invalid thinking level[^\n]*/]
+        : [];
+  const warnings: string[] = [];
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (m) warnings.push(truncate(m[0].trim()));
+  }
+  return warnings;
+}
+
+/**
+ * Human label for an agent spec, e.g. `codex/gpt-6.2-sol · high`. External
+ * harnesses without a configured model show `cli default` so reports never
+ * imply a specific model was pinned.
+ */
+export function formatAgentLabel(agent: {
+  harness?: string;
+  model?: string;
+  effort?: string;
+}): string {
+  const harness = agent.harness || "native";
+  const model = agent.model ?? (harness === "native" ? undefined : "cli default");
+  const base = model ? `${harness}/${model}` : harness;
+  return agent.effort ? `${base} · ${agent.effort}` : base;
 }
 
 export function isSupportedHarness(name: string): name is HarnessName {
@@ -408,6 +526,99 @@ export async function checkHarnessReadiness(
   };
 }
 
+/** Best-effort `<cli> --version` (first output line), recorded for run provenance. */
+export async function getCliVersion(
+  harness: HarnessName,
+  cliPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+  timeoutMs = 15_000,
+): Promise<string | undefined> {
+  const res = await runProcessCapture(cliPath, ["--version"], {
+    env:
+      harness === "antigravity"
+        ? { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: "1" }
+        : buildScrubbedEnv(env, { mode: "harness" }),
+    timeoutMs,
+  });
+  if (res.exitCode !== 0) return undefined;
+  const first = stripAnsi(`${res.stdout}\n${res.stderr}`)
+    .split("\n")
+    .map((l) => l.trim())
+    .find((l) => l.length > 0);
+  return first ? truncate(first, 100) : undefined;
+}
+
+export const PROBE_PROMPT =
+  "This is an automated connectivity check. Reply with exactly the word OK and nothing else. Do not run any tools or commands.";
+
+/**
+ * Live preflight: runs one tiny headless request through the harness with the
+ * configured model and effort, in a read-only throwaway directory. Catches
+ * missing sign-in, unknown or unavailable models, and invalid effort levels
+ * (including ones a CLI would silently ignore) before any PR work starts.
+ */
+export async function probeHarness(
+  spec: HarnessSpec,
+  options: {
+    env?: NodeJS.ProcessEnv;
+    timeoutMs?: number;
+    checkTimeoutMs?: number;
+  } = {},
+): Promise<HarnessReadiness> {
+  const env = options.env ?? process.env;
+  const readiness = await checkHarnessReadiness(spec, {
+    env,
+    checkTimeoutMs: options.checkTimeoutMs,
+  });
+  if (spec.harness === "native" || !readiness.ready || !readiness.cliPath) {
+    return readiness;
+  }
+
+  const cliVersion = await getCliVersion(spec.harness, readiness.cliPath, env);
+  const dir = mkdtempSync(join(tmpdir(), "renovate-deps-probe-"));
+  const logFile = join(dir, "probe.log");
+  const res = await invokeHarness({
+    spec,
+    prompt: PROBE_PROMPT,
+    cwd: dir,
+    logFile,
+    outputFile: join(dir, "probe-output.md"),
+    timeoutMs: options.timeoutMs ?? 180_000,
+    ignoreScripts: true,
+    readOnly: true,
+    env,
+    checkTimeoutMs: options.checkTimeoutMs,
+  });
+
+  const reply = res.outputText.trim();
+  let problem: string | undefined;
+  if (!res.ok) {
+    problem = `probe failed: ${res.error ?? "unknown error"}`;
+  } else if (res.warnings && res.warnings.length > 0) {
+    problem = `${spec.harness} ignored a configured setting: ${res.warnings.join("; ")}`;
+  } else if (!reply) {
+    problem = `probe returned an empty reply (see ${logFile})`;
+  }
+
+  if (!problem) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  return {
+    ...readiness,
+    ...(cliVersion ? { cliVersion } : {}),
+    ready: !problem,
+    ...(problem ? { problem } : {}),
+    probe: {
+      ok: !problem,
+      durationMs: res.durationMs,
+      ...(reply ? { reply: truncate(reply, 80) } : {}),
+      ...(res.resolvedModels?.length ? { resolvedModels: res.resolvedModels } : {}),
+      ...(problem ? { logFile } : {}),
+    },
+  };
+}
+
 /**
  * Invokes an external headless CLI harness (`codex`, `claude`, `pi`, `antigravity`),
  * streaming stdout/stderr live into `logFile`, enforcing `timeoutMs`, scrubbing
@@ -487,7 +698,10 @@ export async function invokeHarness(
       // Pass prompt on stdin via `-` to avoid Linux's 128 KiB single-argv E2BIG limit.
       args = [
         "exec",
-        "--dangerously-bypass-approvals-and-sandbox",
+        ...(options.readOnly
+          ? ["--sandbox", "read-only"]
+          : ["--dangerously-bypass-approvals-and-sandbox"]),
+        "--skip-git-repo-check",
         "--json",
         ...(spec.model ? ["-m", spec.model] : []),
         ...(spec.effort ? ["-c", `model_reasoning_effort="${spec.effort}"`] : []),
@@ -536,7 +750,7 @@ export async function invokeHarness(
 
   const logStream = createWriteStream(options.logFile, { flags: "a" });
   logStream.write(
-    `\n=== spawn ${spec.harness}${spec.model ? `:${spec.model}` : ""}${spec.effort ? `:${spec.effort}` : ""} at ${new Date().toISOString()} ===\n`,
+    `\n=== spawn ${spec.harness}${spec.model ? `:${spec.model}` : ""}${spec.effort ? `:${spec.effort}` : ""}${options.readOnly && spec.harness === "codex" ? " (read-only sandbox)" : ""} at ${new Date().toISOString()} ===\n`,
   );
 
   const timeoutMs = options.timeoutMs ?? 45 * 60 * 1000;
@@ -688,7 +902,10 @@ export async function invokeHarness(
 
   let outputText = "";
   let resolvedSessionId: string | undefined;
+  let resolvedModels: string[] | undefined;
   let error: string | undefined;
+  // Both CLIs print these warnings on stderr; stdout carries the model's reply.
+  const warnings = detectIgnoredSettings(spec.harness, execRes.stderr);
 
   if (spec.harness === "codex") {
     for (const line of execRes.stdout.split("\n")) {
@@ -708,33 +925,46 @@ export async function invokeHarness(
       outputText = readFileSync(codexOutPath, "utf8");
     }
     if (execRes.exitCode !== 0) {
-      error = `codex exited ${execRes.exitCode} (see ${options.logFile})`;
+      const detail =
+        codexFailureDetail(execRes.stdout) ?? lastMeaningfulLine(execRes.stderr);
+      error = `codex exited ${execRes.exitCode}${detail ? `: ${detail}` : ""} (see ${options.logFile})`;
     }
   } else if (spec.harness === "claude") {
     resolvedSessionId = sessionId;
-    if (execRes.exitCode !== 0) {
-      error = `claude exited ${execRes.exitCode} (see ${options.logFile})`;
-    } else {
-      try {
-        const parsed = JSON.parse(execRes.stdout.trim()) as {
+    let parsed:
+      | {
           is_error?: boolean;
           result?: string;
           error?: string;
-        };
-        if (parsed.is_error) {
-          error = `claude returned error: ${parsed.result || parsed.error || "unknown"}`;
-        } else {
-          outputText = parsed.result ?? "";
+          modelUsage?: Record<string, unknown>;
         }
-      } catch {
-        error = `Failed to parse claude JSON output (see ${options.logFile})`;
-      }
+      | undefined;
+    try {
+      parsed = JSON.parse(execRes.stdout.trim());
+    } catch {
+      parsed = undefined;
+    }
+    if (parsed?.modelUsage && typeof parsed.modelUsage === "object") {
+      const models = Object.keys(parsed.modelUsage);
+      if (models.length > 0) resolvedModels = models;
+    }
+    const detail =
+      (parsed?.result || parsed?.error || lastMeaningfulLine(execRes.stderr)) ?? "";
+    if (execRes.exitCode !== 0) {
+      error = `claude exited ${execRes.exitCode}${detail ? `: ${truncate(detail)}` : ""} (see ${options.logFile})`;
+    } else if (!parsed) {
+      error = `Failed to parse claude JSON output (see ${options.logFile})`;
+    } else if (parsed.is_error) {
+      error = `claude returned error: ${truncate(detail || "unknown")}`;
+    } else {
+      outputText = parsed.result ?? "";
     }
   } else if (spec.harness === "pi") {
     resolvedSessionId = `renovate-deps-${sessionId}`;
     outputText = execRes.stdout;
     if (execRes.exitCode !== 0) {
-      error = `pi exited ${execRes.exitCode} (see ${options.logFile})`;
+      const detail = lastMeaningfulLine(execRes.stderr) ?? lastMeaningfulLine(execRes.stdout);
+      error = `pi exited ${execRes.exitCode}${detail ? `: ${detail}` : ""} (see ${options.logFile})`;
     }
   } else if (spec.harness === "antigravity") {
     const combined = `${execRes.stdout}\n${execRes.stderr}`;
@@ -783,6 +1013,8 @@ export async function invokeHarness(
     timedOut: false,
     durationMs,
     ...(resolvedSessionId ? { sessionId: resolvedSessionId } : {}),
+    ...(resolvedModels ? { resolvedModels } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
     outputText,
     logFile: options.logFile,
     ...(options.outputFile ? { outputFile: options.outputFile } : {}),

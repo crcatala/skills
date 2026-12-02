@@ -68,7 +68,8 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
    run with repo/registry/SSH **environment variables** scrubbed (this is
    environment cleanup, not OS/filesystem sandboxing—host files under `HOME`
    such as `~/.config/gh` or `~/.ssh` remain readable unless run inside a
-   container/VM). Workers never push or merge directly.
+   container/VM). Workers never push or merge directly. A `codex` Verifier
+   runs in Codex's `--sandbox read-only`; other harnesses have no equivalent.
 4. **State-backed Blind Verifier**: Whenever source, config, or test files are
    modified (or GitHub shows non-Renovate commits on the PR), a fresh-context
    Blind Verifier must review `git diff`, breaking changes, and proof—without
@@ -103,6 +104,13 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
    ```bash
    node {baseDir}/scripts/cli.ts init-run --mode <plan-only|dry-run|pr-only|autonomous> [--repos <a,b> | --owner <owner>]
    ```
+
+   Outside `plan-only`, `init-run` first sends one tiny live request per
+   external agent role to prove its sign-in, model, and effort work, and creates
+   no run if any fails (`ok: false` with a `preflight` problem per role). Report
+   those problems verbatim and stop; do not retry with `--skip-preflight` unless
+   the user asks. The resolved agent settings are recorded in `run.json`
+   (`agents`) and shown in the reports.
 
    Show the user both optional live-watch commands before proceeding:
 

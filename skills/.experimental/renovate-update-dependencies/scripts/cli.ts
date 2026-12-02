@@ -19,7 +19,7 @@ import { cliEmit } from "./commands/emit.ts";
 import { cliMonitor } from "./commands/monitor.ts";
 import { cliReport } from "./commands/report.ts";
 import { cliSafeMerge } from "./commands/safe-merge.ts";
-import { cliSpawn } from "./commands/spawn.ts";
+import { cliSpawn, preflightRunAgents } from "./commands/spawn.ts";
 import { cliWorkspace } from "./commands/workspace.ts";
 import type { ExecutionMode } from "./lib/types.ts";
 
@@ -257,14 +257,19 @@ async function cliConfig(argv: string[]): Promise<void> {
 
 async function cliInitRun(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
-    booleanFlags: ["dry-run", "plan-only", "auto-launch", "help"],
+    booleanFlags: ["dry-run", "plan-only", "auto-launch", "skip-preflight", "help"],
     multiFlags: ["repos"],
     valueFlags: ["owner", "mode", "config", "state-root"],
   });
   if (getBoolFlag(flags, "help")) {
     console.log(
       [
-        "Usage: cli.ts init-run [--repos <a,b>] [--owner <owner>] [--mode <plan-only|dry-run|pr-only|autonomous>] [--config <path>] [--state-root <path>] [--no-auto-launch]",
+        "Usage: cli.ts init-run [--repos <a,b>] [--owner <owner>] [--mode <plan-only|dry-run|pr-only|autonomous>] [--config <path>] [--state-root <path>] [--no-auto-launch] [--skip-preflight]",
+        "",
+        "Outside plan-only, init-run first sends one tiny live request per external agent",
+        "harness (worker/verifier/triage) to confirm sign-in, model, and effort work, and",
+        "creates no run if any fails. --skip-preflight only checks that each CLI exists.",
+        "The resolved agent settings are recorded in run.json under `agents`.",
       ].join("\n"),
     );
     return;
@@ -289,6 +294,29 @@ async function cliInitRun(argv: string[]): Promise<void> {
   const effectiveRepos =
     repos.length > 0 ? repos : detected ? [detected.repo] : [];
 
+  const planOnly = cfg.orchestration.mode === "plan-only";
+  const preflight = await preflightRunAgents({
+    agents: cfg.agents,
+    probe: !planOnly && getBoolFlag(flags, "skip-preflight") !== true,
+    enforce: !planOnly,
+  });
+  if (!preflight.ok) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: false,
+          error:
+            "Agent preflight failed; no run was created. Fix the agent settings below (or the CLI sign-in) and retry.",
+          preflight: preflight.results,
+        },
+        null,
+        2,
+      ),
+    );
+    process.exitCode = 1;
+    return;
+  }
+
   const explicitStateRoot = getStringFlag(flags, "state-root");
   const stateRoot = explicitStateRoot ?? getStateRoot();
   const { runDir, meta } = initRun({
@@ -298,6 +326,7 @@ async function cliInitRun(argv: string[]): Promise<void> {
     owner: getStringFlag(flags, "owner"),
     configSources: cfg.config_sources,
     keepRuns: cfg.monitor.keep_runs,
+    agents: preflight.agents,
   });
 
   const stateRootArg = explicitStateRoot

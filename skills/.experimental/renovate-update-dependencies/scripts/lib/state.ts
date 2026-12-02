@@ -222,6 +222,7 @@ export function initRun(options: {
   owner?: string;
   configSources: string[];
   keepRuns: number;
+  agents?: RunMeta["agents"];
   runId?: string;
   now?: Date;
 }): { runDir: string; meta: RunMeta } {
@@ -240,6 +241,7 @@ export function initRun(options: {
     },
     stateDir: dir,
     configSources: [...options.configSources],
+    ...(options.agents ? { agents: options.agents } : {}),
   };
 
   writeJsonAtomic(join(dir, "run.json"), meta);
@@ -248,7 +250,11 @@ export function initRun(options: {
     type: "run.started",
     runId,
     message: `Started ${options.mode} run (${options.repos.length} repo(s))`,
-    data: { mode: options.mode, repos: options.repos },
+    data: {
+      mode: options.mode,
+      repos: options.repos,
+      ...(options.agents ? { agents: options.agents } : {}),
+    },
   });
 
   if (options.keepRuns > 0) {
