@@ -10,9 +10,13 @@ import {
   inspectWorktreeDiff,
   matchGlob,
   parseGitHubRepoSlug,
+  parsePorcelainZ,
   prepareWorktree,
   rebaseWorktreeOntoBase,
+  repoRootForTarget,
+  worktreePathForPr,
 } from "../scripts/lib/git.ts";
+import type { CommandRunner } from "../scripts/lib/types.ts";
 
 const tempDirs: string[] = [];
 const mkTemp = (): string => {
@@ -24,14 +28,17 @@ after(() => {
   for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
 });
 
-const gitEnv = {
-  ...process.env,
+const gitIdentity = {
   GIT_AUTHOR_NAME: "Test",
   GIT_AUTHOR_EMAIL: "test@example.com",
   GIT_COMMITTER_NAME: "Test",
   GIT_COMMITTER_EMAIL: "test@example.com",
   GIT_CONFIG_GLOBAL: "/dev/null",
 };
+// The library's git calls inherit process.env, so the rebase under test needs
+// the identity too (CI runners have no global git identity).
+Object.assign(process.env, gitIdentity);
+const gitEnv = { ...process.env, ...gitIdentity };
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync("git", args, {
@@ -57,6 +64,63 @@ describe("git helpers", () => {
     assert.equal(matchGlob(".github/workflows/**", ".github/workflows/ci.yml"), true);
     assert.equal(matchGlob(".github/workflows/**", "src/index.ts"), false);
     assert.equal(matchGlob("archived-*", "archived-old"), true);
+    // `**/` matches zero or more directories.
+    assert.equal(matchGlob("**/package.json", "package.json"), true);
+    assert.equal(matchGlob("**/package.json", "apps/web/package.json"), true);
+    assert.equal(matchGlob("**/package.json", "package.json.bak"), false);
+  });
+
+  test("parses renamed paths from porcelain -z output", () => {
+    assert.deepEqual(
+      parsePorcelainZ("R  ci-moved.yml\0.github/workflows/ci.yml\0 M app.txt\0"),
+      ["ci-moved.yml", ".github/workflows/ci.yml", "app.txt"],
+    );
+  });
+
+  test("rejects unsafe repo slugs and run ids in cache paths", () => {
+    assert.throws(() => worktreePathForPr("/cache", "../../home", "acme/app", 1), /Invalid run id/);
+    assert.throws(() => worktreePathForPr("/cache", "run-1", "acme/../x", 1), /Invalid repository slug/);
+    assert.throws(() => worktreePathForPr("/cache", "run-1", "../app", 1), /Invalid repository slug/);
+  });
+
+  test("applies the cwd repo-local config only to the same repository", () => {
+    const detected = { repo: "acme/app", repoRoot: "/src/app" };
+    assert.equal(repoRootForTarget(detected, "acme/app"), "/src/app");
+    assert.equal(repoRootForTarget(detected, "ACME/App"), "/src/app");
+    assert.equal(repoRootForTarget(detected, "acme/other"), undefined);
+    assert.equal(repoRootForTarget(null, "acme/app"), undefined);
+  });
+
+  test("reports a non-conflict rebase failure as an error, not a conflict", async () => {
+    const calls: string[] = [];
+    const runner: CommandRunner = async (_cmd, args) => {
+      calls.push(args.join(" "));
+      if (args[0] === "rebase" && args[1] !== "--abort") {
+        return { stdout: "", stderr: "Committer identity unknown", exitCode: 128 };
+      }
+      if (args[0] === "rev-parse") return { stdout: "abc\n", stderr: "", exitCode: 0 };
+      return { stdout: "", stderr: "", exitCode: 0 };
+    };
+    const res = await rebaseWorktreeOntoBase("/wt", "main", { runner });
+    assert.equal(res.status, "error");
+    assert.deepEqual(res.conflictFiles, []);
+    assert.match(res.error ?? "", /Committer identity unknown/);
+    assert.ok(calls.includes("rebase --abort"));
+  });
+
+  test("refuses to clean up paths outside the worktree cache", async () => {
+    const cacheRoot = mkTemp();
+    const precious = mkTemp();
+    writeFileSync(join(precious, "keep.txt"), "important\n");
+    await assert.rejects(
+      cleanupWorktree("acme/demo", precious, { cacheRoot }),
+      /not inside the worktree cache/,
+    );
+    await assert.rejects(
+      cleanupWorktree("acme/demo", join(cacheRoot, "worktrees"), { cacheRoot }),
+      /not inside the worktree cache/,
+    );
+    assert.equal(existsSync(join(precious, "keep.txt")), true);
   });
 
   test("prepares mirror + worktree, rebases cleanly, inspects diffs, and cleans up", async () => {
@@ -102,6 +166,13 @@ describe("git helpers", () => {
     const rebased = await rebaseWorktreeOntoBase(wt.worktreeDir, "main");
     assert.equal(rebased.status, "clean");
     assert.equal(existsSync(join(wt.worktreeDir, "README.md")), true);
+
+    // The pre-rebase SHA is no longer an ancestor of HEAD; diffing against it
+    // would count main's new commits as edits, so it is rejected.
+    await assert.rejects(
+      inspectWorktreeDiff(wt.worktreeDir, wt.headSha, {}),
+      /not an ancestor of HEAD/,
+    );
 
     // Make an edit touching both src and forbidden workflow path
     mkdirSync(join(wt.worktreeDir, ".github", "workflows"), { recursive: true });
@@ -163,6 +234,38 @@ describe("git helpers", () => {
       readFileSync(join(wt.worktreeDir, "shared.txt"), "utf8"),
       "renovate-change\n",
     );
+  });
+
+  test("diff-scope sees both sides of a rename out of a forbidden path", async () => {
+    const originDir = join(mkTemp(), "origin.git");
+    const seedDir = mkTemp();
+    const cacheRoot = mkTemp();
+
+    git(seedDir, "init", "-q", "-b", "main");
+    mkdirSync(join(seedDir, ".github", "workflows"), { recursive: true });
+    writeFileSync(join(seedDir, ".github", "workflows", "ci.yml"), "name: ci\non: push\n");
+    git(seedDir, "add", "-A");
+    git(seedDir, "commit", "-q", "-m", "init");
+    git(seedDir, "clone", "--bare", "-q", seedDir, originDir);
+    git(seedDir, "remote", "add", "origin", originDir);
+    git(seedDir, "checkout", "-q", "-b", "renovate/rename");
+    git(seedDir, "push", "-q", "origin", "renovate/rename");
+
+    const wt = await prepareWorktree("acme/rename", {
+      cacheRoot,
+      runId: "run-3",
+      prNumber: 7,
+      headRef: "renovate/rename",
+      remoteUrl: originDir,
+    });
+    git(wt.worktreeDir, "mv", ".github/workflows/ci.yml", "ci-moved.yml");
+    git(wt.worktreeDir, "commit", "-q", "-m", "move workflow");
+
+    const diff = await inspectWorktreeDiff(wt.worktreeDir, wt.headSha, {
+      forbidPaths: [".github/workflows/**"],
+    });
+    assert.deepEqual(diff.changedFiles, [".github/workflows/ci.yml", "ci-moved.yml"]);
+    assert.deepEqual(diff.forbiddenTouches, [".github/workflows/ci.yml"]);
   });
 
   test("detects current GitHub repo from a nested subdirectory", async () => {

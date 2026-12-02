@@ -1,7 +1,7 @@
 import { getBoolFlag, getListFlag, getStringFlag, parseArgs } from "../lib/args.ts";
 import { getStateRoot, loadConfig } from "../lib/config.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
-import { detectRepoFromCwd } from "../lib/git.ts";
+import { detectRepoFromCwd, repoRootForTarget } from "../lib/git.ts";
 import { discoverRepoPrs, listOwnerRepos } from "../lib/github.ts";
 import type {
   CommandRunner,
@@ -56,10 +56,11 @@ export async function runDiscover(
   const stateRoot = getStateRoot(env);
 
   const detected = await detectRepoFromCwd(cwd, runner);
+  const baseRepo = options.repo ?? detected?.repo;
   const baseConfig = loadConfig({
     configPath: options.configPath,
-    repo: options.repo ?? detected?.repo,
-    repoRoot: detected?.repoRoot,
+    repo: baseRepo,
+    repoRoot: repoRootForTarget(detected, baseRepo),
     env,
     cliOverrides: {
       ...(options.ignoreCooldown ? { ignoreCooldown: true } : {}),
@@ -95,18 +96,11 @@ export async function runDiscover(
   } else if (detected) {
     scopeMode = "current-repo";
     targetRepos = [detected.repo];
-  } else if (baseConfig.scope.default_owner) {
-    scopeMode = "owner";
-    targetOwner = baseConfig.scope.default_owner;
-    targetRepos = await listOwnerRepos(targetOwner, {
-      includePatterns: baseConfig.scope.include_repos,
-      excludePatterns: baseConfig.scope.exclude_repos,
-      onlyWithOpenRenovatePrs: !options.includeEmpty,
-      runner,
-    });
   } else {
+    // Fleet-wide scans always need an explicit flag (--owner or --all), even
+    // when scope.default_owner is configured.
     throw new Error(
-      "Not inside a GitHub git repository and no --repo, --repos, or --owner specified.",
+      "Not inside a GitHub git repository and no --repo, --repos, --owner, or --all specified.",
     );
   }
 
@@ -245,12 +239,15 @@ export async function cliDiscover(argv: string[]): Promise<void> {
       "help",
     ],
     multiFlags: ["repos"],
+    valueFlags: ["repo", "owner", "config"],
   });
 
   if (getBoolFlag(flags, "help")) {
     console.log(
       [
         "Usage: cli.ts discover [options]",
+        "",
+        "Exits 1 when any repository could not be scanned (see repos[].error).",
         "",
         "Options:",
         "  --repo <owner/repo>     Discover PRs in one repository",
@@ -282,5 +279,9 @@ export async function cliDiscover(argv: string[]): Promise<void> {
     console.log(formatDiscoverHuman(result));
   } else {
     console.log(JSON.stringify(result, null, 2));
+  }
+  // An unscanned repo must not read as "nothing to do".
+  if (result.repos.some((r) => r.error)) {
+    process.exitCode = 1;
   }
 }

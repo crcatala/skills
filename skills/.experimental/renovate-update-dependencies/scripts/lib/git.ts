@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { assertCommandOk, defaultCommandRunner } from "./exec.ts";
 import { prKey } from "./state.ts";
 import type { CommandRunner } from "./types.ts";
@@ -43,12 +43,53 @@ export async function detectRepoFromCwd(
   return { repo, repoRoot };
 }
 
-export function mirrorPath(cacheRoot: string, repo: string): string {
-  const [owner, name] = repo.split("/");
-  if (!owner || !name) {
+/**
+ * Returns the repo root whose repo-local config applies to `targetRepo`: the
+ * detected cwd repository only when it is the same repository, otherwise none.
+ */
+export function repoRootForTarget(
+  detected: { repo: string; repoRoot: string } | null | undefined,
+  targetRepo: string | undefined,
+): string | undefined {
+  if (!detected) return undefined;
+  if (targetRepo && targetRepo.toLowerCase() !== detected.repo.toLowerCase()) {
+    return undefined;
+  }
+  return detected.repoRoot;
+}
+
+const SLUG_PART = /^[A-Za-z0-9_.-]+$/;
+
+/** Validates an `owner/repo` slug so it is safe to join into cache paths. */
+export function assertRepoSlug(repo: string): [string, string] {
+  const parts = repo.split("/");
+  const [owner, name] = parts;
+  const ok =
+    parts.length === 2 &&
+    [owner, name].every(
+      (part) => SLUG_PART.test(part) && part !== "." && part !== "..",
+    );
+  if (!ok) {
     throw new Error(`Invalid repository slug (expected owner/repo): "${repo}"`);
   }
+  return [owner, name];
+}
+
+/** Validates a run id so it is safe to join into cache paths. */
+export function assertRunId(runId: string): string {
+  if (!SLUG_PART.test(runId) || runId === "." || runId === "..") {
+    throw new Error(`Invalid run id: "${runId}"`);
+  }
+  return runId;
+}
+
+export function mirrorPath(cacheRoot: string, repo: string): string {
+  const [owner, name] = assertRepoSlug(repo);
   return join(cacheRoot, "repos", owner, `${name}.git`);
+}
+
+export function worktreesRoot(cacheRoot: string): string {
+  return join(cacheRoot, "worktrees");
 }
 
 export function worktreePathForPr(
@@ -57,7 +98,14 @@ export function worktreePathForPr(
   repo: string,
   prNumber: number,
 ): string {
-  return join(cacheRoot, "worktrees", runId, prKey(repo, prNumber));
+  assertRepoSlug(repo);
+  return join(worktreesRoot(cacheRoot), assertRunId(runId), prKey(repo, prNumber));
+}
+
+/** True when `target` resolves strictly inside `root`. */
+export function isStrictlyInside(root: string, target: string): boolean {
+  const rel = relative(resolve(root), resolve(target));
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
 export async function ensureMirror(
@@ -186,9 +234,10 @@ export async function rebaseWorktreeOntoBase(
     runner?: CommandRunner;
   } = {},
 ): Promise<{
-  status: "clean" | "conflict";
+  status: "clean" | "conflict" | "error";
   headSha: string;
   conflictFiles: string[];
+  error?: string;
 }> {
   const runner = options.runner ?? defaultCommandRunner;
   const fetchRes = await runner("git", ["fetch", "origin", baseRef], {
@@ -220,13 +269,25 @@ export async function rebaseWorktreeOntoBase(
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
 
-  if (options.abortOnConflict !== false) {
+  // A rebase can fail without conflicts (no committer identity, dirty tree,
+  // hooks). Report that as an error rather than sending a worker to resolve
+  // conflicts that do not exist.
+  const isConflict = conflictFiles.length > 0;
+  if (!isConflict || options.abortOnConflict !== false) {
     await runner("git", ["rebase", "--abort"], { cwd: worktreeDir });
   }
 
   const shaRes = await runner("git", ["rev-parse", "HEAD"], {
     cwd: worktreeDir,
   });
+  if (!isConflict) {
+    return {
+      status: "error",
+      headSha: shaRes.stdout.trim(),
+      conflictFiles: [],
+      error: (rebaseRes.stderr || rebaseRes.stdout || `exit ${rebaseRes.exitCode}`).trim(),
+    };
+  }
   return {
     status: "conflict",
     headSha: shaRes.stdout.trim(),
@@ -245,6 +306,14 @@ export async function cleanupWorktree(
 ): Promise<void> {
   const runner = options.runner ?? defaultCommandRunner;
   const mirrorDir = mirrorPath(options.cacheRoot, repo);
+  // Only ever delete ephemeral worktrees under <cacheRoot>/worktrees: a wrong
+  // path from a caller must never remove a user's checkout.
+  const root = worktreesRoot(options.cacheRoot);
+  if (!isStrictlyInside(root, worktreeDir)) {
+    throw new Error(
+      `Refusing to clean up ${worktreeDir}: not inside the worktree cache ${root}`,
+    );
+  }
   if (existsSync(mirrorDir)) {
     await runner("git", [
       "--git-dir",
@@ -271,14 +340,52 @@ export async function cleanupWorktree(
 }
 
 export function matchGlob(pattern: string, filePath: string): boolean {
-  // Convert glob (`**`, `*`, `?`) to a safe anchored regex.
+  // Convert glob (`**`, `*`, `?`) to a safe anchored regex. `**/` matches zero
+  // or more directories, so `**/x` also matches a root-level `x`.
   const escaped = pattern
     .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*\*\//g, "\u0001")
     .replace(/\*\*/g, "\u0000")
     .replace(/\*/g, "[^/]*")
-    .replace(/\u0000/g, ".*")
-    .replace(/\?/g, "[^/]");
+    .replace(/\?/g, "[^/]")
+    .replace(/\u0001/g, "(?:.*/)?")
+    .replace(/\u0000/g, ".*");
   return new RegExp(`^${escaped}$`).test(filePath);
+}
+
+/** Parses `git diff --name-status -z` output; renames and copies yield both paths. */
+export function parseNameStatusZ(output: string): string[] {
+  const tokens = output.split("\0").filter((t) => t.length > 0);
+  const files: string[] = [];
+  for (let i = 0; i < tokens.length; ) {
+    const status = tokens[i];
+    i += 1;
+    if (status.startsWith("R") || status.startsWith("C")) {
+      files.push(tokens[i], tokens[i + 1]);
+      i += 2;
+    } else {
+      files.push(tokens[i]);
+      i += 1;
+    }
+  }
+  return files.filter((f): f is string => typeof f === "string" && f.length > 0);
+}
+
+/** Parses `git status --porcelain -z` output; renames and copies yield both paths. */
+export function parsePorcelainZ(output: string): string[] {
+  const tokens = output.split("\0").filter((t) => t.length > 0);
+  const files: string[] = [];
+  for (let i = 0; i < tokens.length; ) {
+    const entry = tokens[i];
+    i += 1;
+    const xy = entry.slice(0, 2);
+    files.push(entry.slice(3));
+    if (xy.includes("R") || xy.includes("C")) {
+      if (tokens[i]) files.push(tokens[i]);
+      i += 1;
+    }
+  }
+  return files.filter((f) => f.length > 0);
 }
 
 export async function inspectWorktreeDiff(
@@ -294,23 +401,29 @@ export async function inspectWorktreeDiff(
   forbiddenTouches: string[];
 }> {
   const runner = options.runner ?? defaultCommandRunner;
-  const diffRes = await runner(
+
+  // The base must be an ancestor of HEAD. After `workspace rebase`, the
+  // pre-rebase Renovate SHA is not, and diffing against it would report
+  // everything that landed on the default branch as agent edits.
+  const ancestorRes = await runner(
     "git",
-    ["diff", "--name-only", `${originalSha}..HEAD`],
+    ["merge-base", "--is-ancestor", originalSha, "HEAD"],
     { cwd: worktreeDir },
   );
-  const committed = assertCommandOk("git", ["diff", "--name-only"], diffRes)
-    .split("\n")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  if (ancestorRes.exitCode !== 0) {
+    throw new Error(
+      `--base-sha ${originalSha} is not an ancestor of HEAD in ${worktreeDir}. ` +
+        "After `workspace rebase`, pass the headSha it returned.",
+    );
+  }
 
-  const unstagedRes = await runner("git", ["status", "--porcelain", "-uall"], {
-    cwd: worktreeDir,
-  });
-  const uncommitted = assertCommandOk("git", ["status", "--porcelain"], unstagedRes)
-    .split("\n")
-    .map((line) => line.slice(3).trim())
-    .filter(Boolean);
+  const diffArgs = ["diff", "--name-status", "-z", "-M", `${originalSha}..HEAD`];
+  const diffRes = await runner("git", diffArgs, { cwd: worktreeDir });
+  const committed = parseNameStatusZ(assertCommandOk("git", diffArgs, diffRes));
+
+  const statusArgs = ["status", "--porcelain", "-z", "-uall"];
+  const statusRes = await runner("git", statusArgs, { cwd: worktreeDir });
+  const uncommitted = parsePorcelainZ(assertCommandOk("git", statusArgs, statusRes));
 
   const changedFiles = Array.from(new Set([...committed, ...uncommitted])).sort();
   const forbidPatterns = options.forbidPaths ?? [];

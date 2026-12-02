@@ -14,6 +14,11 @@ defaults. Customize it with an optional two-layer JSON config:
 > `verify` commands or `runtime_constraints`, but it **cannot** disable global
 > safety gates (`respect_stability_days`, `verify_pinned_action_age`,
 > `ignore_scripts`, `require_blind_verifier_on_edits`).
+>
+> The helpers read `.renovate-update-dependencies.json` from the repository
+> containing the current directory, and only when that repository is the one
+> being acted on (`--repo`). Run them from inside the target checkout for the
+> repo-local file to apply.
 
 ## Inspect & Validate
 
@@ -34,7 +39,7 @@ node {baseDir}/scripts/cli.ts config validate
     "prioritize_osv": true
   },
   "orchestration": {
-    "mode": "autonomous",
+    "mode": "dry-run",
     "max_parallel_repos": 3,
     "max_parallel_per_repo": 1,
     "ci_timeout_minutes": 30,

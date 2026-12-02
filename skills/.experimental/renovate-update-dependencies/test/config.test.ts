@@ -56,7 +56,7 @@ describe("loadConfig", () => {
   test("returns secure zero-config defaults when no file exists", () => {
     const dir = mkTemp();
     const cfg = loadConfig({ env: { XDG_CONFIG_HOME: dir } });
-    assert.equal(cfg.orchestration.mode, "autonomous");
+    assert.equal(cfg.orchestration.mode, "dry-run");
     assert.equal(cfg.policy.require_blind_verifier_on_edits, true);
     assert.equal(cfg.policy.respect_stability_days, true);
     assert.equal(cfg.policy.verify_pinned_action_age, true);

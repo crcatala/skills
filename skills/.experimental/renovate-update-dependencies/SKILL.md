@@ -41,9 +41,14 @@ stop; do not install system packages.
 | Mode | Flag | What It Does |
 | --- | --- | --- |
 | `plan-only` | `--plan-only` | Discovery, preflight, and read-only classification/research only. No edits, pushes, comments, or merges. |
-| `dry-run` | `--dry-run` | Full local loop in ephemeral worktrees (research, migration, local tests/proof, blind Verifier). Blocks all GitHub writes. |
+| `dry-run` *(default)* | `--dry-run` | Full local loop in ephemeral worktrees (research, migration, local tests/proof, blind Verifier). Blocks all GitHub writes. |
 | `pr-only` | `--mode pr-only` | Full loop including pushing verified commits and waiting for real GitHub CI; stops at `ready-for-human-merge`. |
-| `autonomous` *(default)* | `--mode autonomous` | Full end-to-end execution through `safe-merge` once all gates pass (still yields `ready-for-human-merge` when branch protection requires human approval). |
+| `autonomous` | `--mode autonomous` | Full end-to-end execution through `safe-merge` once all gates pass (still yields `ready-for-human-merge` when branch protection requires human approval). |
+
+The default stays `dry-run` until the worker and verifier playbooks exist
+(Phase 2). The mode recorded by `init-run` is binding: `safe-merge --run-dir`
+uses the more restrictive of the run's mode and its own flags. Every helper
+rejects unknown flags (exit 2), so a mistyped flag never weakens a gate.
 
 ## Safety Invariants (Non-Negotiable)
 
@@ -112,15 +117,19 @@ quick table):
      --phase researching --head-sha <sha> --message "Reviewing upstream changelog"
    ```
 
-   Inspect whether edits touched source/config/tests or any `forbid_paths`:
+   Inspect whether edits touched source/config/tests or any `forbid_paths`.
+   Pass the `headSha` returned by `workspace rebase` (or by `prepare` if you
+   did not rebase); a pre-rebase SHA is rejected. `--forbid` adds patterns to
+   the configured `forbid_paths`:
 
    ```bash
    node {baseDir}/scripts/cli.ts workspace diff-scope \
-     --worktree <path> --base-sha <originalSha> --repo <owner/repo>
+     --worktree <path> --base-sha <rebasedHeadSha> --repo <owner/repo>
    ```
 
 5. **Wait deterministically for SHA-pinned CI checks** (post-push grace window +
-   baseline CI subtraction + failing job log tails):
+   baseline CI subtraction + required checks of the target branch + failing job
+   log tails; a failed `renovate/artifacts` gate counts as a failure):
 
    ```bash
    node {baseDir}/scripts/cli.ts ci-wait \
@@ -128,7 +137,10 @@ quick table):
      --baseline-failing "<baseline-check-name>"
    ```
 
-6. **Execute safe merge (or dry-run / pr-only gate check)**:
+6. **Execute safe merge (or dry-run / pr-only gate check)**. It rejects a PR
+   with no reported checks (pass `--allow-no-checks` only for repos without
+   CI), missing required checks, a failed `renovate/artifacts` gate, or
+   mergeability GitHub has not computed yet:
 
    ```bash
    node {baseDir}/scripts/cli.ts safe-merge \
@@ -136,7 +148,8 @@ quick table):
      --run-dir <runDir> [--edited --verifier-approved-sha <sha>] [--dry-run]
    ```
 
-7. **Clean up ephemeral worktrees** when each PR finishes:
+7. **Clean up ephemeral worktrees** when each PR finishes (only paths inside
+   the worktree cache are accepted):
 
    ```bash
    node {baseDir}/scripts/cli.ts workspace cleanup \

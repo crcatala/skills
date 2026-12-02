@@ -7,7 +7,14 @@ import {
 } from "../lib/args.ts";
 import { loadConfig } from "../lib/config.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
-import { fetchFailingLogTails, fetchPrLiveStatus } from "../lib/github.ts";
+import { detectRepoFromCwd, repoRootForTarget } from "../lib/git.ts";
+import {
+  failingArtifactGates,
+  fetchFailingLogTails,
+  fetchPrLiveStatus,
+  missingRequiredChecks,
+  type PrLiveStatus,
+} from "../lib/github.ts";
 import type { CommandRunner, NormalizedCheck } from "../lib/types.ts";
 
 export interface CiWaitOptions {
@@ -21,6 +28,8 @@ export interface CiWaitOptions {
   pollSeconds?: number;
   timeoutMinutes?: number;
   tailLines?: number;
+  /** Consecutive failed status fetches tolerated before giving up (default 3). */
+  maxFetchErrors?: number;
   runner?: CommandRunner;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -44,6 +53,8 @@ export interface CiWaitResult {
   renovateGates: NormalizedCheck[];
   effectiveFailingChecks: NormalizedCheck[];
   effectivePendingChecks: NormalizedCheck[];
+  /** Required contexts of the target branch that have not reported yet. */
+  missingRequiredChecks: string[];
   failingLogs: Array<{ name: string; jobId?: string; url?: string; tail: string }>;
 }
 
@@ -60,15 +71,30 @@ export async function runCiWait(options: CiWaitOptions): Promise<CiWaitResult> {
   const tailLines = options.tailLines ?? 80;
   const respectStabilityDays = options.respectStabilityDays ?? true;
 
+  const maxFetchErrors = options.maxFetchErrors ?? 3;
+
   const startedAt = now();
   let polls = 0;
+  let fetchErrors = 0;
 
   while (true) {
     polls += 1;
-    const live = await fetchPrLiveStatus(options.repo, options.prNumber, {
-      baselineFailingChecks: options.baselineFailingChecks,
-      runner,
-    });
+    let live: PrLiveStatus;
+    try {
+      live = await fetchPrLiveStatus(options.repo, options.prNumber, {
+        baselineFailingChecks: options.baselineFailingChecks,
+        runner,
+      });
+      fetchErrors = 0;
+    } catch (err) {
+      // One flaky `gh` call should not abort a long poll; persistent errors still do.
+      fetchErrors += 1;
+      if (fetchErrors >= maxFetchErrors || now() - startedAt >= timeoutMs) {
+        throw err;
+      }
+      await sleep(pollMs);
+      continue;
+    }
     const elapsedMs = now() - startedAt;
     const elapsedSeconds = Math.round(elapsedMs / 1000);
 
@@ -85,6 +111,7 @@ export async function runCiWait(options: CiWaitOptions): Promise<CiWaitResult> {
         renovateGates: live.renovateGates,
         effectiveFailingChecks: [],
         effectivePendingChecks: [],
+        missingRequiredChecks: [],
         failingLogs: [],
       };
     }
@@ -102,6 +129,7 @@ export async function runCiWait(options: CiWaitOptions): Promise<CiWaitResult> {
         renovateGates: live.renovateGates,
         effectiveFailingChecks: [],
         effectivePendingChecks: [],
+        missingRequiredChecks: [],
         failingLogs: [],
       };
     }
@@ -126,14 +154,18 @@ export async function runCiWait(options: CiWaitOptions): Promise<CiWaitResult> {
         renovateGates: live.renovateGates,
         effectiveFailingChecks: [],
         effectivePendingChecks: [],
+        missingRequiredChecks: [],
         failingLogs: [],
       };
     }
 
-    const effectiveFailingChecks = live.checks.filter(
-      (c) => c.state === "fail" && !c.isBaselineFailure,
-    );
+    const effectiveFailingChecks = [
+      ...live.checks.filter((c) => c.state === "fail" && !c.isBaselineFailure),
+      // A failed `renovate/artifacts` gate means the lockfile update is broken.
+      ...failingArtifactGates(live.renovateGates),
+    ];
     const effectivePendingChecks = live.checks.filter((c) => c.state === "pending");
+    const missing = missingRequiredChecks(live.branchProtection, live.checks);
 
     // Wait through the post-push grace window if no real checks have registered yet.
     if (live.checks.length === 0 && elapsedMs < graceMs) {
@@ -161,11 +193,17 @@ export async function runCiWait(options: CiWaitOptions): Promise<CiWaitResult> {
         renovateGates: live.renovateGates,
         effectiveFailingChecks,
         effectivePendingChecks,
+        missingRequiredChecks: missing,
         failingLogs,
       };
     }
 
-    if (effectivePendingChecks.length === 0 && effectiveFailingChecks.length === 0) {
+    // Required checks that have not reported yet keep the wait going.
+    if (
+      effectivePendingChecks.length === 0 &&
+      effectiveFailingChecks.length === 0 &&
+      missing.length === 0
+    ) {
       if (
         live.checks.length > 0 ||
         options.allowNoChecks ||
@@ -183,6 +221,7 @@ export async function runCiWait(options: CiWaitOptions): Promise<CiWaitResult> {
           renovateGates: live.renovateGates,
           effectiveFailingChecks: [],
           effectivePendingChecks: [],
+          missingRequiredChecks: [],
           failingLogs: [],
         };
       }
@@ -210,6 +249,7 @@ export async function runCiWait(options: CiWaitOptions): Promise<CiWaitResult> {
         renovateGates: live.renovateGates,
         effectiveFailingChecks,
         effectivePendingChecks,
+        missingRequiredChecks: missing,
         failingLogs,
       };
     }
@@ -223,6 +263,16 @@ export async function cliCiWait(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
     booleanFlags: ["ignore-cooldown", "allow-no-checks", "help"],
     multiFlags: ["baseline-failing"],
+    valueFlags: [
+      "repo",
+      "pr",
+      "expected-sha",
+      "grace-seconds",
+      "poll-seconds",
+      "timeout-minutes",
+      "tail-lines",
+      "config",
+    ],
   });
 
   if (getBoolFlag(flags, "help")) {
@@ -251,9 +301,11 @@ export async function cliCiWait(argv: string[]): Promise<void> {
     throw new Error("ci-wait requires --repo, --pr, and --expected-sha");
   }
 
+  const detected = await detectRepoFromCwd(process.cwd());
   const cfg = loadConfig({
     configPath: getStringFlag(flags, "config"),
     repo,
+    repoRoot: repoRootForTarget(detected, repo),
     cliOverrides: {
       ...(getBoolFlag(flags, "ignore-cooldown") ? { ignoreCooldown: true } : {}),
     },

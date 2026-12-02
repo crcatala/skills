@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -360,6 +360,14 @@ describe("runDiscover", () => {
       if (cmd === "gh" && args[0] === "api" && args[1] === "graphql") {
         return { stdout: JSON.stringify(graphQlPayload), stderr: "", exitCode: 0 };
       }
+      if (
+        cmd === "gh" &&
+        args[0] === "api" &&
+        /^repos\/acme\/app\/pulls\/\d+\/files$/.test(args[1]) &&
+        args[1] !== "repos/acme/app/pulls/7/files"
+      ) {
+        return { stdout: "[]", stderr: "", exitCode: 0 };
+      }
       if (cmd === "gh" && args[0] === "api" && args[1] === "repos/acme/app/pulls/7/files") {
         return {
           stdout: JSON.stringify([
@@ -530,5 +538,144 @@ describe("runDiscover", () => {
     assert.deepEqual(result.scope.repos, ["acme/one", "acme/two"]);
     assert.equal(result.totals.actionable, 2);
     assert.equal(commitApiCalls, 1);
+  });
+
+  const renovatePr = (
+    number: number,
+    title: string,
+    rollup: Array<Record<string, unknown>> = [],
+  ) => ({
+    number,
+    title,
+    url: `https://github.com/acme/app/pull/${number}`,
+    body: "",
+    isDraft: false,
+    headRefName: `renovate/pr-${number}`,
+    baseRefName: "main",
+    headRefOid: String(number).repeat(40).slice(0, 40),
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    autoMergeRequest: { mergeMethod: "SQUASH" },
+    author: { login: "renovate" },
+    labels: { nodes: [] },
+    commits: {
+      nodes: [
+        {
+          commit: {
+            oid: String(number).repeat(40).slice(0, 40),
+            author: { user: { login: "renovate" }, name: "renovate[bot]" },
+            statusCheckRollup: { contexts: { nodes: rollup } },
+          },
+        },
+      ],
+    },
+    comments: { nodes: [] },
+  });
+
+  const repoPayload = (prs: unknown[]) =>
+    JSON.stringify({
+      data: {
+        repository: {
+          nameWithOwner: "acme/app",
+          defaultBranchRef: {
+            name: "main",
+            target: { oid: "base", statusCheckRollup: { contexts: { nodes: [] } } },
+            branchProtectionRule: null,
+          },
+          pullRequests: { nodes: prs },
+        },
+      },
+    });
+
+  test("checks Action age on every PR and fails closed when files cannot be read", async () => {
+    const young = "b".repeat(40);
+    const payload = repoPayload([
+      // Third-party Action bump whose title/branch/body never mention github-actions.
+      renovatePr(1, "chore(deps): update astral-sh/setup-uv action to v6"),
+      // File listing fails: the age is unverified, so it must not pass.
+      renovatePr(2, "chore(deps): update dependency left-pad to v2"),
+    ]);
+    const runner: CommandRunner = async (cmd, args) => {
+      if (cmd === "git") return { stdout: "", stderr: "not a git repo", exitCode: 128 };
+      if (args[1] === "graphql") return { stdout: payload, stderr: "", exitCode: 0 };
+      if (args[1] === "repos/acme/app/pulls/1/files") {
+        return {
+          stdout: JSON.stringify([
+            {
+              filename: ".github/workflows/ci.yml",
+              patch: `+      - uses: astral-sh/setup-uv@${young} # v6`,
+            },
+          ]),
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      if (args[1] === "repos/acme/app/pulls/2/files") {
+        return { stdout: "", stderr: "HTTP 403: rate limited", exitCode: 1 };
+      }
+      if (args[1] === `repos/astral-sh/setup-uv/commits/${young}`) {
+        return { stdout: "2026-12-01T00:00:00Z\n", stderr: "", exitCode: 0 };
+      }
+      throw new Error(`Unexpected command: ${cmd} ${args.join(" ")}`);
+    };
+
+    const result = await runDiscover({
+      repo: "acme/app",
+      env: { XDG_CONFIG_HOME: mkTemp(), RENOVATE_UPDATE_DEPENDENCIES_STATE_DIR: mkTemp() },
+      runner,
+      now: new Date("2026-12-02T10:00:00Z"),
+    });
+    const [pr1, pr2] = result.repos[0].prs;
+    assert.equal(pr1.skipReason, "action-age");
+    assert.equal(pr1.actionAgeFindings[0].actionRepo, "astral-sh/setup-uv");
+    assert.equal(pr2.skipReason, "action-age");
+    assert.match(pr2.actionAgeFindings[0].error ?? "", /Unable to list pull request files/);
+  });
+
+  test("treats a failed renovate/artifacts gate as a failing check", async () => {
+    const payload = repoPayload([
+      renovatePr(3, "chore(deps): update dependency left-pad to v2", [
+        { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" },
+        { __typename: "StatusContext", context: "renovate/artifacts", state: "FAILURE" },
+      ]),
+    ]);
+    const runner: CommandRunner = async (cmd, args) => {
+      if (cmd === "git") return { stdout: "", stderr: "not a git repo", exitCode: 128 };
+      if (args[1] === "graphql") return { stdout: payload, stderr: "", exitCode: 0 };
+      if (args[1]?.endsWith("/files")) return { stdout: "[]", stderr: "", exitCode: 0 };
+      throw new Error(`Unexpected command: ${cmd} ${args.join(" ")}`);
+    };
+    const result = await runDiscover({
+      repo: "acme/app",
+      env: { XDG_CONFIG_HOME: mkTemp(), RENOVATE_UPDATE_DEPENDENCIES_STATE_DIR: mkTemp() },
+      runner,
+    });
+    const pr = result.repos[0].prs[0];
+    // Automerge is armed, but the broken artifacts gate keeps the PR actionable.
+    assert.equal(pr.skipReason, null);
+    assert.deepEqual(
+      pr.effectiveFailingChecks.map((c) => c.name),
+      ["renovate/artifacts"],
+    );
+  });
+
+  test("never falls back to a fleet scan without an explicit flag", async () => {
+    const cfgDir = mkTemp();
+    mkdirSync(join(cfgDir, "renovate-update-dependencies"), { recursive: true });
+    writeFileSync(
+      join(cfgDir, "renovate-update-dependencies", "config.json"),
+      JSON.stringify({ scope: { default_owner: "acme" } }),
+    );
+    const runner: CommandRunner = async (cmd, args) => {
+      if (cmd === "git") return { stdout: "", stderr: "not a git repo", exitCode: 128 };
+      throw new Error(`Unexpected command: ${cmd} ${args.join(" ")}`);
+    };
+    await assert.rejects(
+      runDiscover({
+        env: { XDG_CONFIG_HOME: cfgDir, RENOVATE_UPDATE_DEPENDENCIES_STATE_DIR: mkTemp() },
+        runner,
+      }),
+      /no --repo, --repos, --owner, or --all/,
+    );
   });
 });

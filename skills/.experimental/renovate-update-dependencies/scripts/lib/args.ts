@@ -1,3 +1,11 @@
+/** Raised for invalid command-line usage; the CLI exits with status 2. */
+export class UsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UsageError";
+  }
+}
+
 export interface ParsedArgs {
   positionals: string[];
   flags: Record<string, string | boolean | string[]>;
@@ -10,16 +18,29 @@ export interface ParsedArgs {
  * - boolean `--flag` and `--no-flag`
  * - repeated flags (collected as string[] when listed in `multiFlags`)
  * - `--` sentinel to stop flag parsing
+ *
+ * When `valueFlags` is given, parsing is strict: every flag must be listed in
+ * `booleanFlags`, `multiFlags` or `valueFlags`, and value flags must have a
+ * value. Anything else throws a `UsageError`, so a mistyped safety flag (for
+ * example `--dry_run`) can never be silently ignored.
  */
 export function parseArgs(
   argv: string[],
   options: {
     booleanFlags?: Iterable<string>;
     multiFlags?: Iterable<string>;
+    valueFlags?: Iterable<string>;
   } = {},
 ): ParsedArgs {
   const booleans = new Set(options.booleanFlags ?? []);
   const multi = new Set(options.multiFlags ?? []);
+  const strict = options.valueFlags !== undefined;
+  const values = new Set(options.valueFlags ?? []);
+  const assertKnown = (key: string): void => {
+    if (strict && !booleans.has(key) && !multi.has(key) && !values.has(key)) {
+      throw new UsageError(`Unknown option --${key}`);
+    }
+  };
   const positionals: string[] = [];
   const flags: Record<string, string | boolean | string[]> = {};
 
@@ -54,6 +75,7 @@ export function parseArgs(
     if (eqIndex !== -1) {
       const key = token.slice(2, eqIndex);
       const val = token.slice(eqIndex + 1);
+      assertKnown(key);
       if (booleans.has(key)) {
         flags[key] = val !== "false" && val !== "0";
       } else if (multi.has(key)) {
@@ -73,9 +95,11 @@ export function parseArgs(
       flags[rawKey] = true;
       continue;
     }
+    assertKnown(rawKey);
 
     const next = argv[i + 1];
     if (next === undefined || next.startsWith("--")) {
+      if (strict) throw new UsageError(`Option --${rawKey} requires a value`);
       flags[rawKey] = true;
       continue;
     }

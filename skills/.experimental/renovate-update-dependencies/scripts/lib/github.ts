@@ -5,6 +5,7 @@ import type {
   ActionAgeFinding,
   BranchProtectionInfo,
   CheckState,
+  CommandResult,
   CommandRunner,
   DiscoveredPr,
   DiscoveredRepoSummary,
@@ -149,10 +150,80 @@ export function normalizeStatusRollup(
       isRenovateGate: isGate,
       isBaselineFailure: !isGate && mapped.state === "fail" && baseline.has(name),
     };
-    byName.set(name, check);
+    // Several checks can share a name (e.g. a `test` job in two workflows).
+    // Keep the worst state so one green run never hides a red one.
+    const existing = byName.get(name);
+    if (!existing || CHECK_STATE_SEVERITY[check.state] > CHECK_STATE_SEVERITY[existing.state]) {
+      byName.set(name, check);
+    }
   }
 
   return Array.from(byName.values());
+}
+
+const CHECK_STATE_SEVERITY: Record<CheckState, number> = {
+  pass: 0,
+  neutral: 0,
+  skipped: 0,
+  pending: 1,
+  fail: 2,
+};
+
+/**
+ * Renovate gates that signal a broken update rather than a waiting period:
+ * a failing `renovate/artifacts` means the lockfile or artifact update failed.
+ */
+export function failingArtifactGates(gates: NormalizedCheck[]): NormalizedCheck[] {
+  return gates.filter((g) => {
+    const lower = g.name.toLowerCase();
+    return (
+      (lower === "renovate/artifacts" || lower.startsWith("renovate/artifacts/")) &&
+      g.state === "fail"
+    );
+  });
+}
+
+/** Required status contexts of the target branch that have not reported on the PR. */
+export function missingRequiredChecks(
+  branchProtection: BranchProtectionInfo,
+  reported: NormalizedCheck[],
+): string[] {
+  if (!branchProtection.requiresStatusChecks) return [];
+  const names = new Set(reported.map((c) => c.name));
+  return branchProtection.requiredStatusCheckContexts.filter((ctx) => !names.has(ctx));
+}
+
+/** Runs a `gh` command, retrying once on transient network/server errors. */
+async function runGhWithRetry(
+  runner: CommandRunner,
+  args: string[],
+): Promise<CommandResult> {
+  const res = await runner("gh", args);
+  if (res.exitCode !== 0 && /HTTP 50[0234]|timeout|EOF|connection reset/i.test(res.stderr)) {
+    return runner("gh", args);
+  }
+  return res;
+}
+
+interface RawBranchProtection {
+  requiresApprovingReviews?: boolean;
+  requiredApprovingReviewCount?: number;
+  requiresCommitSignatures?: boolean;
+  requiresStatusChecks?: boolean;
+  requiredStatusCheckContexts?: string[];
+}
+
+function toBranchProtection(
+  bpRaw: RawBranchProtection | null | undefined,
+): BranchProtectionInfo {
+  return {
+    requiresApprovingReviews: Boolean(bpRaw?.requiresApprovingReviews),
+    requiredApprovingReviewCount: bpRaw?.requiredApprovingReviewCount ?? 0,
+    requiresCommitSignatures: Boolean(bpRaw?.requiresCommitSignatures),
+    requiresStatusChecks: Boolean(bpRaw?.requiresStatusChecks),
+    requiredStatusCheckContexts: bpRaw?.requiredStatusCheckContexts ?? [],
+    isProtected: Boolean(bpRaw),
+  };
 }
 
 export function classifyPr(input: {
@@ -291,18 +362,38 @@ export async function verifyPinnedActionAges(
   const now = options.now ?? new Date();
   const commitDateCache = options.commitDateCache ?? new Map<string, Promise<string | null>>();
 
-  const filesRes = await runner("gh", [
+  // If the changed files cannot be read, the age check is unverified, not
+  // passed: report a failing finding so the PR is skipped as `action-age`.
+  const unverified = (error: string): ActionAgeFinding[] => [
+    {
+      workflowPath: "",
+      uses: "(pull request files)",
+      actionRepo: "",
+      sha: "",
+      minAgeDays,
+      meetsAge: false,
+      error,
+    },
+  ];
+
+  const filesRes = await runGhWithRetry(runner, [
     "api",
     `repos/${repo}/pulls/${prNumber}/files`,
     "--paginate",
   ]);
-  if (filesRes.exitCode !== 0) return [];
+  if (filesRes.exitCode !== 0) {
+    return unverified(
+      `Unable to list pull request files: ${(filesRes.stderr || `exit ${filesRes.exitCode}`).trim()}`,
+    );
+  }
 
   let files: Array<{ filename?: string; patch?: string }> = [];
   try {
-    files = JSON.parse(filesRes.stdout);
-  } catch {
-    return [];
+    const parsed = JSON.parse(filesRes.stdout);
+    if (!Array.isArray(parsed)) throw new Error("expected a JSON array");
+    files = parsed;
+  } catch (err) {
+    return unverified(`Unable to parse pull request files: ${(err as Error).message}`);
   }
 
   const pinnedRefs = files
@@ -455,6 +546,15 @@ query($owner: String!, $name: String!) {
         isDraft
         headRefName
         baseRefName
+        baseRef {
+          branchProtectionRule {
+            requiresApprovingReviews
+            requiredApprovingReviewCount
+            requiresCommitSignatures
+            requiresStatusChecks
+            requiredStatusCheckContexts
+          }
+        }
         headRefOid
         mergeable
         mergeStateStatus
@@ -544,6 +644,7 @@ interface GraphQlRepoResponse {
           isDraft: boolean;
           headRefName: string;
           baseRefName: string;
+          baseRef?: { branchProtectionRule?: RawBranchProtection | null } | null;
           headRefOid: string;
           mergeable: string;
           mergeStateStatus: string;
@@ -603,10 +704,7 @@ export async function discoverRepoPrs(
     "-F",
     `name=${name}`,
   ];
-  let res = await runner("gh", ghArgs);
-  if (res.exitCode !== 0 && /HTTP 50[234]|timeout|EOF/i.test(res.stderr)) {
-    res = await runner("gh", ghArgs);
-  }
+  const res = await runGhWithRetry(runner, ghArgs);
   const stdout = assertCommandOk("gh", ["api", "graphql"], res);
   const payload = JSON.parse(stdout) as GraphQlRepoResponse;
   if (payload.errors?.length && !payload.data?.repository) {
@@ -627,15 +725,9 @@ export async function discoverRepoPrs(
     .filter((c) => !c.isRenovateGate && c.state === "fail")
     .map((c) => c.name);
 
-  const bpRaw = repository.defaultBranchRef?.branchProtectionRule;
-  const branchProtection: BranchProtectionInfo = {
-    requiresApprovingReviews: Boolean(bpRaw?.requiresApprovingReviews),
-    requiredApprovingReviewCount: bpRaw?.requiredApprovingReviewCount ?? 0,
-    requiresCommitSignatures: Boolean(bpRaw?.requiresCommitSignatures),
-    requiresStatusChecks: Boolean(bpRaw?.requiresStatusChecks),
-    requiredStatusCheckContexts: bpRaw?.requiredStatusCheckContexts ?? [],
-    isProtected: Boolean(bpRaw),
-  };
+  const branchProtection = toBranchProtection(
+    repository.defaultBranchRef?.branchProtectionRule,
+  );
 
   const prs: DiscoveredPr[] = [];
   for (const node of repository.pullRequests?.nodes ?? []) {
@@ -652,9 +744,16 @@ export async function discoverRepoPrs(
     );
     const renovateGates = allChecks.filter((c) => c.isRenovateGate);
     const ciChecks = allChecks.filter((c) => !c.isRenovateGate);
-    const effectiveFailingChecks = ciChecks.filter(
-      (c) => c.state === "fail" && !c.isBaselineFailure,
-    );
+    // A failed `renovate/artifacts` gate is a real failure (broken lockfile update).
+    const effectiveFailingChecks = [
+      ...ciChecks.filter((c) => c.state === "fail" && !c.isBaselineFailure),
+      ...failingArtifactGates(renovateGates),
+    ];
+    // Protection of the branch this PR targets (Renovate may use baseBranches).
+    const prProtection =
+      node.baseRefName && node.baseRefName !== defaultBranch
+        ? toBranchProtection(node.baseRef?.branchProtectionRule)
+        : branchProtection;
     const effectivePendingChecks = ciChecks.filter((c) => c.state === "pending");
 
     const hasExternalCommits = commitNodes.some((c) => {
@@ -704,14 +803,10 @@ export async function discoverRepoPrs(
       }
     }
 
-    // Check commit ages on SHA-pinned GitHub Actions when PR looks like an Actions bump.
+    // Check commit ages on SHA-pinned GitHub Actions. Always read the changed
+    // files: title/branch heuristics miss third-party Action bumps.
     let actionAgeFindings: ActionAgeFinding[] = [];
-    const touchesActionsHint =
-      options.verifyPinnedActionAge &&
-      (/github.?actions/i.test(node.title) ||
-        /github-actions/i.test(node.headRefName) ||
-        /actions\//i.test(node.body ?? ""));
-    if (touchesActionsHint) {
+    if (options.verifyPinnedActionAge) {
       actionAgeFindings = await verifyPinnedActionAges(
         repo,
         node.number,
@@ -738,9 +833,9 @@ export async function discoverRepoPrs(
     });
 
     const requiresHumanMerge =
-      (branchProtection.requiresApprovingReviews &&
-        branchProtection.requiredApprovingReviewCount > 0) ||
-      branchProtection.requiresCommitSignatures ||
+      (prProtection.requiresApprovingReviews &&
+        prProtection.requiredApprovingReviewCount > 0) ||
+      prProtection.requiresCommitSignatures ||
       node.mergeStateStatus === "BLOCKED";
 
     prs.push({
@@ -765,7 +860,7 @@ export async function discoverRepoPrs(
       effectiveFailingChecks,
       effectivePendingChecks,
       actionAgeFindings,
-      branchProtection,
+      branchProtection: prProtection,
       skipReason,
       holdMarker,
       requiresHumanMerge,
@@ -888,19 +983,20 @@ export async function listOwnerRepos(
 const PR_STATUS_QUERY = `
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
-    defaultBranchRef {
-      branchProtectionRule {
-        requiresApprovingReviews
-        requiredApprovingReviewCount
-        requiresCommitSignatures
-        requiresStatusChecks
-        requiredStatusCheckContexts
-      }
-    }
     pullRequest(number: $number) {
       number
       state
       isDraft
+      baseRefName
+      baseRef {
+        branchProtectionRule {
+          requiresApprovingReviews
+          requiredApprovingReviewCount
+          requiresCommitSignatures
+          requiresStatusChecks
+          requiredStatusCheckContexts
+        }
+      }
       headRefOid
       mergeable
       mergeStateStatus
@@ -937,6 +1033,7 @@ query($owner: String!, $name: String!, $number: Int!) {
 
 export interface PrLiveStatus {
   state: string;
+  baseRef: string;
   isDraft: boolean;
   headSha: string;
   mergeable: string;
@@ -956,7 +1053,7 @@ export async function fetchPrLiveStatus(
 ): Promise<PrLiveStatus> {
   const runner = options.runner ?? defaultCommandRunner;
   const [owner, name] = repo.split("/");
-  const res = await runner("gh", [
+  const res = await runGhWithRetry(runner, [
     "api",
     "graphql",
     "-f",
@@ -972,18 +1069,11 @@ export async function fetchPrLiveStatus(
   const parsed = JSON.parse(stdout) as {
     data?: {
       repository?: {
-        defaultBranchRef?: {
-          branchProtectionRule?: {
-            requiresApprovingReviews?: boolean;
-            requiredApprovingReviewCount?: number;
-            requiresCommitSignatures?: boolean;
-            requiresStatusChecks?: boolean;
-            requiredStatusCheckContexts?: string[];
-          } | null;
-        } | null;
         pullRequest?: {
           state: string;
           isDraft: boolean;
+          baseRefName: string;
+          baseRef?: { branchProtectionRule?: RawBranchProtection | null } | null;
           headRefOid: string;
           mergeable: string;
           mergeStateStatus: string;
@@ -1000,8 +1090,15 @@ export async function fetchPrLiveStatus(
         } | null;
       } | null;
     };
+    errors?: Array<{ message: string }>;
   };
 
+  // Partial GraphQL data can omit checks; never decide a merge on it.
+  if (parsed.errors?.length) {
+    throw new Error(
+      `GitHub GraphQL error for ${repo}#${prNumber}: ${parsed.errors.map((e) => e.message).join("; ")}`,
+    );
+  }
   const pr = parsed.data?.repository?.pullRequest;
   if (!pr) {
     throw new Error(`Pull request ${repo}#${prNumber} not found`);
@@ -1014,18 +1111,12 @@ export async function fetchPrLiveStatus(
     options.baselineFailingChecks ?? [],
   );
 
-  const bpRaw = parsed.data?.repository?.defaultBranchRef?.branchProtectionRule;
-  const branchProtection: BranchProtectionInfo = {
-    requiresApprovingReviews: Boolean(bpRaw?.requiresApprovingReviews),
-    requiredApprovingReviewCount: bpRaw?.requiredApprovingReviewCount ?? 0,
-    requiresCommitSignatures: Boolean(bpRaw?.requiresCommitSignatures),
-    requiresStatusChecks: Boolean(bpRaw?.requiresStatusChecks),
-    requiredStatusCheckContexts: bpRaw?.requiredStatusCheckContexts ?? [],
-    isProtected: Boolean(bpRaw),
-  };
+  // Protection of the PR's target branch, not the repository default branch.
+  const branchProtection = toBranchProtection(pr.baseRef?.branchProtectionRule);
 
   return {
     state: pr.state,
+    baseRef: pr.baseRefName,
     isDraft: pr.isDraft,
     headSha: pr.headRefOid,
     mergeable: pr.mergeable,

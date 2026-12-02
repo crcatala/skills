@@ -43,7 +43,7 @@ export function createDefaultConfig(): SkillConfig {
       prioritize_osv: true,
     },
     orchestration: {
-      mode: "autonomous",
+      mode: "dry-run",
       max_parallel_repos: 3,
       max_parallel_per_repo: 1,
       ci_timeout_minutes: 30,

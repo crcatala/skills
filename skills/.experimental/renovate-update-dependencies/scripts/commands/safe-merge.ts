@@ -8,12 +8,15 @@ import {
 } from "../lib/args.ts";
 import { loadConfig, shouldPostCommentForOutcome } from "../lib/config.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
+import { detectRepoFromCwd, repoRootForTarget } from "../lib/git.ts";
 import {
+  failingArtifactGates,
   fetchPrLiveStatus,
   mergePrWithShaPin,
+  missingRequiredChecks,
   postPrComment,
 } from "../lib/github.ts";
-import { readPrState, upsertPrState } from "../lib/state.ts";
+import { readPrState, readRunMeta, upsertPrState } from "../lib/state.ts";
 import type {
   CommandRunner,
   CommentPolicy,
@@ -32,6 +35,8 @@ export interface SafeMergeOptions {
   verifierApprovedSha?: string | null;
   respectStabilityDays: boolean;
   baselineFailingChecks?: string[];
+  /** Allow merging when the head commit reports no checks at all. */
+  allowNoChecks?: boolean;
   postComments: CommentPolicy;
   attachProof: boolean;
   commentBody?: string;
@@ -55,12 +60,45 @@ export interface SafeMergeResult {
   observedHeadSha?: string;
   commentPosted: boolean;
   mergeStrategy: MergeStrategy;
+  /** Effective mode after applying the run's recorded mode. */
+  mode: ExecutionMode;
+}
+
+const MODE_RESTRICTIVENESS: Record<ExecutionMode, number> = {
+  "plan-only": 0,
+  "dry-run": 1,
+  "pr-only": 2,
+  autonomous: 3,
+};
+
+/** The more restrictive of two execution modes. */
+export function mostRestrictiveMode(a: ExecutionMode, b: ExecutionMode): ExecutionMode {
+  return MODE_RESTRICTIVENESS[a] <= MODE_RESTRICTIVENESS[b] ? a : b;
 }
 
 export async function runSafeMerge(
-  options: SafeMergeOptions,
+  rawOptions: SafeMergeOptions,
 ): Promise<SafeMergeResult> {
-  const runner = options.runner ?? defaultCommandRunner;
+  const runner = rawOptions.runner ?? defaultCommandRunner;
+
+  // The run's recorded mode is binding: a dry-run started with
+  // `init-run --mode dry-run` stays a dry-run even if this call omits --dry-run.
+  let mode = rawOptions.mode;
+  if (rawOptions.runDir) {
+    const meta = readRunMeta(rawOptions.runDir);
+    if (!meta) {
+      throw new Error(`No run.json found in run directory ${rawOptions.runDir}`);
+    }
+    mode = mostRestrictiveMode(mode, meta.mode);
+  }
+  const options: SafeMergeOptions = { ...rawOptions, mode };
+  const base = {
+    repo: options.repo,
+    prNumber: options.prNumber,
+    expectedHeadSha: options.expectedHeadSha,
+    mergeStrategy: options.mergeStrategy,
+    mode,
+  };
 
   if (options.mode === "plan-only") {
     return {
@@ -71,6 +109,7 @@ export async function runSafeMerge(
       expectedHeadSha: options.expectedHeadSha,
       commentPosted: false,
       mergeStrategy: options.mergeStrategy,
+      mode,
     };
   }
 
@@ -101,6 +140,7 @@ export async function runSafeMerge(
       expectedHeadSha: options.expectedHeadSha,
       commentPosted: false,
       mergeStrategy: options.mergeStrategy,
+      mode,
     };
   }
 
@@ -115,6 +155,7 @@ export async function runSafeMerge(
       expectedHeadSha: options.expectedHeadSha,
       commentPosted: false,
       mergeStrategy: options.mergeStrategy,
+      mode,
     };
   }
 
@@ -134,6 +175,7 @@ export async function runSafeMerge(
       observedHeadSha: live.headSha,
       commentPosted: false,
       mergeStrategy: options.mergeStrategy,
+      mode,
     };
   }
 
@@ -147,6 +189,7 @@ export async function runSafeMerge(
       observedHeadSha: live.headSha,
       commentPosted: false,
       mergeStrategy: options.mergeStrategy,
+      mode,
     };
   }
 
@@ -160,6 +203,7 @@ export async function runSafeMerge(
       observedHeadSha: live.headSha,
       commentPosted: false,
       mergeStrategy: options.mergeStrategy,
+      mode,
     };
   }
 
@@ -177,8 +221,26 @@ export async function runSafeMerge(
         observedHeadSha: live.headSha,
         commentPosted: false,
         mergeStrategy: options.mergeStrategy,
+        mode,
       };
     }
+  }
+
+  const reject = (reason: string): SafeMergeResult => ({
+    ...base,
+    action: "rejected",
+    reason,
+    observedHeadSha: live.headSha,
+    commentPosted: false,
+  });
+
+  // A failed `renovate/artifacts` gate means Renovate could not update the
+  // lockfile/artifacts; the PR is broken even if the rest of CI is green.
+  const brokenArtifacts = failingArtifactGates(live.renovateGates);
+  if (brokenArtifacts.length > 0) {
+    return reject(
+      `Renovate artifact update failed: ${brokenArtifacts.map((g) => g.name).join(", ")}.`,
+    );
   }
 
   const failing = live.checks.filter(
@@ -195,6 +257,7 @@ export async function runSafeMerge(
       observedHeadSha: live.headSha,
       commentPosted: false,
       mergeStrategy: options.mergeStrategy,
+      mode,
     };
   }
   if (pending.length > 0) {
@@ -207,7 +270,24 @@ export async function runSafeMerge(
       observedHeadSha: live.headSha,
       commentPosted: false,
       mergeStrategy: options.mergeStrategy,
+      mode,
     };
+  }
+  // No checks at all usually means CI has not registered yet (right after a
+  // push); merging then would skip CI entirely.
+  if (live.checks.length === 0 && !options.allowNoChecks) {
+    return reject(
+      "No CI checks reported on the head commit; wait for CI (ci-wait) or pass --allow-no-checks.",
+    );
+  }
+  const missing = missingRequiredChecks(live.branchProtection, live.checks);
+  if (missing.length > 0) {
+    return reject(
+      `Required checks on ${live.baseRef} have not reported: ${missing.join(", ")}.`,
+    );
+  }
+  if (live.mergeable === "UNKNOWN") {
+    return reject("GitHub has not computed mergeability yet (mergeable=UNKNOWN); retry shortly.");
   }
   if (live.mergeable === "CONFLICTING" || live.mergeStateStatus === "DIRTY") {
     return {
@@ -219,6 +299,7 @@ export async function runSafeMerge(
       observedHeadSha: live.headSha,
       commentPosted: false,
       mergeStrategy: options.mergeStrategy,
+      mode,
     };
   }
 
@@ -277,6 +358,7 @@ export async function runSafeMerge(
       observedHeadSha: live.headSha,
       commentPosted,
       mergeStrategy: options.mergeStrategy,
+      mode,
     };
   }
 
@@ -306,6 +388,7 @@ export async function runSafeMerge(
     observedHeadSha: live.headSha,
     commentPosted,
     mergeStrategy: options.mergeStrategy,
+    mode,
   };
 }
 
@@ -316,9 +399,22 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
       "dry-run",
       "plan-only",
       "ignore-cooldown",
+      "allow-no-checks",
       "help",
     ],
     multiFlags: ["baseline-failing", "attach"],
+    valueFlags: [
+      "repo",
+      "pr",
+      "expected-sha",
+      "mode",
+      "verifier-approved-sha",
+      "merge-strategy",
+      "post-comments",
+      "comment-file",
+      "run-dir",
+      "config",
+    ],
   });
 
   if (getBoolFlag(flags, "help")) {
@@ -337,7 +433,8 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
         "  --comment-file <path>           Markdown summary file for optional PR comment",
         "  --attach <path>                 Proof file to attach via gh pr comment --attach (repeatable)",
         "  --baseline-failing <name>       Baseline failing check to subtract (repeatable)",
-        "  --run-dir <path>                Run directory to read/update state.json",
+        "  --run-dir <path>                Run directory; its recorded mode applies if more restrictive",
+        "  --allow-no-checks               Allow merging when the head commit reports no checks",
         "  --ignore-cooldown               Bypass renovate/stability-days check",
         "  --config <path>                 Explicit config JSON path",
       ].join("\n"),
@@ -358,9 +455,11 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
       ? "dry-run"
       : (getStringFlag(flags, "mode") as ExecutionMode | undefined);
 
+  const detected = await detectRepoFromCwd(process.cwd());
   const cfg = loadConfig({
     configPath: getStringFlag(flags, "config"),
     repo,
+    repoRoot: repoRootForTarget(detected, repo),
     cliOverrides: {
       ...(modeFlag ? { mode: modeFlag } : {}),
       ...(getStringFlag(flags, "merge-strategy")
@@ -393,6 +492,7 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
     verifierApprovedSha: getStringFlag(flags, "verifier-approved-sha") ?? null,
     respectStabilityDays: cfg.policy.respect_stability_days,
     baselineFailingChecks: getListFlag(flags, "baseline-failing"),
+    allowNoChecks: getBoolFlag(flags, "allow-no-checks") ?? false,
     postComments: cfg.github.post_comments,
     attachProof: cfg.github.attach_proof,
     commentBody,

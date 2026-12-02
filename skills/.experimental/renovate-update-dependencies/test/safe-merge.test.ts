@@ -22,28 +22,32 @@ const SHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 function makePrStatus(overrides: {
   headSha?: string;
   state?: string;
+  mergeable?: string;
   mergeStateStatus?: string;
   requiresApprovingReviews?: boolean;
+  requiredChecks?: string[] | null;
   checks?: Array<Record<string, unknown>>;
 } = {}) {
+  const required = overrides.requiredChecks === undefined ? ["test"] : overrides.requiredChecks;
   return JSON.stringify({
     data: {
       repository: {
-        defaultBranchRef: {
-          branchProtectionRule: {
-            requiresApprovingReviews: overrides.requiresApprovingReviews ?? false,
-            requiredApprovingReviewCount: overrides.requiresApprovingReviews ? 1 : 0,
-            requiresCommitSignatures: false,
-            requiresStatusChecks: true,
-            requiredStatusCheckContexts: ["test"],
-          },
-        },
         pullRequest: {
           number: 5,
           state: overrides.state ?? "OPEN",
           isDraft: false,
+          baseRefName: "main",
+          baseRef: {
+            branchProtectionRule: {
+              requiresApprovingReviews: overrides.requiresApprovingReviews ?? false,
+              requiredApprovingReviewCount: overrides.requiresApprovingReviews ? 1 : 0,
+              requiresCommitSignatures: false,
+              requiresStatusChecks: required !== null,
+              requiredStatusCheckContexts: required ?? [],
+            },
+          },
           headRefOid: overrides.headSha ?? SHA,
-          mergeable: "MERGEABLE",
+          mergeable: overrides.mergeable ?? "MERGEABLE",
           mergeStateStatus: overrides.mergeStateStatus ?? "CLEAN",
           commits: {
             nodes: [
@@ -71,6 +75,37 @@ function makePrStatus(overrides: {
     },
   });
 }
+
+const baseOptions = {
+  repo: "acme/app",
+  prNumber: 5,
+  expectedHeadSha: SHA,
+  mode: "autonomous" as const,
+  mergeStrategy: "squash" as const,
+  edited: false,
+  requireBlindVerifierOnEdits: true,
+  respectStabilityDays: true,
+  postComments: "never" as const,
+  attachProof: true,
+};
+
+/** Runner that serves a PR status payload and records whether a merge was attempted. */
+function statusRunner(payload: string): { runner: CommandRunner; merged: () => boolean } {
+  let mergeCalled = false;
+  const runner: CommandRunner = async (_cmd, args) => {
+    if (args[0] === "api") return { stdout: payload, stderr: "", exitCode: 0 };
+    if (args[0] === "pr" && args[1] === "merge") mergeCalled = true;
+    return { stdout: "", stderr: "", exitCode: 0 };
+  };
+  return { runner, merged: () => mergeCalled };
+}
+
+const checkRun = (name: string, conclusion: string, status = "COMPLETED") => ({
+  __typename: "CheckRun",
+  name,
+  status,
+  conclusion,
+});
 
 describe("runSafeMerge", () => {
   test("blocks immediately in plan-only mode with zero GitHub calls", async () => {
@@ -274,5 +309,106 @@ describe("runSafeMerge", () => {
     assert.ok(mergeCall.includes(SHA));
 
     assert.equal(readPrState(runDir, "acme/app", 5)?.phase, "migrated-merged");
+  });
+
+  test("the run's recorded dry-run mode is binding even when the call says autonomous", async () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({
+      stateRoot,
+      mode: "dry-run",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 5,
+    });
+    const { runner, merged } = statusRunner(makePrStatus());
+    const res = await runSafeMerge({ ...baseOptions, runDir, runner });
+    assert.equal(res.action, "dry-run-verified");
+    assert.equal(res.mode, "dry-run");
+    assert.equal(merged(), false);
+  });
+
+  test("refuses a --run-dir without run.json", async () => {
+    const { runner } = statusRunner(makePrStatus());
+    await assert.rejects(
+      runSafeMerge({ ...baseOptions, runDir: mkTemp(), runner }),
+      /No run\.json/,
+    );
+  });
+
+  test("rejects failing and pending CI checks", async () => {
+    for (const [conclusion, status, pattern] of [
+      ["FAILURE", "COMPLETED", /Failing CI checks: test/],
+      ["", "IN_PROGRESS", /Pending CI checks: test/],
+    ] as const) {
+      const { runner, merged } = statusRunner(
+        makePrStatus({ checks: [checkRun("test", conclusion, status)] }),
+      );
+      const res = await runSafeMerge({ ...baseOptions, runner });
+      assert.equal(res.action, "rejected");
+      assert.match(res.reason ?? "", pattern);
+      assert.equal(merged(), false);
+    }
+  });
+
+  test("a failing check is not hidden by a passing check with the same name", async () => {
+    const { runner, merged } = statusRunner(
+      makePrStatus({
+        checks: [checkRun("test", "FAILURE"), checkRun("test", "SUCCESS")],
+      }),
+    );
+    const res = await runSafeMerge({ ...baseOptions, runner });
+    assert.equal(res.action, "rejected");
+    assert.match(res.reason ?? "", /Failing CI checks: test/);
+    assert.equal(merged(), false);
+  });
+
+  test("rejects when no checks reported, unless explicitly allowed", async () => {
+    const payload = makePrStatus({ checks: [], requiredChecks: null });
+    const blocked = statusRunner(payload);
+    const res = await runSafeMerge({ ...baseOptions, runner: blocked.runner });
+    assert.equal(res.action, "rejected");
+    assert.match(res.reason ?? "", /No CI checks reported/);
+    assert.equal(blocked.merged(), false);
+
+    const allowed = statusRunner(payload);
+    const ok = await runSafeMerge({
+      ...baseOptions,
+      allowNoChecks: true,
+      runner: allowed.runner,
+    });
+    assert.equal(ok.action, "merged");
+  });
+
+  test("rejects when a required check of the target branch has not reported", async () => {
+    const { runner, merged } = statusRunner(
+      makePrStatus({ checks: [checkRun("lint", "SUCCESS")], requiredChecks: ["test"] }),
+    );
+    const res = await runSafeMerge({ ...baseOptions, runner });
+    assert.equal(res.action, "rejected");
+    assert.match(res.reason ?? "", /Required checks on main have not reported: test/);
+    assert.equal(merged(), false);
+  });
+
+  test("rejects while mergeability is UNKNOWN", async () => {
+    const { runner, merged } = statusRunner(makePrStatus({ mergeable: "UNKNOWN" }));
+    const res = await runSafeMerge({ ...baseOptions, runner });
+    assert.equal(res.action, "rejected");
+    assert.match(res.reason ?? "", /mergeable=UNKNOWN/);
+    assert.equal(merged(), false);
+  });
+
+  test("rejects when renovate/artifacts failed even though CI is green", async () => {
+    const { runner, merged } = statusRunner(
+      makePrStatus({
+        checks: [
+          checkRun("test", "SUCCESS"),
+          { __typename: "StatusContext", context: "renovate/artifacts", state: "FAILURE" },
+        ],
+      }),
+    );
+    const res = await runSafeMerge({ ...baseOptions, runner });
+    assert.equal(res.action, "rejected");
+    assert.match(res.reason ?? "", /Renovate artifact update failed/);
+    assert.equal(merged(), false);
   });
 });

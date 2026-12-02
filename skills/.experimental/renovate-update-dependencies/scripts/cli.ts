@@ -1,7 +1,13 @@
 #!/usr/bin/env node
-import { getBoolFlag, getListFlag, getStringFlag, parseArgs } from "./lib/args.ts";
+import {
+  getBoolFlag,
+  getListFlag,
+  getStringFlag,
+  parseArgs,
+  UsageError,
+} from "./lib/args.ts";
 import { getConfigPath, getStateRoot, loadConfig } from "./lib/config.ts";
-import { detectRepoFromCwd } from "./lib/git.ts";
+import { detectRepoFromCwd, repoRootForTarget } from "./lib/git.ts";
 import { initRun } from "./lib/state.ts";
 import { cliCiWait } from "./commands/ci-wait.ts";
 import { cliDiscover } from "./commands/discover.ts";
@@ -34,6 +40,7 @@ function printRootHelp(): void {
 async function cliConfig(argv: string[]): Promise<void> {
   const { positionals, flags } = parseArgs(argv, {
     booleanFlags: ["help"],
+    valueFlags: ["repo", "config"],
   });
   if (getBoolFlag(flags, "help")) {
     console.log(
@@ -49,10 +56,12 @@ async function cliConfig(argv: string[]): Promise<void> {
     return;
   }
   const detected = await detectRepoFromCwd(process.cwd());
+  const repo = getStringFlag(flags, "repo") ?? detected?.repo;
   const resolved = loadConfig({
     configPath: getStringFlag(flags, "config"),
-    repo: getStringFlag(flags, "repo") ?? detected?.repo,
-    repoRoot: detected?.repoRoot,
+    repo,
+    // The cwd's repo-local file applies only when it belongs to the target repo.
+    repoRoot: repoRootForTarget(detected, repo),
   });
   if (sub === "validate") {
     console.log(
@@ -67,6 +76,7 @@ async function cliInitRun(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
     booleanFlags: ["dry-run", "plan-only", "help"],
     multiFlags: ["repos"],
+    valueFlags: ["owner", "mode", "config", "state-root"],
   });
   if (getBoolFlag(flags, "help")) {
     console.log(
@@ -146,5 +156,5 @@ async function main(): Promise<void> {
 
 main().catch((err: unknown) => {
   console.error(`error: ${(err as Error).message}`);
-  process.exitCode = 1;
+  process.exitCode = err instanceof UsageError ? 2 : 1;
 });

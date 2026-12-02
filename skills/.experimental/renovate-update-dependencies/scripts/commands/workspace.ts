@@ -2,9 +2,11 @@ import { getBoolFlag, getListFlag, getNumberFlag, getStringFlag, parseArgs } fro
 import { getCacheRoot, loadConfig } from "../lib/config.ts";
 import {
   cleanupWorktree,
+  detectRepoFromCwd,
   inspectWorktreeDiff,
   prepareWorktree,
   rebaseWorktreeOntoBase,
+  repoRootForTarget,
 } from "../lib/git.ts";
 
 export async function cliWorkspace(argv: string[]): Promise<void> {
@@ -12,6 +14,19 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
   const { flags } = parseArgs(rest, {
     booleanFlags: ["abort-on-conflict", "help"],
     multiFlags: ["forbid"],
+    valueFlags: [
+      "repo",
+      "run-id",
+      "pr",
+      "head-ref",
+      "remote-url",
+      "worktree",
+      "base-ref",
+      "branch",
+      "base-sha",
+      "config",
+      "cache-root",
+    ],
   });
 
   if (!action || action === "--help" || getBoolFlag(flags, "help")) {
@@ -24,6 +39,8 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
         "  rebase      --worktree <path> --base-ref <branch> [--no-abort-on-conflict]",
         "  cleanup     --repo <o/r> --worktree <path> [--branch <name>]",
         "  diff-scope  --worktree <path> --base-sha <sha> [--repo <o/r>] [--forbid <glob>]",
+        "              --base-sha must be an ancestor of HEAD: after `rebase`, pass the headSha it returned.",
+        "              --forbid adds to the configured policy.forbid_paths; it never replaces them.",
       ].join("\n"),
     );
     return;
@@ -89,12 +106,16 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
       }
       const repo = getStringFlag(flags, "repo");
       const explicitForbid = getListFlag(flags, "forbid");
+      const detected = await detectRepoFromCwd(process.cwd());
       const cfg = loadConfig({
         configPath: getStringFlag(flags, "config"),
         repo,
+        repoRoot: repo ? repoRootForTarget(detected, repo) : undefined,
       });
-      const forbidPaths =
-        explicitForbid.length > 0 ? explicitForbid : cfg.policy.forbid_paths;
+      // Extra patterns tighten the configured guard; they can never drop it.
+      const forbidPaths = Array.from(
+        new Set([...cfg.policy.forbid_paths, ...explicitForbid]),
+      );
       const result = await inspectWorktreeDiff(worktreeDir, baseSha, {
         forbidPaths,
       });

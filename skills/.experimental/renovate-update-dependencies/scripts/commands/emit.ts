@@ -23,6 +23,25 @@ export async function cliEmit(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
     booleanFlags: ["edited", "record-hold", "help"],
     multiFlags: ["proof"],
+    valueFlags: [
+      "run-dir",
+      "repo",
+      "pr",
+      "phase",
+      "title",
+      "url",
+      "head-sha",
+      "track",
+      "priority",
+      "skip-reason",
+      "verifier-approved-sha",
+      "ci-state",
+      "harness",
+      "model",
+      "message",
+      "hold-reason",
+      "state-root",
+    ],
   });
 
   if (getBoolFlag(flags, "help")) {
