@@ -120,6 +120,7 @@ skills/.experimental/renovate-update-dependencies/
 │   │   ├── github.ts               # gh GraphQL/REST wrappers, paginated rollups, server-verified Action ages
 │   │   ├── harnesses.ts            # codex / claude / pi / antigravity headless adapters + readiness check
 │   │   ├── security.ts             # Secret scrubbing env helper, untrusted delimiting, verifier parser
+│   │   ├── demo-fixture.ts         # Synthetic multi-repo demo state + live simulation for `monitor --demo`
 │   │   └── types.ts                # Shared TypeScript interfaces
 │   ├── commands/
 │   │   ├── discover.ts             # Fleet/single-repo Renovate PR discovery + preflight signals
@@ -332,6 +333,7 @@ Two-layer JSON config (zero-config defaults work out of the box):
   - Binds `127.0.0.1` (ephemeral port by default unless configured).
   - Serves `scripts/assets/dashboard.html` with `GET /api/runs`, `GET /api/runs/:id`, `GET /api/runs/:id/events` (SSE live stream), `GET /api/runs/:id/prs/:prId/log`, and `GET /api/runs/:id/prs/:prId/proof/:file`.
   - Includes live progress cards, phase timeline, live `worker.log` drawer, rendered `research.md`/`assessment.md`/`verifier.md`, inline proof screenshots/SVGs, and a historical run switcher.
+- **Demo Fixture Mode** (`node scripts/cli.ts monitor [--web] --demo [--no-sim]`): Seeds an isolated temporary multi-repo fleet with historical runs, briefs, logs, and proofs (plus optional live SSE simulation) for previewing and iterating on TUI/dashboard layout without touching real state or GitHub.
 - **Static Archive (`report.html`)**: Generated at run end by `report.ts` with embedded summary + inline proof images so any run is browsable offline without starting a server.
 
 ---

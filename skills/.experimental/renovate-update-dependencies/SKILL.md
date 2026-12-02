@@ -115,7 +115,9 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
    ```
 
    (`monitor.auto_launch` stays `"none"` by default; only when explicitly set to
-   `"web"` in config does `init-run` launch a detached `127.0.0.1` dashboard.)
+   `"web"` in config does `init-run` launch a detached `127.0.0.1` dashboard,
+   stoppable later with `monitor --stop`. See `references/config-schema.md` for
+   `--demo` preview flags.)
 
 3. Discover, prioritize, and persist the queue into `<runDir>/discovery.json`
    and initial `prs/<id>/state.json` entries:

@@ -113,6 +113,46 @@ Verify configured harness availability before a run:
 node {baseDir}/scripts/cli.ts spawn --check
 ```
 
+## Live Monitor & Demo Mode
+
+Watch a real run in the terminal or browser (binds strictly to `127.0.0.1`):
+
+```bash
+# Terminal live dashboard (ANSI TUI; add --once for a single frame)
+node {baseDir}/scripts/cli.ts monitor [--run <runId>]
+
+# Localhost web dashboard (SSE timeline, live logs, briefs, proof gallery, run switcher)
+node {baseDir}/scripts/cli.ts monitor --web [--run <runId>] [--port <p>]
+
+# Stop a detached monitor started via monitor.auto_launch: "web"
+node {baseDir}/scripts/cli.ts monitor --stop
+```
+
+### Previewing & Iterating on the UI with `--demo`
+
+Use `--demo` to spin up a realistic synthetic multi-repo fleet in an isolated
+temporary directory (automatically deleted on exit; never touches real XDG state
+or GitHub). The fixture seeds two runs (an active `autonomous` run across 3
+repos plus a finished historical `dry-run`), covering every priority badge
+(`OSV`, `RUNTIME`, `Major`, `0.x`, `STUCK`, `Group`), every phase (`migrating`,
+`ci-wait`, `migrated-merged`, `ready-for-human-merge`, `held`, `merged-clean`,
+`failed`, `skipped`, `queued`), a red default branch alert banner, Decision
+Briefs (`assessment.md`), research/verifier briefs, live logs, and inline
+SVG/PNG/text proof artifacts.
+
+```bash
+# Live web UI with simulated SSE phase transitions, timeline events, and log streaming
+node {baseDir}/scripts/cli.ts monitor --web --demo
+
+# Static web UI snapshot (best when iterating on dashboard.html CSS/layout so rows stay still)
+# Note: monitor reads scripts/assets/dashboard.html on every page load—just refresh the browser
+# after editing CSS/JS without restarting the server.
+node {baseDir}/scripts/cli.ts monitor --web --demo --no-sim
+
+# Interactive ANSI TUI preview (add --once for a single non-scrolling frame or width checks)
+node {baseDir}/scripts/cli.ts monitor --demo [--once]
+```
+
 ## Environment Variable Overrides
 
 | Variable | Purpose |
