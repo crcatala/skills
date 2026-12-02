@@ -1,0 +1,917 @@
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, extname, isAbsolute, join, relative } from "node:path";
+import { getBoolFlag, getStringFlag, parseArgs, UsageError } from "../lib/args.ts";
+import {
+  finishRun,
+  listPrStates,
+  prDirPath,
+  readDiscoveryResult,
+  readRunMeta,
+  readVerifierRecord,
+} from "../lib/state.ts";
+import type {
+  DiscoverResult,
+  PrStateRecord,
+  RunMeta,
+  VerifierRecord,
+} from "../lib/types.ts";
+
+const MAX_INLINE_IMAGE_BYTES = 2 * 1024 * 1024; // 2 MiB per embedded thumbnail
+
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+};
+
+export interface ReportPrEntry {
+  state: PrStateRecord;
+  prDir: string;
+  verifier: VerifierRecord | null;
+  assessmentText?: string;
+  assessmentRelPath?: string;
+  verifierRelPath?: string;
+  workerLogRelPath?: string;
+  verifierLogRelPath?: string;
+  proofItems: Array<{
+    label: string;
+    relPath: string;
+    absPath: string;
+    mime?: string;
+    dataUri?: string;
+  }>;
+}
+
+export interface ReportSummaryCounts {
+  mergedTotal: number;
+  mergedClean: number;
+  migratedMerged: number;
+  readyForHumanMerge: number;
+  held: number;
+  skipped: number;
+  failed: number;
+  inProgress: number;
+  durationLabel: string;
+}
+
+export interface BuildReportResult {
+  runDir: string;
+  mdPath: string;
+  htmlPath: string;
+  scoreboard: string;
+  counts: ReportSummaryCounts;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeHttpUrl(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+  } catch {
+    // Reject malformed or javascript: URLs.
+  }
+  return null;
+}
+
+function escapeMdCell(text: string): string {
+  return text.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
+}
+
+export function formatDuration(startedAt: string, endedAt: string): string {
+  const startMs = Date.parse(startedAt);
+  const endMs = Date.parse(endedAt);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+    return "0s";
+  }
+  const totalSeconds = Math.round((endMs - startMs) / 1000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const hours = Math.floor(totalSeconds / 3600);
+  const mins = Math.floor((totalSeconds % 3600) / 60);
+  const secs = totalSeconds % 60;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return secs > 0 && mins < 10 ? `${mins}m ${secs}s` : `${mins}m`;
+}
+
+interface ParsedAssessment {
+  risk?: string;
+  recommendation?: string;
+  options: string[];
+}
+
+function extractAssessmentHighlights(markdown: string): ParsedAssessment {
+  const options: string[] = [];
+  let risk: string | undefined;
+  let recommendation: string | undefined;
+
+  const lines = markdown.split("\n");
+  let currentSection = "";
+  const sectionBuffers: Record<string, string[]> = {};
+
+  for (const raw of lines) {
+    const heading = raw.match(/^#{1,4}\s+(.+)$/);
+    if (heading) {
+      currentSection = heading[1].trim().toLowerCase();
+      sectionBuffers[currentSection] = sectionBuffers[currentSection] ?? [];
+      continue;
+    }
+    if (currentSection) {
+      sectionBuffers[currentSection].push(raw);
+    }
+
+    const optMatch = raw.match(
+      /^\s*(?:[-*]|\d+\.)\s+\*\*Option\s+[A-Z0-9][^:]*:\*\*\s*(.+)$/i,
+    );
+    if (optMatch) {
+      options.push(raw.trim().replace(/^[-*]\s+/, ""));
+    }
+  }
+
+  for (const [sec, buf] of Object.entries(sectionBuffers)) {
+    const content = buf
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .join(" ");
+    if (!content) continue;
+    if (!risk && (sec.includes("risk") || sec.includes("why held") || sec.includes("boundary"))) {
+      risk = content.slice(0, 320);
+    }
+    if (!recommendation && sec.includes("recommend")) {
+      recommendation = content.slice(0, 360);
+    }
+    if (options.length === 0 && sec.includes("option")) {
+      for (const l of buf) {
+        const trimmed = l.trim();
+        if (/^(?:[-*]|\d+\.)\s+/.test(trimmed)) {
+          options.push(trimmed.replace(/^(?:[-*]|\d+\.)\s+/, ""));
+        }
+      }
+    }
+  }
+
+  return { risk, recommendation, options: options.slice(0, 4) };
+}
+
+function verifierBadge(entry: ReportPrEntry): string {
+  if (entry.verifier) {
+    const modelPart = entry.verifier.model
+      ? `${entry.verifier.harness}/${entry.verifier.model}`
+      : entry.verifier.harness;
+    return `${entry.verifier.verdict} (${modelPart})`;
+  }
+  if (entry.state.verifierVerdict) {
+    const modelPart = entry.state.verifierModel
+      ? `${entry.state.verifierHarness ?? "native"}/${entry.state.verifierModel}`
+      : entry.state.verifierHarness ?? "native";
+    return `${entry.state.verifierVerdict} (${modelPart})`;
+  }
+  return entry.state.edited ? "PENDING" : "N/A (no edits)";
+}
+
+function collectPrEntries(runDir: string): ReportPrEntry[] {
+  const states = listPrStates(runDir);
+  return states.map((state) => {
+    const dir = prDirPath(runDir, state.repo, state.prNumber);
+    const verifier = readVerifierRecord(runDir, state.repo, state.prNumber);
+
+    const assessmentAbs = join(dir, "assessment.md");
+    const assessmentText = existsSync(assessmentAbs)
+      ? readFileSync(assessmentAbs, "utf8")
+      : undefined;
+    const assessmentRelPath = assessmentText
+      ? relative(runDir, assessmentAbs)
+      : undefined;
+
+    const verifierAbs = join(dir, "verifier.md");
+    const verifierRelPath = existsSync(verifierAbs)
+      ? relative(runDir, verifierAbs)
+      : undefined;
+
+    const workerLogAbs = join(dir, "worker.log");
+    const workerLogRelPath = existsSync(workerLogAbs)
+      ? relative(runDir, workerLogAbs)
+      : undefined;
+
+    const verifierLogAbs = join(dir, "verifier.log");
+    const verifierLogRelPath = existsSync(verifierLogAbs)
+      ? relative(runDir, verifierLogAbs)
+      : undefined;
+
+    const proofItems: ReportPrEntry["proofItems"] = [];
+    for (const rawProof of state.proofFiles ?? []) {
+      const absPath = isAbsolute(rawProof) ? rawProof : join(dir, rawProof);
+      const relPath = existsSync(absPath)
+        ? relative(runDir, absPath)
+        : rawProof;
+      const ext = extname(absPath).toLowerCase();
+      const mime = IMAGE_MIME_BY_EXT[ext];
+      let dataUri: string | undefined;
+      if (mime && existsSync(absPath)) {
+        try {
+          const st = statSync(absPath);
+          if (st.isFile() && st.size > 0 && st.size <= MAX_INLINE_IMAGE_BYTES) {
+            const b64 = readFileSync(absPath).toString("base64");
+            dataUri = `data:${mime};base64,${b64}`;
+          }
+        } catch {
+          // Fallback to relative link.
+        }
+      }
+      proofItems.push({
+        label: basename(rawProof),
+        relPath,
+        absPath,
+        ...(mime ? { mime } : {}),
+        ...(dataUri ? { dataUri } : {}),
+      });
+    }
+
+    return {
+      state,
+      prDir: dir,
+      verifier,
+      assessmentText,
+      assessmentRelPath,
+      verifierRelPath,
+      workerLogRelPath,
+      verifierLogRelPath,
+      proofItems,
+    };
+  });
+}
+
+function collectRedBaseBranches(
+  discovery: DiscoverResult | null,
+  entries: ReportPrEntry[],
+): Array<{ repo: string; checks: string[] }> {
+  const byRepo = new Map<string, Set<string>>();
+  for (const r of discovery?.repos ?? []) {
+    if (r.defaultBranchRed && r.baselineFailingChecks.length > 0) {
+      byRepo.set(r.repo, new Set(r.baselineFailingChecks));
+    }
+  }
+  for (const e of entries) {
+    if (e.state.baselineFailingChecks?.length) {
+      const set = byRepo.get(e.state.repo) ?? new Set<string>();
+      for (const c of e.state.baselineFailingChecks) set.add(c);
+      byRepo.set(e.state.repo, set);
+    }
+  }
+  return Array.from(byRepo.entries())
+    .map(([repo, set]) => ({ repo, checks: Array.from(set).sort() }))
+    .sort((a, b) => a.repo.localeCompare(b.repo));
+}
+
+function computeCounts(
+  entries: ReportPrEntry[],
+  meta: RunMeta | null,
+  now: Date,
+): { counts: ReportSummaryCounts; scoreboard: string } {
+  const mergedClean = entries.filter((e) => e.state.phase === "merged-clean").length;
+  const migratedMerged = entries.filter(
+    (e) => e.state.phase === "migrated-merged",
+  ).length;
+  const mergedTotal = mergedClean + migratedMerged;
+  const readyForHumanMerge = entries.filter(
+    (e) => e.state.phase === "ready-for-human-merge",
+  ).length;
+  const held = entries.filter((e) => e.state.phase === "held").length;
+  const skipped = entries.filter((e) => e.state.phase === "skipped").length;
+  const failed = entries.filter((e) => e.state.phase === "failed").length;
+  const inProgress =
+    entries.length -
+    (mergedTotal + readyForHumanMerge + held + skipped + failed);
+
+  const durationLabel = meta
+    ? formatDuration(meta.startedAt, meta.finishedAt ?? now.toISOString())
+    : "0s";
+
+  const scoreboard =
+    `Merged: ${mergedTotal} (${mergedClean} clean, ${migratedMerged} migrated)` +
+    ` · Ready for Human Merge: ${readyForHumanMerge}` +
+    ` · Held: ${held}` +
+    ` · Skipped: ${skipped}` +
+    ` · Failed: ${failed}` +
+    ` · Duration: ${durationLabel}`;
+
+  return {
+    counts: {
+      mergedTotal,
+      mergedClean,
+      migratedMerged,
+      readyForHumanMerge,
+      held,
+      skipped,
+      failed,
+      inProgress,
+      durationLabel,
+    },
+    scoreboard,
+  };
+}
+
+function formatPrLinkMd(state: PrStateRecord): string {
+  const label = `${state.repo}#${state.prNumber}`;
+  const url = safeHttpUrl(state.url);
+  return url ? `[${label}](${url})` : label;
+}
+
+export function renderReportMarkdown(
+  meta: RunMeta | null,
+  discovery: DiscoverResult | null,
+  entries: ReportPrEntry[],
+  scoreboard: string,
+): string {
+  const lines: string[] = [];
+  const runLabel = meta ? `${meta.runId} (${meta.mode})` : "run";
+
+  lines.push(`# Renovate Dependency Upgrade Report — ${runLabel}`);
+  lines.push("");
+  lines.push(`> **Scoreboard:** ${scoreboard}`);
+  lines.push("");
+
+  const held = entries.filter((e) => e.state.phase === "held");
+  const ready = entries.filter((e) => e.state.phase === "ready-for-human-merge");
+  const migrated = entries.filter((e) => e.state.phase === "migrated-merged");
+  const clean = entries.filter((e) => e.state.phase === "merged-clean");
+  const skipped = entries.filter((e) => e.state.phase === "skipped");
+  const failed = entries.filter((e) => e.state.phase === "failed");
+  const redBases = collectRedBaseBranches(discovery, entries);
+  const scanErrors = (discovery?.repos ?? []).filter((r) => r.error);
+
+  // 1. Decisions Needed (Held PRs) — always first
+  lines.push("## 1. Decisions Needed (Held PRs)");
+  lines.push("");
+  if (held.length === 0) {
+    lines.push("None — no PRs require human product/architecture decisions.");
+  } else {
+    for (const entry of held) {
+      const s = entry.state;
+      const highlights = entry.assessmentText
+        ? extractAssessmentHighlights(entry.assessmentText)
+        : { options: [] };
+      lines.push(`### ${formatPrLinkMd(s)} — ${s.title ?? "(untitled PR)"}`);
+      lines.push(`- **Exact Risk / Reason:** ${s.holdReason ?? highlights.risk ?? s.message ?? "Held for human review"}`);
+      if (highlights.recommendation) {
+        lines.push(`- **Recommendation:** ${highlights.recommendation}`);
+      }
+      for (const opt of highlights.options) {
+        lines.push(`- ${opt}`);
+      }
+      if (entry.assessmentRelPath) {
+        lines.push(`- **Decision Brief:** [${entry.assessmentRelPath}](${entry.assessmentRelPath})`);
+      }
+      lines.push("");
+    }
+  }
+  lines.push("");
+
+  // 2. Ready for Human Merge
+  lines.push("## 2. Ready for Human Merge");
+  lines.push("");
+  if (ready.length === 0) {
+    lines.push("None.");
+  } else {
+    lines.push("| PR | Title | Summary | Blind Verifier | Proof |");
+    lines.push("| --- | --- | --- | --- | --- |");
+    for (const entry of ready) {
+      const s = entry.state;
+      const proofs =
+        entry.proofItems.length > 0
+          ? entry.proofItems.map((p) => `[${p.label}](${p.relPath})`).join(", ")
+          : "—";
+      lines.push(
+        `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | ${escapeMdCell(s.refactorSummary ?? s.message ?? "Verified & CI-green")} | ${escapeMdCell(verifierBadge(entry))} | ${proofs} |`,
+      );
+    }
+  }
+  lines.push("");
+
+  // 3. Migrated & Merged
+  lines.push("## 3. Migrated & Merged");
+  lines.push("");
+  if (migrated.length === 0) {
+    lines.push("None.");
+  } else {
+    lines.push("| PR | Dependency / Title | Refactor Summary | Diff Stats | Blind Verifier | Proof |");
+    lines.push("| --- | --- | --- | --- | --- | --- |");
+    for (const entry of migrated) {
+      const s = entry.state;
+      const proofs =
+        entry.proofItems.length > 0
+          ? entry.proofItems.map((p) => `[${p.label}](${p.relPath})`).join(", ")
+          : "—";
+      lines.push(
+        `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | ${escapeMdCell(s.refactorSummary ?? s.message ?? "Migrated")} | ${escapeMdCell(s.diffStats ?? "—")} | ${escapeMdCell(verifierBadge(entry))} | ${proofs} |`,
+      );
+    }
+  }
+  lines.push("");
+
+  // 4. Routine Upgrades (Merged Cleanly)
+  lines.push("## 4. Routine Upgrades (Merged Cleanly)");
+  lines.push("");
+  if (clean.length === 0) {
+    lines.push("None.");
+  } else {
+    lines.push("| PR | Dependency / Title | Priority | Head SHA |");
+    lines.push("| --- | --- | --- | --- |");
+    for (const entry of clean) {
+      const s = entry.state;
+      lines.push(
+        `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | ${escapeMdCell(s.priority ?? "other")} | \`${(s.headSha ?? "").slice(0, 7) || "—"}\` |`,
+      );
+    }
+  }
+  lines.push("");
+
+  // 5. Skipped, Red Base Branches & Failed
+  lines.push("## 5. Skipped, Red Base Branches & Failed");
+  lines.push("");
+
+  if (redBases.length > 0) {
+    lines.push("### Red Default Branches");
+    for (const rb of redBases) {
+      lines.push(`- **${rb.repo}**: failing baseline check(s): \`${rb.checks.join("`, `")}\``);
+    }
+    lines.push("");
+  }
+
+  if (scanErrors.length > 0) {
+    lines.push("### Discovery Errors");
+    for (const r of scanErrors) {
+      lines.push(`- **${r.repo}**: ${r.error}`);
+    }
+    lines.push("");
+  }
+
+  if (skipped.length > 0) {
+    lines.push("### Skipped PRs");
+    lines.push("| PR | Title | Reason | Details |");
+    lines.push("| --- | --- | --- | --- |");
+    for (const entry of skipped) {
+      const s = entry.state;
+      const actionNote = s.actionAgeFindings
+        ?.filter((f) => !f.meetsAge)
+        .map((f) =>
+          f.error
+            ? `${f.uses}: ${f.error}`
+            : `${f.uses} (${f.ageDays ?? "?"}d < ${f.minAgeDays}d via ${f.timestampSource ?? "unknown"})`,
+        )
+        .join("; ");
+      const detail = actionNote || s.message || "—";
+      lines.push(
+        `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | \`${s.skipReason ?? "skipped"}\` | ${escapeMdCell(detail)} |`,
+      );
+    }
+    lines.push("");
+  }
+
+  if (failed.length > 0) {
+    lines.push("### Failed PRs");
+    lines.push("| PR | Title | Error / Message | Logs |");
+    lines.push("| --- | --- | --- | --- |");
+    for (const entry of failed) {
+      const s = entry.state;
+      const logs = [
+        entry.workerLogRelPath
+          ? `[worker.log](${entry.workerLogRelPath})`
+          : null,
+        entry.verifierLogRelPath
+          ? `[verifier.log](${entry.verifierLogRelPath})`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(", ");
+      lines.push(
+        `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | ${escapeMdCell(s.message ?? "Failed")} | ${logs || "—"} |`,
+      );
+    }
+    lines.push("");
+  }
+
+  if (
+    redBases.length === 0 &&
+    scanErrors.length === 0 &&
+    skipped.length === 0 &&
+    failed.length === 0
+  ) {
+    lines.push("None.");
+    lines.push("");
+  }
+
+  return `${lines.join("\n").trimEnd()}\n`;
+}
+
+function renderPrLinkHtml(state: PrStateRecord): string {
+  const label = escapeHtml(`${state.repo}#${state.prNumber}`);
+  const url = safeHttpUrl(state.url);
+  return url
+    ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`
+    : `<span>${label}</span>`;
+}
+
+function renderProofGalleryHtml(entry: ReportPrEntry): string {
+  if (entry.proofItems.length === 0) return '<span class="muted">—</span>';
+  return `<div class="proofs">${entry.proofItems
+    .map((p) => {
+      const label = escapeHtml(p.label);
+      const href = escapeHtml(p.relPath);
+      if (p.dataUri) {
+        return `<figure class="thumb"><a href="${href}"><img src="${p.dataUri}" alt="${label}" loading="lazy" /></a><figcaption>${label}</figcaption></figure>`;
+      }
+      return `<a class="pill-link" href="${href}">${label}</a>`;
+    })
+    .join("")}</div>`;
+}
+
+export function renderReportHtml(
+  meta: RunMeta | null,
+  discovery: DiscoverResult | null,
+  entries: ReportPrEntry[],
+  counts: ReportSummaryCounts,
+  scoreboard: string,
+): string {
+  const title = meta
+    ? `Renovate Upgrade Report — ${meta.runId}`
+    : "Renovate Upgrade Report";
+  const held = entries.filter((e) => e.state.phase === "held");
+  const ready = entries.filter((e) => e.state.phase === "ready-for-human-merge");
+  const migrated = entries.filter((e) => e.state.phase === "migrated-merged");
+  const clean = entries.filter((e) => e.state.phase === "merged-clean");
+  const skipped = entries.filter((e) => e.state.phase === "skipped");
+  const failed = entries.filter((e) => e.state.phase === "failed");
+  const redBases = collectRedBaseBranches(discovery, entries);
+  const scanErrors = (discovery?.repos ?? []).filter((r) => r.error);
+
+  const heldHtml =
+    held.length === 0
+      ? '<p class="muted">None — no PRs require human decisions.</p>'
+      : held
+          .map((entry) => {
+            const s = entry.state;
+            const hl = entry.assessmentText
+              ? extractAssessmentHighlights(entry.assessmentText)
+              : { options: [] };
+            return `<article class="card card-hold">
+  <div class="card-head">
+    <strong>${renderPrLinkHtml(s)}</strong>
+    <span class="badge badge-warn">HELD</span>
+    <span class="title">${escapeHtml(s.title ?? "(untitled PR)")}</span>
+  </div>
+  <p><strong>Risk:</strong> ${escapeHtml(s.holdReason ?? hl.risk ?? s.message ?? "Held for human decision")}</p>
+  ${hl.recommendation ? `<p><strong>Recommendation:</strong> ${escapeHtml(hl.recommendation)}</p>` : ""}
+  ${
+    hl.options.length > 0
+      ? `<ul>${hl.options.map((o) => `<li>${escapeHtml(o)}</li>`).join("")}</ul>`
+      : ""
+  }
+  ${
+    entry.assessmentText
+      ? `<details><summary>Full Decision Brief (${escapeHtml(entry.assessmentRelPath ?? "assessment.md")})</summary><pre>${escapeHtml(entry.assessmentText)}</pre></details>`
+      : ""
+  }
+</article>`;
+          })
+          .join("\n");
+
+  const readyHtml =
+    ready.length === 0
+      ? '<p class="muted">None.</p>'
+      : `<table><thead><tr><th>PR</th><th>Title</th><th>Summary</th><th>Blind Verifier</th><th>Proof</th></tr></thead><tbody>${ready
+          .map(
+            (e) =>
+              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "Verified & CI-green")}</td><td><span class="badge badge-ok">${escapeHtml(verifierBadge(e))}</span></td><td>${renderProofGalleryHtml(e)}</td></tr>`,
+          )
+          .join("")}</tbody></table>`;
+
+  const migratedHtml =
+    migrated.length === 0
+      ? '<p class="muted">None.</p>'
+      : `<table><thead><tr><th>PR</th><th>Dependency / Title</th><th>Refactor Summary</th><th>Diff Stats</th><th>Blind Verifier</th><th>Proof</th></tr></thead><tbody>${migrated
+          .map(
+            (e) =>
+              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "Migrated")}</td><td><code>${escapeHtml(e.state.diffStats ?? "—")}</code></td><td><span class="badge badge-ok">${escapeHtml(verifierBadge(e))}</span></td><td>${renderProofGalleryHtml(e)}</td></tr>`,
+          )
+          .join("")}</tbody></table>`;
+
+  const cleanHtml =
+    clean.length === 0
+      ? '<p class="muted">None.</p>'
+      : `<table><thead><tr><th>PR</th><th>Dependency / Title</th><th>Priority</th><th>Head SHA</th></tr></thead><tbody>${clean
+          .map(
+            (e) =>
+              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td><code>${escapeHtml(e.state.priority ?? "other")}</code></td><td><code>${escapeHtml((e.state.headSha ?? "").slice(0, 7) || "—")}</code></td></tr>`,
+          )
+          .join("")}</tbody></table>`;
+
+  const redBaseHtml =
+    redBases.length === 0
+      ? ""
+      : `<h3>Red Default Branches</h3><ul>${redBases
+          .map(
+            (rb) =>
+              `<li><strong>${escapeHtml(rb.repo)}</strong>: ${rb.checks.map((c) => `<code>${escapeHtml(c)}</code>`).join(", ")}</li>`,
+          )
+          .join("")}</ul>`;
+
+  const scanErrHtml =
+    scanErrors.length === 0
+      ? ""
+      : `<h3>Discovery Errors</h3><ul>${scanErrors
+          .map(
+            (r) =>
+              `<li><strong>${escapeHtml(r.repo)}</strong>: ${escapeHtml(r.error ?? "")}</li>`,
+          )
+          .join("")}</ul>`;
+
+  const skippedHtml =
+    skipped.length === 0
+      ? ""
+      : `<h3>Skipped PRs</h3><table><thead><tr><th>PR</th><th>Title</th><th>Reason</th><th>Details</th></tr></thead><tbody>${skipped
+          .map((e) => {
+            const actionNote = e.state.actionAgeFindings
+              ?.filter((f) => !f.meetsAge)
+              .map((f) =>
+                f.error
+                  ? `${f.uses}: ${f.error}`
+                  : `${f.uses} (${f.ageDays ?? "?"}d < ${f.minAgeDays}d via ${f.timestampSource ?? "unknown"})`,
+              )
+              .join("; ");
+            return `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td><code>${escapeHtml(e.state.skipReason ?? "skipped")}</code></td><td>${escapeHtml(actionNote || e.state.message || "—")}</td></tr>`;
+          })
+          .join("")}</tbody></table>`;
+
+  const failedHtml =
+    failed.length === 0
+      ? ""
+      : `<h3>Failed PRs</h3><table><thead><tr><th>PR</th><th>Title</th><th>Error</th><th>Logs</th></tr></thead><tbody>${failed
+          .map((e) => {
+            const logs = [
+              e.workerLogRelPath
+                ? `<a href="${escapeHtml(e.workerLogRelPath)}">worker.log</a>`
+                : null,
+              e.verifierLogRelPath
+                ? `<a href="${escapeHtml(e.verifierLogRelPath)}">verifier.log</a>`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            return `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td>${escapeHtml(e.state.message ?? "Failed")}</td><td>${logs || "—"}</td></tr>`;
+          })
+          .join("")}</tbody></table>`;
+
+  const section5Empty =
+    !redBaseHtml && !scanErrHtml && !skippedHtml && !failedHtml
+      ? '<p class="muted">None.</p>'
+      : "";
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escapeHtml(title)}</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --fg: #14171f;
+      --muted: #5c6475;
+      --card: #f6f8fb;
+      --border: #dfe4ec;
+      --ok-bg: #e7f6ec;
+      --ok-fg: #136c36;
+      --warn-bg: #fff5e5;
+      --warn-fg: #9a5400;
+      --err-bg: #fdecec;
+      --err-fg: #a61d24;
+      --accent: #2563eb;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f131a;
+        --fg: #e8ecf4;
+        --muted: #98a2b3;
+        --card: #171d27;
+        --border: #2a3342;
+        --ok-bg: #112d1d;
+        --ok-fg: #6ee7a0;
+        --warn-bg: #2f220c;
+        --warn-fg: #fbbf24;
+        --err-bg: #321518;
+        --err-fg: #f87171;
+        --accent: #60a5fa;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0 auto;
+      max-width: 1120px;
+      padding: 24px 20px 64px;
+      background: var(--bg);
+      color: var(--fg);
+      font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    h1 { font-size: 22px; margin: 0 0 8px; }
+    h2 { font-size: 16px; margin: 28px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+    h3 { font-size: 14px; margin: 16px 0 8px; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .muted { color: var(--muted); }
+    .meta { color: var(--muted); font-size: 13px; margin-bottom: 16px; }
+    .scoreboard {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin: 12px 0 20px;
+    }
+    .stat {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 14px;
+      min-width: 120px;
+    }
+    .stat .val { font-size: 20px; font-weight: 700; display: block; }
+    .stat .lbl { font-size: 12px; color: var(--muted); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 12px;
+    }
+    .card-hold { border-left: 4px solid var(--warn-fg); }
+    .card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .badge-ok { background: var(--ok-bg); color: var(--ok-fg); }
+    .badge-warn { background: var(--warn-bg); color: var(--warn-fg); }
+    .badge-err { background: var(--err-bg); color: var(--err-fg); }
+    table { width: 100%; border-collapse: collapse; margin: 8px 0 16px; font-size: 13px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { font-weight: 600; color: var(--muted); background: var(--card); }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    pre {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .proofs { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
+    .thumb { margin: 0; max-width: 160px; }
+    .thumb img {
+      display: block;
+      max-width: 160px;
+      max-height: 110px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      object-fit: cover;
+    }
+    .thumb figcaption { font-size: 11px; color: var(--muted); margin-top: 2px; word-break: break-all; }
+    .pill-link {
+      display: inline-block;
+      padding: 2px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>${escapeHtml(title)}</h1>
+    <div class="meta">Mode: <code>${escapeHtml(meta?.mode ?? "unknown")}</code> · ${escapeHtml(scoreboard)}</div>
+    <section class="scoreboard" aria-label="Run scoreboard">
+      <div class="stat"><span class="val">${counts.mergedTotal}</span><span class="lbl">Merged (${counts.mergedClean} clean, ${counts.migratedMerged} migrated)</span></div>
+      <div class="stat"><span class="val">${counts.readyForHumanMerge}</span><span class="lbl">Ready for Human Merge</span></div>
+      <div class="stat"><span class="val">${counts.held}</span><span class="lbl">Held (Decisions Needed)</span></div>
+      <div class="stat"><span class="val">${counts.skipped}</span><span class="lbl">Skipped</span></div>
+      <div class="stat"><span class="val">${counts.failed}</span><span class="lbl">Failed</span></div>
+      <div class="stat"><span class="val">${escapeHtml(counts.durationLabel)}</span><span class="lbl">Duration</span></div>
+    </section>
+  </header>
+
+  <main>
+    <section>
+      <h2>1. Decisions Needed (Held PRs)</h2>
+      ${heldHtml}
+    </section>
+
+    <section>
+      <h2>2. Ready for Human Merge</h2>
+      ${readyHtml}
+    </section>
+
+    <section>
+      <h2>3. Migrated &amp; Merged</h2>
+      ${migratedHtml}
+    </section>
+
+    <section>
+      <h2>4. Routine Upgrades (Merged Cleanly)</h2>
+      ${cleanHtml}
+    </section>
+
+    <section>
+      <h2>5. Skipped, Red Base Branches &amp; Failed</h2>
+      ${redBaseHtml}${scanErrHtml}${skippedHtml}${failedHtml}${section5Empty}
+    </section>
+  </main>
+</body>
+</html>
+`;
+}
+
+export function generateReport(options: {
+  runDir: string;
+  outMd?: string;
+  outHtml?: string;
+  finalize?: boolean;
+  now?: Date;
+}): BuildReportResult {
+  const now = options.now ?? new Date();
+  let meta = readRunMeta(options.runDir);
+  if (!meta) {
+    throw new Error(`No run.json found in run directory ${options.runDir}`);
+  }
+  if (options.finalize) {
+    meta = finishRun(options.runDir, now) ?? meta;
+  }
+
+  const discovery = readDiscoveryResult(options.runDir);
+  const entries = collectPrEntries(options.runDir);
+  const { counts, scoreboard } = computeCounts(entries, meta, now);
+
+  const mdPath = options.outMd ?? join(options.runDir, "report.md");
+  const htmlPath = options.outHtml ?? join(options.runDir, "report.html");
+
+  const md = renderReportMarkdown(meta, discovery, entries, scoreboard);
+  const html = renderReportHtml(meta, discovery, entries, counts, scoreboard);
+
+  writeFileSync(mdPath, md, "utf8");
+  writeFileSync(htmlPath, html, "utf8");
+
+  return {
+    runDir: options.runDir,
+    mdPath,
+    htmlPath,
+    scoreboard,
+    counts,
+  };
+}
+
+export async function cliReport(argv: string[]): Promise<void> {
+  const { flags } = parseArgs(argv, {
+    booleanFlags: ["finalize", "help"],
+    valueFlags: ["run-dir", "out-md", "out-html"],
+  });
+
+  if (getBoolFlag(flags, "help")) {
+    console.log(
+      [
+        "Usage: cli.ts report --run-dir <path> [--out-md <path>] [--out-html <path>] [--finalize]",
+        "",
+        "Renders an inverted-pyramid executive report.md and a self-contained offline report.html",
+        "with embedded proof thumbnails.",
+      ].join("\n"),
+    );
+    return;
+  }
+
+  const runDir = getStringFlag(flags, "run-dir");
+  if (!runDir) {
+    throw new UsageError("report requires --run-dir <path>");
+  }
+
+  const result = generateReport({
+    runDir,
+    outMd: getStringFlag(flags, "out-md"),
+    outHtml: getStringFlag(flags, "out-html"),
+    finalize: getBoolFlag(flags, "finalize") ?? false,
+  });
+
+  console.log(JSON.stringify(result, null, 2));
+}

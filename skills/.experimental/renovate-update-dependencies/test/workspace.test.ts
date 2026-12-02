@@ -7,11 +7,13 @@ import { after, describe, test } from "node:test";
 import {
   cleanupWorktree,
   detectRepoFromCwd,
+  ensureMirror,
   inspectWorktreeDiff,
   matchGlob,
   parseGitHubRepoSlug,
   parsePorcelainZ,
   prepareWorktree,
+  pushWorktreeBranch,
   rebaseWorktreeOntoBase,
   repoRootForTarget,
   worktreePathForPr,
@@ -277,5 +279,56 @@ describe("git helpers", () => {
     const detected = await detectRepoFromCwd(nested);
     assert.equal(detected?.repo, "acme/nested");
     assert.equal(detected?.repoRoot, repoDir);
+  });
+
+  test("passes GIT_TERMINAL_PROMPT=0 and gh credential helper for GitHub HTTPS mirror clone/fetch and pushes cleanly to local bare origin", async () => {
+    const calls: Array<{ args: string[]; env?: Record<string, string | undefined> }> = [];
+    const mockRunner: CommandRunner = async (_cmd, args, opts) => {
+      calls.push({ args, env: opts?.env });
+      return { stdout: "", stderr: "", exitCode: 0 };
+    };
+    await ensureMirror("acme/private-repo", {
+      cacheRoot: mkTemp(),
+      runner: mockRunner,
+    });
+    assert.equal(calls[0].env?.GIT_TERMINAL_PROMPT, "0");
+    assert.ok(
+      calls[0].args.includes(
+        "credential.https://github.com.helper=!gh auth git-credential",
+      ),
+    );
+
+    // End-to-end local push test
+    const originDir = join(mkTemp(), "origin.git");
+    const seedDir = mkTemp();
+    const cacheRoot = mkTemp();
+    git(seedDir, "init", "-q", "-b", "main");
+    writeFileSync(join(seedDir, "app.txt"), "v1\n");
+    git(seedDir, "add", "-A");
+    git(seedDir, "commit", "-q", "-m", "init");
+    git(seedDir, "clone", "--bare", "-q", seedDir, originDir);
+    git(seedDir, "remote", "add", "origin", originDir);
+    git(seedDir, "checkout", "-q", "-b", "renovate/push-test");
+    git(seedDir, "push", "-q", "origin", "renovate/push-test");
+
+    const wt = await prepareWorktree("acme/push-demo", {
+      cacheRoot,
+      runId: "run-push",
+      prNumber: 3,
+      headRef: "renovate/push-test",
+      remoteUrl: originDir,
+    });
+    writeFileSync(join(wt.worktreeDir, "app.txt"), "v2\n");
+    git(wt.worktreeDir, "add", "-A");
+    git(wt.worktreeDir, "commit", "-q", "-m", "fix: migrate");
+
+    const pushed = await pushWorktreeBranch(wt.worktreeDir, "renovate/push-test", {
+      forceWithLease: true,
+    });
+    assert.equal(pushed.pushed, true);
+    assert.equal(
+      git(originDir, "rev-parse", "refs/heads/renovate/push-test"),
+      pushed.headSha,
+    );
   });
 });

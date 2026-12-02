@@ -1,15 +1,23 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { formatDiscoverHuman, runDiscover } from "../scripts/commands/discover.ts";
 import {
   classifyPr,
+  collectAllRollupContexts,
   extractPinnedActionsFromPatch,
   isRenovatePr,
+  verifyPinnedActionAges,
 } from "../scripts/lib/github.ts";
-import { formatHoldMarker, recordLocalHold } from "../scripts/lib/state.ts";
+import {
+  formatHoldMarker,
+  initRun,
+  readDiscoveryResult,
+  readPrState,
+  recordLocalHold,
+} from "../scripts/lib/state.ts";
 import type { CommandRunner } from "../scripts/lib/types.ts";
 
 const tempDirs: string[] = [];
@@ -358,6 +366,26 @@ describe("runDiscover", () => {
         };
       }
       if (cmd === "gh" && args[0] === "api" && args[1] === "graphql") {
+        const ownerArg = args.find((a) => a.startsWith("owner="));
+        if (ownerArg === "owner=actions") {
+          return {
+            stdout: JSON.stringify({
+              data: {
+                repository: {
+                  object: {
+                    oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    committedDate: "2026-11-30T10:00:00Z",
+                    associatedPullRequests: { nodes: [] },
+                    checkSuites: { nodes: [{ createdAt: "2026-11-30T10:01:00Z" }] },
+                  },
+                  releases: { nodes: [] },
+                },
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
         return { stdout: JSON.stringify(graphQlPayload), stderr: "", exitCode: 0 };
       }
       if (
@@ -380,13 +408,6 @@ describe("runDiscover", () => {
           stderr: "",
           exitCode: 0,
         };
-      }
-      if (
-        cmd === "gh" &&
-        args[0] === "api" &&
-        args[1] === "repos/actions/checkout/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-      ) {
-        return { stdout: "2026-11-30T10:00:00Z\n", stderr: "", exitCode: 0 };
       }
       throw new Error(`Unexpected command: ${cmd} ${args.join(" ")}`);
     };
@@ -493,6 +514,35 @@ describe("runDiscover", () => {
         };
       }
       if (cmd === "gh" && args[0] === "api" && args[1] === "graphql") {
+        const ownerArg = args.find((a) => a.startsWith("owner="));
+        if (ownerArg === "owner=actions") {
+          commitApiCalls += 1;
+          return {
+            stdout: JSON.stringify({
+              data: {
+                repository: {
+                  object: {
+                    oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    committedDate: "2026-11-01T00:00:00Z",
+                    associatedPullRequests: { nodes: [] },
+                    checkSuites: { nodes: [] },
+                  },
+                  releases: {
+                    nodes: [
+                      {
+                        tagName: "v5.0.0",
+                        publishedAt: "2026-11-01T01:00:00Z",
+                        tagCommit: { oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+                      },
+                    ],
+                  },
+                },
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
         const nameArg = args.find((a) => a.startsWith("name=")) ?? "name=one";
         const name = nameArg.split("=")[1];
         return {
@@ -512,14 +562,6 @@ describe("runDiscover", () => {
           stderr: "",
           exitCode: 0,
         };
-      }
-      if (
-        cmd === "gh" &&
-        args[0] === "api" &&
-        args[1] === "repos/actions/checkout/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-      ) {
-        commitApiCalls += 1;
-        return { stdout: "2026-11-01T00:00:00Z\n", stderr: "", exitCode: 0 };
       }
       throw new Error(`Unexpected command: ${cmd} ${args.join(" ")}`);
     };
@@ -597,7 +639,34 @@ describe("runDiscover", () => {
     ]);
     const runner: CommandRunner = async (cmd, args) => {
       if (cmd === "git") return { stdout: "", stderr: "not a git repo", exitCode: 128 };
-      if (args[1] === "graphql") return { stdout: payload, stderr: "", exitCode: 0 };
+      if (args[1] === "graphql") {
+        const ownerArg = args.find((a) => a.startsWith("owner="));
+        if (ownerArg === "owner=astral-sh") {
+          return {
+            stdout: JSON.stringify({
+              data: {
+                repository: {
+                  object: {
+                    oid: young,
+                    committedDate: "2026-12-01T00:00:00Z",
+                    associatedPullRequests: { nodes: [] },
+                    checkSuites: { nodes: [] },
+                  },
+                  release: {
+                    tagName: "v6",
+                    publishedAt: "2026-12-01T02:00:00Z",
+                    tagCommit: { oid: young },
+                  },
+                  releases: { nodes: [] },
+                },
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        return { stdout: payload, stderr: "", exitCode: 0 };
+      }
       if (args[1] === "repos/acme/app/pulls/1/files") {
         return {
           stdout: JSON.stringify([
@@ -612,9 +681,6 @@ describe("runDiscover", () => {
       }
       if (args[1] === "repos/acme/app/pulls/2/files") {
         return { stdout: "", stderr: "HTTP 403: rate limited", exitCode: 1 };
-      }
-      if (args[1] === `repos/astral-sh/setup-uv/commits/${young}`) {
-        return { stdout: "2026-12-01T00:00:00Z\n", stderr: "", exitCode: 0 };
       }
       throw new Error(`Unexpected command: ${cmd} ${args.join(" ")}`);
     };
@@ -677,5 +743,216 @@ describe("runDiscover", () => {
       }),
       /no --repo, --repos, --owner, or --all/,
     );
+  });
+
+  test("defeats backdated Action committer dates using server-verified release/PR/checkSuite timestamps", async () => {
+    const sha = "c".repeat(40);
+    const runner: CommandRunner = async (_cmd, args) => {
+      if (args[1] === "repos/acme/app/pulls/9/files") {
+        return {
+          stdout: JSON.stringify([
+            {
+              filename: ".github/workflows/ci.yml",
+              patch: `+      - uses: evil/action@${sha} # v1.0.0`,
+            },
+          ]),
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      if (args[1] === "graphql") {
+        return {
+          stdout: JSON.stringify({
+            data: {
+              repository: {
+                object: {
+                  oid: sha,
+                  // Attacker backdated GIT_COMMITTER_DATE to 2020!
+                  committedDate: "2020-01-01T00:00:00Z",
+                  associatedPullRequests: { nodes: [] },
+                  // Server recorded first CI check suite 1 day ago.
+                  checkSuites: { nodes: [{ createdAt: "2026-12-01T10:00:00Z" }] },
+                },
+                release: {
+                  tagName: "v1.0.0",
+                  // Server recorded release publication 6 hours ago.
+                  publishedAt: "2026-12-02T04:00:00Z",
+                  tagCommit: { oid: sha },
+                },
+                releases: { nodes: [] },
+              },
+            },
+          }),
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      throw new Error(`Unexpected command: ${args.join(" ")}`);
+    };
+
+    const findings = await verifyPinnedActionAges("acme/app", 9, 7, {
+      runner,
+      now: new Date("2026-12-02T10:00:00Z"),
+    });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].meetsAge, false);
+    assert.equal(findings[0].timestampSource, "release-published");
+    assert.equal(findings[0].timestampVerified, true);
+    assert.equal(findings[0].observedAt, "2026-12-02T04:00:00Z");
+  });
+
+  test("honors requireVerifiedTimestamp when only committerDate exists on an Action commit", async () => {
+    const sha = "d".repeat(40);
+    const runner: CommandRunner = async (_cmd, args) => {
+      if (args[1] === "repos/acme/app/pulls/10/files") {
+        return {
+          stdout: JSON.stringify([
+            {
+              filename: ".github/workflows/ci.yml",
+              patch: `+      - uses: minimal/action@${sha}`,
+            },
+          ]),
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      return {
+        stdout: JSON.stringify({
+          data: {
+            repository: {
+              object: {
+                oid: sha,
+                committedDate: "2026-10-01T00:00:00Z",
+                associatedPullRequests: { nodes: [] },
+                checkSuites: { nodes: [] },
+              },
+              releases: { nodes: [] },
+            },
+          },
+        }),
+        stderr: "",
+        exitCode: 0,
+      };
+    };
+
+    // Default fallback allows committerDate while marking timestampVerified: false
+    const defaultFindings = await verifyPinnedActionAges("acme/app", 10, 7, {
+      runner,
+      now: new Date("2026-12-02T10:00:00Z"),
+      requireVerifiedTimestamp: false,
+    });
+    assert.equal(defaultFindings[0].meetsAge, true);
+    assert.equal(defaultFindings[0].timestampVerified, false);
+    assert.equal(defaultFindings[0].timestampSource, "committer-date");
+
+    // Strict mode fails closed when no server-side timestamp exists
+    const strictFindings = await verifyPinnedActionAges("acme/app", 10, 7, {
+      runner,
+      now: new Date("2026-12-02T10:00:00Z"),
+      requireVerifiedTimestamp: true,
+    });
+    assert.equal(strictFindings[0].meetsAge, false);
+    assert.match(strictFindings[0].error ?? "", /No GitHub server-verified timestamp/);
+  });
+
+  test("paginates GraphQL statusCheckRollup contexts and fails closed on truncated pages", async () => {
+    const page2Runner: CommandRunner = async (_cmd, args) => {
+      assert.ok(args.includes("after=cursor-1"));
+      return {
+        stdout: JSON.stringify({
+          data: {
+            repository: {
+              object: {
+                statusCheckRollup: {
+                  contexts: {
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                    nodes: [
+                      {
+                        __typename: "CheckRun",
+                        name: "check-101",
+                        status: "COMPLETED",
+                        conclusion: "FAILURE",
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        }),
+        stderr: "",
+        exitCode: 0,
+      };
+    };
+
+    const collected = await collectAllRollupContexts(
+      "acme/app",
+      "a".repeat(40),
+      {
+        pageInfo: { hasNextPage: true, endCursor: "cursor-1" },
+        nodes: [{ __typename: "CheckRun", name: "check-1", status: "COMPLETED", conclusion: "SUCCESS" }],
+      },
+      page2Runner,
+    );
+    assert.equal(collected.length, 2);
+    assert.equal(collected[1].name, "check-101");
+
+    // Missing pageInfo at 100-item ceiling fails closed
+    const fullPageWithoutPageInfo = Array.from({ length: 100 }, (_, i) => ({
+      __typename: "CheckRun",
+      name: `c-${i}`,
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+    }));
+    await assert.rejects(
+      collectAllRollupContexts("acme/app", "a".repeat(40), {
+        nodes: fullPageWithoutPageInfo,
+      }),
+      /without pageInfo/,
+    );
+
+    // hasNextPage without endCursor fails closed
+    await assert.rejects(
+      collectAllRollupContexts("acme/app", "a".repeat(40), {
+        pageInfo: { hasNextPage: true, endCursor: null },
+        nodes: [],
+      }),
+      /truncated/,
+    );
+  });
+
+  test("persists discovery.json and seeds per-PR state.json when --run-dir is supplied", async () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({
+      stateRoot,
+      mode: "dry-run",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 5,
+    });
+    const payload = repoPayload([
+      renovatePr(11, "chore(deps): update dependency vitest to v4 (major)", [
+        { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" },
+      ]),
+    ]);
+    const runner: CommandRunner = async (cmd, args) => {
+      if (cmd === "git") return { stdout: "", stderr: "not a git repo", exitCode: 128 };
+      if (args[1] === "graphql") return { stdout: payload, stderr: "", exitCode: 0 };
+      if (args[1]?.endsWith("/files")) return { stdout: "[]", stderr: "", exitCode: 0 };
+      throw new Error(`Unexpected command: ${cmd} ${args.join(" ")}`);
+    };
+
+    await runDiscover({
+      repo: "acme/app",
+      runDir,
+      env: { XDG_CONFIG_HOME: mkTemp(), RENOVATE_UPDATE_DEPENDENCIES_STATE_DIR: stateRoot },
+      runner,
+    });
+
+    assert.equal(existsSync(join(runDir, "discovery.json")), true);
+    assert.equal(readDiscoveryResult(runDir)?.totals.prsFound, 1);
+    const prState = readPrState(runDir, "acme/app", 11);
+    assert.equal(prState?.phase, "skipped");
+    assert.equal(prState?.skipReason, "automerge-green");
   });
 });

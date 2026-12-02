@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { runSafeMerge } from "../scripts/commands/safe-merge.ts";
-import { initRun, readPrState, upsertPrState } from "../scripts/lib/state.ts";
+import {
+  initRun,
+  prDirPath,
+  readPrState,
+  upsertPrState,
+  verifierMdPath,
+  writeVerifierRecord,
+} from "../scripts/lib/state.ts";
 import type { CommandRunner } from "../scripts/lib/types.ts";
 
 const tempDirs: string[] = [];
@@ -27,8 +34,39 @@ function makePrStatus(overrides: {
   requiresApprovingReviews?: boolean;
   requiredChecks?: string[] | null;
   checks?: Array<Record<string, unknown>>;
+  baseChecks?: Array<Record<string, unknown>>;
+  commitAuthors?: Array<{ login?: string | null; name?: string }>;
 } = {}) {
   const required = overrides.requiredChecks === undefined ? ["test"] : overrides.requiredChecks;
+  const commitAuthors = overrides.commitAuthors ?? [
+    { login: "renovate", name: "renovate[bot]" },
+  ];
+  const commits = commitAuthors.map((author, i) => ({
+    commit: {
+      oid: i === commitAuthors.length - 1 ? (overrides.headSha ?? SHA) : `000000000000000000000000000000000000000${i}`,
+      author: {
+        user: author.login ? { login: author.login } : null,
+        name: author.name ?? null,
+      },
+      statusCheckRollup:
+        i === commitAuthors.length - 1
+          ? {
+              contexts: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: overrides.checks ?? [
+                  {
+                    __typename: "CheckRun",
+                    name: "test",
+                    status: "COMPLETED",
+                    conclusion: "SUCCESS",
+                  },
+                ],
+              },
+            }
+          : null,
+    },
+  }));
+
   return JSON.stringify({
     data: {
       repository: {
@@ -38,6 +76,15 @@ function makePrStatus(overrides: {
           isDraft: false,
           baseRefName: "main",
           baseRef: {
+            target: {
+              oid: "base000000000000000000000000000000000000",
+              statusCheckRollup: {
+                contexts: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: overrides.baseChecks ?? [],
+                },
+              },
+            },
             branchProtectionRule: {
               requiresApprovingReviews: overrides.requiresApprovingReviews ?? false,
               requiredApprovingReviewCount: overrides.requiresApprovingReviews ? 1 : 0,
@@ -49,30 +96,43 @@ function makePrStatus(overrides: {
           headRefOid: overrides.headSha ?? SHA,
           mergeable: overrides.mergeable ?? "MERGEABLE",
           mergeStateStatus: overrides.mergeStateStatus ?? "CLEAN",
-          commits: {
-            nodes: [
-              {
-                commit: {
-                  oid: overrides.headSha ?? SHA,
-                  statusCheckRollup: {
-                    contexts: {
-                      nodes: overrides.checks ?? [
-                        {
-                          __typename: "CheckRun",
-                          name: "test",
-                          status: "COMPLETED",
-                          conclusion: "SUCCESS",
-                        },
-                      ],
-                    },
-                  },
-                },
-              },
-            ],
-          },
+          commits: { nodes: commits },
         },
       },
     },
+  });
+}
+
+function seedVerifierApproval(
+  runDir: string,
+  repo: string,
+  prNumber: number,
+  sha: string,
+  verdict: "APPROVE" | "CHANGES_REQUESTED" = "APPROVE",
+): void {
+  const dir = prDirPath(runDir, repo, prNumber);
+  mkdirSync(dir, { recursive: true });
+  const mdPath = verifierMdPath(runDir, repo, prNumber);
+  writeFileSync(
+    mdPath,
+    `VERDICT: ${verdict}\nHEAD_SHA: ${sha}\nSUMMARY: Audited diff and proofs.\n`,
+    "utf8",
+  );
+  writeVerifierRecord(runDir, repo, prNumber, {
+    verdict,
+    headSha: sha,
+    harness: "claude",
+    model: "claude-fable-5-2",
+    verifierFile: mdPath,
+    reviewedAt: "2026-12-02T10:00:00.000Z",
+    findings: [],
+  });
+  upsertPrState(runDir, repo, prNumber, {
+    phase: "verifying",
+    headSha: sha,
+    edited: true,
+    verifierVerdict: verdict,
+    verifierApprovedSha: verdict === "APPROVE" ? sha : null,
   });
 }
 
@@ -89,11 +149,19 @@ const baseOptions = {
   attachProof: true,
 };
 
-/** Runner that serves a PR status payload and records whether a merge was attempted. */
-function statusRunner(payload: string): { runner: CommandRunner; merged: () => boolean } {
+/** Runner that serves a PR status payload, empty changed files, and records merges. */
+function statusRunner(
+  payload: string,
+  prFilesPayload = "[]",
+): { runner: CommandRunner; merged: () => boolean } {
   let mergeCalled = false;
   const runner: CommandRunner = async (_cmd, args) => {
-    if (args[0] === "api") return { stdout: payload, stderr: "", exitCode: 0 };
+    if (args[0] === "api" && args[1] === "graphql") {
+      return { stdout: payload, stderr: "", exitCode: 0 };
+    }
+    if (args[0] === "api" && args[1]?.endsWith("/files")) {
+      return { stdout: prFilesPayload, stderr: "", exitCode: 0 };
+    }
     if (args[0] === "pr" && args[1] === "merge") mergeCalled = true;
     return { stdout: "", stderr: "", exitCode: 0 };
   };
@@ -115,45 +183,103 @@ describe("runSafeMerge", () => {
       return { stdout: "", stderr: "", exitCode: 0 };
     };
     const res = await runSafeMerge({
-      repo: "acme/app",
-      prNumber: 5,
-      expectedHeadSha: SHA,
+      ...baseOptions,
       mode: "plan-only",
-      mergeStrategy: "squash",
-      edited: false,
-      requireBlindVerifierOnEdits: true,
-      respectStabilityDays: true,
-      postComments: "never",
-      attachProof: true,
       runner,
     });
     assert.equal(res.action, "plan-only-blocked");
     assert.equal(called, false);
   });
 
-  test("rejects edited PR without Blind Verifier sign-off for exact headSha", async () => {
+  test("rejects edited PR without persisted Blind Verifier approval for exact headSha", async () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({
+      stateRoot,
+      mode: "autonomous",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 5,
+    });
+    seedVerifierApproval(
+      runDir,
+      "acme/app",
+      5,
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    );
+
     const runner: CommandRunner = async () => {
       throw new Error("Should not call GitHub before Blind Verifier check");
     };
     const res = await runSafeMerge({
-      repo: "acme/app",
-      prNumber: 5,
-      expectedHeadSha: SHA,
-      mode: "autonomous",
-      mergeStrategy: "squash",
+      ...baseOptions,
       edited: true,
-      requireBlindVerifierOnEdits: true,
-      verifierApprovedSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      respectStabilityDays: true,
-      postComments: "never",
-      attachProof: true,
+      runDir,
       runner,
     });
     assert.equal(res.action, "rejected");
     assert.match(res.reason ?? "", /Blind Verifier approval is required/);
   });
 
-  test("dry-run verifies Blind Verifier gate from state.json and makes zero GitHub calls", async () => {
+  test("detects non-Renovate commits on GitHub even when --edited is false and rejects without persisted verifier approval", async () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({
+      stateRoot,
+      mode: "autonomous",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 5,
+    });
+    const { runner, merged } = statusRunner(
+      makePrStatus({
+        commitAuthors: [
+          { login: "renovate", name: "renovate[bot]" },
+          { login: "worker-bot", name: "Worker" },
+        ],
+      }),
+    );
+
+    const res = await runSafeMerge({
+      ...baseOptions,
+      edited: false,
+      runDir,
+      runner,
+    });
+    assert.equal(res.action, "rejected");
+    assert.match(res.reason ?? "", /detected non-Renovate commit/);
+    assert.equal(merged(), false);
+  });
+
+  test("rejects when persisted diffScope recorded forbidden path touches", async () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({
+      stateRoot,
+      mode: "autonomous",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 5,
+    });
+    upsertPrState(runDir, "acme/app", 5, {
+      phase: "migrating",
+      headSha: SHA,
+      edited: true,
+      diffScope: {
+        baseSha: "1111111111111111111111111111111111111111",
+        headSha: SHA,
+        changedFiles: [".github/workflows/ci.yml"],
+        hasEdits: true,
+        forbiddenTouches: [".github/workflows/ci.yml"],
+        checkedAt: "2026-12-02T10:00:00.000Z",
+      },
+    });
+    const runner: CommandRunner = async () => {
+      throw new Error("Should reject before calling GitHub");
+    };
+    const res = await runSafeMerge({ ...baseOptions, runDir, runner });
+    assert.equal(res.action, "rejected");
+    assert.match(res.reason ?? "", /Forbidden path\(s\) modified/);
+  });
+
+  test("dry-run verifies persisted Blind Verifier gate from runDir and makes zero GitHub calls", async () => {
     const stateRoot = mkTemp();
     const { runDir } = initRun({
       stateRoot,
@@ -162,12 +288,7 @@ describe("runSafeMerge", () => {
       configSources: [],
       keepRuns: 5,
     });
-    upsertPrState(runDir, "acme/app", 5, {
-      phase: "verifying",
-      headSha: SHA,
-      edited: true,
-      verifierApprovedSha: SHA,
-    });
+    seedVerifierApproval(runDir, "acme/app", 5, SHA);
 
     let called = false;
     const runner: CommandRunner = async () => {
@@ -175,16 +296,10 @@ describe("runSafeMerge", () => {
       return { stdout: "", stderr: "", exitCode: 0 };
     };
     const res = await runSafeMerge({
-      repo: "acme/app",
-      prNumber: 5,
-      expectedHeadSha: SHA,
+      ...baseOptions,
       mode: "dry-run",
-      mergeStrategy: "squash",
       edited: false, // hydrated as true from state.json
-      requireBlindVerifierOnEdits: true,
-      respectStabilityDays: true,
       postComments: "all",
-      attachProof: true,
       commentBody: "Would post if live",
       runDir,
       runner,
@@ -196,33 +311,29 @@ describe("runSafeMerge", () => {
   });
 
   test("rejects when remote headSha changed on GitHub", async () => {
-    const runner: CommandRunner = async () => ({
-      stdout: makePrStatus({ headSha: "cccccccccccccccccccccccccccccccccccccccc" }),
-      stderr: "",
-      exitCode: 0,
-    });
-    const res = await runSafeMerge({
-      repo: "acme/app",
-      prNumber: 5,
-      expectedHeadSha: SHA,
-      mode: "autonomous",
-      mergeStrategy: "squash",
-      edited: false,
-      requireBlindVerifierOnEdits: true,
-      respectStabilityDays: true,
-      postComments: "never",
-      attachProof: true,
-      runner,
-    });
+    const { runner } = statusRunner(
+      makePrStatus({ headSha: "cccccccccccccccccccccccccccccccccccccccc" }),
+    );
+    const res = await runSafeMerge({ ...baseOptions, runner });
     assert.equal(res.action, "rejected");
     assert.match(res.reason ?? "", /Head SHA changed/);
   });
 
   test("returns ready-for-human-merge when branch protection requires review", async () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({
+      stateRoot,
+      mode: "autonomous",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 5,
+    });
+    seedVerifierApproval(runDir, "acme/app", 5, SHA);
+
     const calls: string[] = [];
     const runner: CommandRunner = async (cmd, args) => {
       calls.push(`${cmd} ${args.join(" ")}`);
-      if (args[0] === "api") {
+      if (args[0] === "api" && args[1] === "graphql") {
         return {
           stdout: makePrStatus({
             requiresApprovingReviews: true,
@@ -232,22 +343,17 @@ describe("runSafeMerge", () => {
           exitCode: 0,
         };
       }
+      if (args[0] === "api" && args[1]?.endsWith("/files")) {
+        return { stdout: "[]", stderr: "", exitCode: 0 };
+      }
       return { stdout: "", stderr: "", exitCode: 0 };
     };
 
     const res = await runSafeMerge({
-      repo: "acme/app",
-      prNumber: 5,
-      expectedHeadSha: SHA,
-      mode: "autonomous",
-      mergeStrategy: "squash",
+      ...baseOptions,
       edited: true,
-      requireBlindVerifierOnEdits: true,
-      verifierApprovedSha: SHA,
-      respectStabilityDays: true,
-      postComments: "never",
-      attachProof: true,
       commentBody: "Summary",
+      runDir,
       runner,
     });
 
@@ -265,28 +371,24 @@ describe("runSafeMerge", () => {
       configSources: [],
       keepRuns: 5,
     });
+    seedVerifierApproval(runDir, "acme/app", 5, SHA);
 
     const calls: string[][] = [];
     const runner: CommandRunner = async (cmd, args) => {
       calls.push([cmd, ...args]);
-      if (args[0] === "api") {
+      if (args[0] === "api" && args[1] === "graphql") {
         return { stdout: makePrStatus(), stderr: "", exitCode: 0 };
+      }
+      if (args[0] === "api" && args[1]?.endsWith("/files")) {
+        return { stdout: "[]", stderr: "", exitCode: 0 };
       }
       return { stdout: "", stderr: "", exitCode: 0 };
     };
 
     const res = await runSafeMerge({
-      repo: "acme/app",
-      prNumber: 5,
-      expectedHeadSha: SHA,
-      mode: "autonomous",
-      mergeStrategy: "squash",
+      ...baseOptions,
       edited: true,
-      requireBlindVerifierOnEdits: true,
-      verifierApprovedSha: SHA,
-      respectStabilityDays: true,
       postComments: "migrated-and-holds",
-      attachProof: true,
       commentBody: "Migrated cleanly.",
       attachments: ["/tmp/proof.png"],
       runDir,
@@ -309,6 +411,70 @@ describe("runSafeMerge", () => {
     assert.ok(mergeCall.includes(SHA));
 
     assert.equal(readPrState(runDir, "acme/app", 5)?.phase, "migrated-merged");
+  });
+
+  test("subtracts live failing checks on the target branch automatically from GitHub", async () => {
+    const { runner, merged } = statusRunner(
+      makePrStatus({
+        baseChecks: [checkRun("flaky-base", "FAILURE")],
+        checks: [checkRun("test", "SUCCESS"), checkRun("flaky-base", "FAILURE")],
+      }),
+    );
+    const res = await runSafeMerge({ ...baseOptions, runner });
+    assert.equal(res.action, "merged");
+    assert.equal(merged(), true);
+  });
+
+  test("re-checks pinned GitHub Action age at merge time and rejects young Actions", async () => {
+    const youngSha = "e".repeat(40);
+    let mergeCalled = false;
+    const runner: CommandRunner = async (_cmd, args) => {
+      if (args[0] === "api" && args[1] === "graphql") {
+        if (args.includes("owner=actions")) {
+          return {
+            stdout: JSON.stringify({
+              data: {
+                repository: {
+                  object: {
+                    oid: youngSha,
+                    committedDate: "2026-12-01T00:00:00Z",
+                    associatedPullRequests: { nodes: [] },
+                    checkSuites: { nodes: [{ createdAt: "2026-12-01T00:05:00Z" }] },
+                  },
+                  releases: { nodes: [] },
+                },
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        return { stdout: makePrStatus(), stderr: "", exitCode: 0 };
+      }
+      if (args[0] === "api" && args[1]?.endsWith("/files")) {
+        return {
+          stdout: JSON.stringify([
+            {
+              filename: ".github/workflows/ci.yml",
+              patch: `+      - uses: actions/checkout@${youngSha}`,
+            },
+          ]),
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      if (args[0] === "pr" && args[1] === "merge") mergeCalled = true;
+      return { stdout: "", stderr: "", exitCode: 0 };
+    };
+
+    const res = await runSafeMerge({
+      ...baseOptions,
+      runner,
+      now: new Date("2026-12-02T10:00:00Z"),
+    });
+    assert.equal(res.action, "rejected");
+    assert.match(res.reason ?? "", /Pinned GitHub Action age gate failed at merge time/);
+    assert.equal(mergeCalled, false);
   });
 
   test("the run's recorded dry-run mode is binding even when the call says autonomous", async () => {

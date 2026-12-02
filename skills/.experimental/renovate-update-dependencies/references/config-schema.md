@@ -9,11 +9,13 @@ defaults. Customize it with an optional two-layer JSON config:
    config, or in `.renovate-update-dependencies.json` at a repository root.
 
 > **Security precedence**: A repo-local `.renovate-update-dependencies.json` can
-> tighten security guardrails (higher `min_action_age_days`, extra
-> `forbid_paths`, extra `high_scrutiny_patterns`) and add repo-specific
-> `verify` commands or `runtime_constraints`, but it **cannot** disable global
-> safety gates (`respect_stability_days`, `verify_pinned_action_age`,
-> `ignore_scripts`, `require_blind_verifier_on_edits`).
+> tighten security guardrails (higher `min_action_age_days`,
+> `require_verified_action_timestamp: true`, extra `forbid_paths`, extra
+> `high_scrutiny_patterns`) and add repo-specific `verify` commands or
+> `runtime_constraints`, but it **cannot** disable global safety gates
+> (`respect_stability_days`, `verify_pinned_action_age`,
+> `require_verified_action_timestamp`, `ignore_scripts`,
+> `require_blind_verifier_on_edits`).
 >
 > The helpers read `.renovate-update-dependencies.json` from the repository
 > containing the current directory, and only when that repository is the one
@@ -62,6 +64,7 @@ node {baseDir}/scripts/cli.ts config validate
     "require_blind_verifier_on_edits": true,
     "respect_stability_days": true,
     "verify_pinned_action_age": true,
+    "require_verified_action_timestamp": false,
     "min_action_age_days": 7,
     "ignore_scripts": true,
     "merge_strategy": "squash",
@@ -98,6 +101,18 @@ node {baseDir}/scripts/cli.ts config validate
 }
 ```
 
+## Multi-Harness Role Configuration
+
+Each role under `agents.roles` (`worker`, `verifier`, `triage`) accepts:
+- `"harness": "native"` — use the host agent's built-in subagent/delegation tool.
+- `"harness": "codex" | "claude" | "pi" | "antigravity"` with optional `"model"` and `"effort"` — invoke headlessly via `node {baseDir}/scripts/cli.ts spawn` (also overridable per invocation with `--spec harness[:model[:effort]]`).
+
+Verify configured harness availability before a run:
+
+```bash
+node {baseDir}/scripts/cli.ts spawn --check
+```
+
 ## Environment Variable Overrides
 
 | Variable | Purpose |
@@ -105,3 +120,5 @@ node {baseDir}/scripts/cli.ts config validate
 | `RENOVATE_UPDATE_DEPENDENCIES_CONFIG` | Override global `config.json` path |
 | `RENOVATE_UPDATE_DEPENDENCIES_STATE_DIR` | Override XDG state root (runs, `events.ndjson`, `holds.json`) |
 | `RENOVATE_UPDATE_DEPENDENCIES_CACHE_DIR` | Override XDG cache root (bare mirrors and ephemeral worktrees) |
+| `ANTIGRAVITY_CLI` | Explicit path to standalone Antigravity CLI binary (`agy`) |
+| `RENOVATE_UPDATE_DEPENDENCIES_CHECK_TIMEOUT` | Override Antigravity CLI `--check` timeout in seconds (default `60`) |

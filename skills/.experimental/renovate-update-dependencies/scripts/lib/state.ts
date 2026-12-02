@@ -1,24 +1,146 @@
 import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import type {
-  ExecutionMode,
-  HoldRecord,
-  PrStateRecord,
-  RunEvent,
-  RunMeta,
+import {
+  VALID_PR_PHASES,
+  type DiscoverResult,
+  type ExecutionMode,
+  type HoldRecord,
+  type PrPhase,
+  type PrStateRecord,
+  type RunEvent,
+  type RunMeta,
+  type VerifierRecord,
 } from "./types.ts";
 
 const HOLD_MARKER_PREFIX = "renovate-update-dependencies:hold";
+
+const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms: number): void {
+  Atomics.wait(sleepBuf, 0, 0, Math.max(1, ms));
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+export interface FileLockOptions {
+  timeoutMs?: number;
+  staleMs?: number;
+  retryDelayMs?: number;
+}
+
+/**
+ * Cross-process advisory lock using atomic `O_CREAT | O_EXCL` (`wx`) lockfile
+ * creation. Recovers stale locks left by crashed processes (dead PID or age > staleMs).
+ */
+export function withFileLock<T>(
+  lockPath: string,
+  fn: () => T,
+  options: FileLockOptions = {},
+): T {
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const staleMs = options.staleMs ?? 30_000;
+  const retryDelayMs = options.retryDelayMs ?? 15;
+  mkdirSync(dirname(lockPath), { recursive: true });
+
+  const deadline = Date.now() + timeoutMs;
+  let fd: number | null = null;
+  const token = JSON.stringify({
+    pid: process.pid,
+    createdAt: Date.now(),
+    nonce: randomBytes(4).toString("hex"),
+  });
+
+  while (fd === null) {
+    try {
+      fd = openSync(lockPath, "wx", 0o600);
+      writeFileSync(fd, `${token}\n`, "utf8");
+      closeSync(fd);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EEXIST") throw err;
+
+      // Check whether the existing lockfile is stale (crashed process or expired).
+      let stale = false;
+      try {
+        const raw = readFileSync(lockPath, "utf8").trim();
+        if (raw) {
+          const info = JSON.parse(raw) as { pid?: number; createdAt?: number };
+          if (typeof info.pid === "number" && !isPidAlive(info.pid)) {
+            stale = true;
+          } else if (
+            typeof info.createdAt === "number" &&
+            Date.now() - info.createdAt > staleMs
+          ) {
+            stale = true;
+          }
+        } else {
+          const st = statSync(lockPath);
+          if (Date.now() - st.mtimeMs > staleMs) stale = true;
+        }
+      } catch {
+        // Lockfile disappeared or is being initialized; retry normally.
+        try {
+          const st = statSync(lockPath);
+          if (Date.now() - st.mtimeMs > staleMs) stale = true;
+        } catch {
+          // Already removed.
+        }
+      }
+
+      if (stale) {
+        try {
+          unlinkSync(lockPath);
+        } catch {
+          // Another process beat us to removing the stale lock.
+        }
+        continue;
+      }
+
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `Timed out waiting for lockfile ${lockPath} after ${timeoutMs}ms`,
+        );
+      }
+      sleepSync(retryDelayMs);
+    }
+  }
+
+  try {
+    return fn();
+  } finally {
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      // Best-effort unlock.
+    }
+  }
+}
+
+export function isValidPrPhase(phase: string): phase is PrPhase {
+  return VALID_PR_PHASES.has(phase as PrPhase);
+}
 
 export function prKey(repo: string, prNumber: number): string {
   const safeRepo = repo.replace(/[^a-zA-Z0-9._-]/g, "__");
@@ -77,6 +199,22 @@ export function prDirPath(
   return join(runDir, "prs", prKey(repo, prNumber));
 }
 
+export function verifierJsonPath(
+  runDir: string,
+  repo: string,
+  prNumber: number,
+): string {
+  return join(prDirPath(runDir, repo, prNumber), "verifier.json");
+}
+
+export function verifierMdPath(
+  runDir: string,
+  repo: string,
+  prNumber: number,
+): string {
+  return join(prDirPath(runDir, repo, prNumber), "verifier.md");
+}
+
 export function initRun(options: {
   stateRoot: string;
   mode: ExecutionMode;
@@ -120,6 +258,26 @@ export function initRun(options: {
   return { runDir: dir, meta };
 }
 
+export function finishRun(runDir: string, now: Date = new Date()): RunMeta | null {
+  const metaPath = join(runDir, "run.json");
+  return withFileLock(`${metaPath}.lock`, () => {
+    const existing = readRunMeta(runDir);
+    if (!existing) return null;
+    const next: RunMeta = {
+      ...existing,
+      finishedAt: now.toISOString(),
+    };
+    writeJsonAtomic(metaPath, next);
+    appendEvent(runDir, {
+      ts: next.finishedAt!,
+      type: "run.finished",
+      runId: existing.runId,
+      message: `Finished ${existing.mode} run`,
+    });
+    return next;
+  });
+}
+
 export function pruneOldRuns(stateRoot: string, keepRuns: number): string[] {
   if (keepRuns <= 0) return [];
   const root = runsDir(stateRoot);
@@ -142,6 +300,21 @@ export function readRunMeta(runDir: string): RunMeta | null {
   const p = join(runDir, "run.json");
   if (!existsSync(p)) return null;
   return JSON.parse(readFileSync(p, "utf8")) as RunMeta;
+}
+
+export function writeDiscoveryResult(
+  runDir: string,
+  result: DiscoverResult,
+): string {
+  const p = join(runDir, "discovery.json");
+  writeJsonAtomic(p, result);
+  return p;
+}
+
+export function readDiscoveryResult(runDir: string): DiscoverResult | null {
+  const p = join(runDir, "discovery.json");
+  if (!existsSync(p)) return null;
+  return JSON.parse(readFileSync(p, "utf8")) as DiscoverResult;
 }
 
 export function appendEvent(runDir: string, event: RunEvent): void {
@@ -170,6 +343,26 @@ export function readPrState(
   return JSON.parse(readFileSync(p, "utf8")) as PrStateRecord;
 }
 
+export function listPrStates(runDir: string): PrStateRecord[] {
+  const prsRoot = join(runDir, "prs");
+  if (!existsSync(prsRoot)) return [];
+  const records: PrStateRecord[] = [];
+  for (const entry of readdirSync(prsRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const statePath = join(prsRoot, entry.name, "state.json");
+    if (!existsSync(statePath)) continue;
+    try {
+      records.push(JSON.parse(readFileSync(statePath, "utf8")) as PrStateRecord);
+    } catch {
+      // Skip malformed partial file if any.
+    }
+  }
+  return records.sort((a, b) => {
+    if (a.repo !== b.repo) return a.repo.localeCompare(b.repo);
+    return a.prNumber - b.prNumber;
+  });
+}
+
 export function upsertPrState(
   runDir: string,
   repo: string,
@@ -179,41 +372,76 @@ export function upsertPrState(
 ): PrStateRecord {
   const dir = prDirPath(runDir, repo, prNumber);
   mkdirSync(join(dir, "proof"), { recursive: true });
+  const statePath = join(dir, "state.json");
 
-  const existing = readPrState(runDir, repo, prNumber);
-  const next: PrStateRecord = {
-    repo,
-    prNumber,
-    phase: existing?.phase ?? "queued",
-    proofFiles: existing?.proofFiles ?? [],
-    ...existing,
-    ...patch,
-    updatedAt: now.toISOString(),
-  };
+  return withFileLock(`${statePath}.lock`, () => {
+    const existing = readPrState(runDir, repo, prNumber);
+    const next: PrStateRecord = {
+      repo,
+      prNumber,
+      phase: existing?.phase ?? "queued",
+      proofFiles: existing?.proofFiles ?? [],
+      ...existing,
+      ...patch,
+      updatedAt: now.toISOString(),
+    };
 
-  if (patch.proofFiles && existing?.proofFiles) {
-    next.proofFiles = Array.from(
-      new Set([...existing.proofFiles, ...patch.proofFiles]),
-    );
-  }
+    if (patch.proofFiles && existing?.proofFiles) {
+      next.proofFiles = Array.from(
+        new Set([...existing.proofFiles, ...patch.proofFiles]),
+      );
+    }
 
-  writeJsonAtomic(join(dir, "state.json"), next);
-  appendEvent(runDir, {
-    ts: next.updatedAt,
-    type: patch.phase && patch.phase !== existing?.phase ? "pr.phase" : "pr.updated",
-    repo,
-    prNumber,
-    phase: next.phase,
-    message: patch.message,
-    data: {
-      ...(next.headSha ? { headSha: next.headSha } : {}),
-      ...(next.track ? { track: next.track } : {}),
-      ...(next.ciState ? { ciState: next.ciState } : {}),
-      ...(next.skipReason ? { skipReason: next.skipReason } : {}),
-    },
+    writeJsonAtomic(statePath, next);
+    appendEvent(runDir, {
+      ts: next.updatedAt,
+      type:
+        patch.phase && patch.phase !== existing?.phase
+          ? "pr.phase"
+          : "pr.updated",
+      repo,
+      prNumber,
+      phase: next.phase,
+      message: patch.message,
+      data: {
+        ...(next.headSha ? { headSha: next.headSha } : {}),
+        ...(next.track ? { track: next.track } : {}),
+        ...(next.ciState ? { ciState: next.ciState } : {}),
+        ...(next.skipReason ? { skipReason: next.skipReason } : {}),
+      },
+    });
+
+    return next;
   });
+}
 
-  return next;
+export function writeVerifierRecord(
+  runDir: string,
+  repo: string,
+  prNumber: number,
+  record: VerifierRecord,
+): string {
+  const dir = prDirPath(runDir, repo, prNumber);
+  mkdirSync(dir, { recursive: true });
+  const p = verifierJsonPath(runDir, repo, prNumber);
+  withFileLock(`${p}.lock`, () => {
+    writeJsonAtomic(p, record);
+  });
+  return p;
+}
+
+export function readVerifierRecord(
+  runDir: string,
+  repo: string,
+  prNumber: number,
+): VerifierRecord | null {
+  const p = verifierJsonPath(runDir, repo, prNumber);
+  if (!existsSync(p)) return null;
+  try {
+    return JSON.parse(readFileSync(p, "utf8")) as VerifierRecord;
+  } catch {
+    return null;
+  }
 }
 
 function holdsIndexPath(stateRoot: string): string {
@@ -232,9 +460,12 @@ export function readHoldIndex(stateRoot: string): Record<string, HoldRecord> {
 }
 
 export function recordLocalHold(stateRoot: string, record: HoldRecord): void {
-  const index = readHoldIndex(stateRoot);
-  index[holdKey(record.repo, record.prNumber)] = record;
-  writeJsonAtomic(holdsIndexPath(stateRoot), index);
+  const p = holdsIndexPath(stateRoot);
+  withFileLock(`${p}.lock`, () => {
+    const index = readHoldIndex(stateRoot);
+    index[holdKey(record.repo, record.prNumber)] = record;
+    writeJsonAtomic(p, index);
+  });
 }
 
 export function getLocalHold(
@@ -251,10 +482,13 @@ export function clearLocalHold(
   repo: string,
   prNumber: number,
 ): boolean {
-  const index = readHoldIndex(stateRoot);
-  const k = holdKey(repo, prNumber);
-  if (!(k in index)) return false;
-  delete index[k];
-  writeJsonAtomic(holdsIndexPath(stateRoot), index);
-  return true;
+  const p = holdsIndexPath(stateRoot);
+  return withFileLock(`${p}.lock`, () => {
+    const index = readHoldIndex(stateRoot);
+    const k = holdKey(repo, prNumber);
+    if (!(k in index)) return false;
+    delete index[k];
+    writeJsonAtomic(p, index);
+    return true;
+  });
 }

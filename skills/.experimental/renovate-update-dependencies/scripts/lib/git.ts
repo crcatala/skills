@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { assertCommandOk, defaultCommandRunner } from "./exec.ts";
+import { buildGitNetworkConfig } from "./security.ts";
 import { prKey } from "./state.ts";
 import type { CommandRunner } from "./types.ts";
 
@@ -119,12 +120,14 @@ export async function ensureMirror(
   const runner = options.runner ?? defaultCommandRunner;
   const mirrorDir = mirrorPath(options.cacheRoot, repo);
   const url = options.remoteUrl ?? `https://github.com/${repo}.git`;
+  const net = buildGitNetworkConfig(url);
 
   if (!existsSync(mirrorDir)) {
     mkdirSync(dirname(mirrorDir), { recursive: true });
     // Bare repo with standard origin fetch refspec so origin/<branch> refs stay predictable.
-    const res = await runner("git", ["clone", "--bare", url, mirrorDir]);
-    assertCommandOk("git", ["clone", "--bare", url, mirrorDir], res);
+    const cloneArgs = [...net.argsPrefix, "clone", "--bare", url, mirrorDir];
+    const res = await runner("git", cloneArgs, { env: net.env });
+    assertCommandOk("git", cloneArgs, res);
     // Ensure origin remote fetches heads cleanly into refs/remotes/origin/*.
     const cfgRes = await runner(
       "git",
@@ -137,18 +140,14 @@ export async function ensureMirror(
       ],
     );
     assertCommandOk("git", ["config", "remote.origin.fetch"], cfgRes);
-    const fetchRes = await runner(
-      "git",
-      ["--git-dir", mirrorDir, "fetch", "--prune", "origin"],
-    );
+    const fetchArgs = [...net.argsPrefix, "--git-dir", mirrorDir, "fetch", "--prune", "origin"];
+    const fetchRes = await runner("git", fetchArgs, { env: net.env });
     assertCommandOk("git", ["fetch", "--prune", "origin"], fetchRes);
     return { mirrorDir, created: true };
   }
 
-  const fetchRes = await runner(
-    "git",
-    ["--git-dir", mirrorDir, "fetch", "--prune", "origin"],
-  );
+  const fetchArgs = [...net.argsPrefix, "--git-dir", mirrorDir, "fetch", "--prune", "origin"];
+  const fetchRes = await runner("git", fetchArgs, { env: net.env });
   assertCommandOk("git", ["fetch", "--prune", "origin"], fetchRes);
   return { mirrorDir, created: false };
 }
@@ -226,6 +225,16 @@ export async function prepareWorktree(
   return { mirrorDir, worktreeDir, branchName, headSha };
 }
 
+async function getOriginUrl(
+  worktreeDir: string,
+  runner: CommandRunner,
+): Promise<string | undefined> {
+  const res = await runner("git", ["remote", "get-url", "origin"], {
+    cwd: worktreeDir,
+  });
+  return res.exitCode === 0 && res.stdout.trim() ? res.stdout.trim() : undefined;
+}
+
 export async function rebaseWorktreeOntoBase(
   worktreeDir: string,
   baseRef: string,
@@ -240,8 +249,12 @@ export async function rebaseWorktreeOntoBase(
   error?: string;
 }> {
   const runner = options.runner ?? defaultCommandRunner;
-  const fetchRes = await runner("git", ["fetch", "origin", baseRef], {
+  const originUrl = await getOriginUrl(worktreeDir, runner);
+  const net = buildGitNetworkConfig(originUrl);
+  const fetchArgs = [...net.argsPrefix, "fetch", "origin", baseRef];
+  const fetchRes = await runner("git", fetchArgs, {
     cwd: worktreeDir,
+    env: net.env,
   });
   assertCommandOk("git", ["fetch", "origin", baseRef], fetchRes);
 
@@ -396,6 +409,7 @@ export async function inspectWorktreeDiff(
     runner?: CommandRunner;
   } = {},
 ): Promise<{
+  headSha: string;
   changedFiles: string[];
   hasEdits: boolean;
   forbiddenTouches: string[];
@@ -431,9 +445,44 @@ export async function inspectWorktreeDiff(
     forbidPatterns.some((pat) => matchGlob(pat, file)),
   );
 
+  const headRes = await runner("git", ["rev-parse", "HEAD"], { cwd: worktreeDir });
+  const headSha = assertCommandOk("git", ["rev-parse", "HEAD"], headRes).trim();
+
   return {
+    headSha,
     changedFiles,
     hasEdits: changedFiles.length > 0,
     forbiddenTouches,
   };
+}
+
+export async function pushWorktreeBranch(
+  worktreeDir: string,
+  headRef: string,
+  options: {
+    forceWithLease?: boolean;
+    runner?: CommandRunner;
+  } = {},
+): Promise<{ headSha: string; headRef: string; pushed: true }> {
+  const runner = options.runner ?? defaultCommandRunner;
+  const originUrl = await getOriginUrl(worktreeDir, runner);
+  const net = buildGitNetworkConfig(originUrl);
+
+  const headRes = await runner("git", ["rev-parse", "HEAD"], { cwd: worktreeDir });
+  const headSha = assertCommandOk("git", ["rev-parse", "HEAD"], headRes).trim();
+
+  const pushArgs = [
+    ...net.argsPrefix,
+    "push",
+    ...(options.forceWithLease ? ["--force-with-lease"] : []),
+    "origin",
+    `HEAD:refs/heads/${headRef}`,
+  ];
+  const pushRes = await runner("git", pushArgs, {
+    cwd: worktreeDir,
+    env: net.env,
+  });
+  assertCommandOk("git", ["push", "origin", `HEAD:refs/heads/${headRef}`], pushRes);
+
+  return { headSha, headRef, pushed: true };
 }

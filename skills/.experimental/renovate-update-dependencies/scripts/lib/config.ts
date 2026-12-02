@@ -66,6 +66,7 @@ export function createDefaultConfig(): SkillConfig {
       require_blind_verifier_on_edits: true,
       respect_stability_days: true,
       verify_pinned_action_age: true,
+      require_verified_action_timestamp: false,
       min_action_age_days: 7,
       ignore_scripts: true,
       merge_strategy: "squash",
@@ -261,6 +262,7 @@ function mergeGlobalConfig(
       "require_blind_verifier_on_edits",
       "respect_stability_days",
       "verify_pinned_action_age",
+      "require_verified_action_timestamp",
       "ignore_scripts",
     ] as const) {
       if (p[key] !== undefined) {
@@ -398,6 +400,7 @@ function validateRepoOverride(
     for (const key of [
       "respect_stability_days",
       "verify_pinned_action_age",
+      "require_verified_action_timestamp",
       "ignore_scripts",
       "require_blind_verifier_on_edits",
     ] as const) {
@@ -484,6 +487,7 @@ function applyRepoOverride(
       key:
         | "respect_stability_days"
         | "verify_pinned_action_age"
+        | "require_verified_action_timestamp"
         | "ignore_scripts"
         | "require_blind_verifier_on_edits",
     ): void => {
@@ -495,6 +499,7 @@ function applyRepoOverride(
     };
     applyBoolGuard("respect_stability_days");
     applyBoolGuard("verify_pinned_action_age");
+    applyBoolGuard("require_verified_action_timestamp");
     applyBoolGuard("ignore_scripts");
     applyBoolGuard("require_blind_verifier_on_edits");
 

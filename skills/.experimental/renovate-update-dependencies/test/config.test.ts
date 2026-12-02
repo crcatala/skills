@@ -60,6 +60,7 @@ describe("loadConfig", () => {
     assert.equal(cfg.policy.require_blind_verifier_on_edits, true);
     assert.equal(cfg.policy.respect_stability_days, true);
     assert.equal(cfg.policy.verify_pinned_action_age, true);
+    assert.equal(cfg.policy.require_verified_action_timestamp, false);
     assert.equal(cfg.policy.min_action_age_days, 7);
     assert.equal(cfg.policy.ignore_scripts, true);
     assert.equal(cfg.github.post_comments, "never");
@@ -110,6 +111,7 @@ describe("loadConfig", () => {
         policy: {
           respect_stability_days: false,
           verify_pinned_action_age: false,
+          require_verified_action_timestamp: true,
           ignore_scripts: false,
           require_blind_verifier_on_edits: false,
           min_action_age_days: 1,
@@ -127,6 +129,8 @@ describe("loadConfig", () => {
     });
     assert.equal(cfg.policy.respect_stability_days, true);
     assert.equal(cfg.policy.verify_pinned_action_age, true);
+    // Repo-local can tighten require_verified_action_timestamp from false -> true
+    assert.equal(cfg.policy.require_verified_action_timestamp, true);
     assert.equal(cfg.policy.ignore_scripts, true);
     assert.equal(cfg.policy.require_blind_verifier_on_edits, true);
     assert.equal(cfg.policy.min_action_age_days, 7);

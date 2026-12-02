@@ -104,11 +104,78 @@ describe("cli.ts", () => {
     assert.match(typo.stderr, /Unknown option --dry_run/);
 
     const merge = runCli(
-      ["safe-merge", "--repo", "acme/app", "--pr", "1", "--expected-sha", "abc", "--dryrun"],
+      [
+        "safe-merge",
+        "--run-dir",
+        mkTemp(),
+        "--repo",
+        "acme/app",
+        "--pr",
+        "1",
+        "--expected-sha",
+        "abc",
+        "--dryrun",
+      ],
       env,
     );
     assert.equal(merge.status, 2);
     assert.match(merge.stderr, /Unknown option --dryrun/);
+
+    // Caller-supplied verifier/baseline bypass flags are rejected on safe-merge CLI.
+    const bypassVerifier = runCli(
+      [
+        "safe-merge",
+        "--run-dir",
+        mkTemp(),
+        "--repo",
+        "acme/app",
+        "--pr",
+        "1",
+        "--expected-sha",
+        "a".repeat(40),
+        "--verifier-approved-sha",
+        "a".repeat(40),
+      ],
+      env,
+    );
+    assert.equal(bypassVerifier.status, 2);
+    assert.match(bypassVerifier.stderr, /Unknown option --verifier-approved-sha/);
+
+    const bypassBaseline = runCli(
+      [
+        "safe-merge",
+        "--run-dir",
+        mkTemp(),
+        "--repo",
+        "acme/app",
+        "--pr",
+        "1",
+        "--expected-sha",
+        "a".repeat(40),
+        "--baseline-failing",
+        "test",
+      ],
+      env,
+    );
+    assert.equal(bypassBaseline.status, 2);
+    assert.match(bypassBaseline.stderr, /Unknown option --baseline-failing/);
+
+    const badPhase = runCli(
+      [
+        "emit",
+        "--run-dir",
+        mkTemp(),
+        "--repo",
+        "acme/app",
+        "--pr",
+        "1",
+        "--phase",
+        "made-up-phase",
+      ],
+      env,
+    );
+    assert.equal(badPhase.status, 2);
+    assert.match(badPhase.stderr, /Invalid --phase/);
 
     const missing = runCli(["init-run", "--mode", "--repos", "acme/app"], env);
     assert.equal(missing.status, 2);
@@ -197,5 +264,77 @@ describe("cli.ts", () => {
     );
     assert.equal(res.status, 1, res.stderr);
     assert.match(JSON.parse(res.stdout).repos[0].error, /Bad credentials/);
+  });
+
+  test("emit validates and persists verifier verdict, spawn --check works, and report generates md + html", () => {
+    const tmp = mkTemp();
+    const env = isolatedEnv(tmp);
+    const sha = "f".repeat(40);
+
+    const init = runCli(["init-run", "--mode", "dry-run", "--repos", "acme/app"], env, tmp);
+    assert.equal(init.status, 0, init.stderr);
+    const { runDir } = JSON.parse(init.stdout) as { runDir: string };
+
+    const verifierMd = join(tmp, "v.md");
+    writeFileSync(
+      verifierMd,
+      `VERDICT: APPROVE\nHEAD_SHA: ${sha}\nSUMMARY: Clean migration.\n`,
+    );
+
+    const emitVer = runCli(
+      [
+        "emit",
+        "--run-dir",
+        runDir,
+        "--repo",
+        "acme/app",
+        "--pr",
+        "4",
+        "--phase",
+        "verifying",
+        "--head-sha",
+        sha,
+        "--edited",
+        "--verifier-verdict",
+        "APPROVE",
+        "--verifier-file",
+        verifierMd,
+      ],
+      env,
+      tmp,
+    );
+    assert.equal(emitVer.status, 0, emitVer.stderr);
+    assert.equal(JSON.parse(emitVer.stdout).verifier.verdict, "APPROVE");
+
+    // safe-merge dry-run succeeds using the persisted verifier record
+    const sm = runCli(
+      [
+        "safe-merge",
+        "--run-dir",
+        runDir,
+        "--repo",
+        "acme/app",
+        "--pr",
+        "4",
+        "--expected-sha",
+        sha,
+      ],
+      env,
+      tmp,
+    );
+    assert.equal(sm.status, 0, sm.stderr);
+    assert.equal(JSON.parse(sm.stdout).action, "dry-run-verified");
+
+    // spawn --check succeeds on default native config
+    const sp = runCli(["spawn", "--check"], env, tmp);
+    assert.equal(sp.status, 0, sp.stderr);
+    assert.equal(JSON.parse(sp.stdout).ok, true);
+
+    // report generates report.md and report.html
+    const rep = runCli(["report", "--run-dir", runDir, "--finalize"], env, tmp);
+    assert.equal(rep.status, 0, rep.stderr);
+    const repOut = JSON.parse(rep.stdout) as { mdPath: string; htmlPath: string };
+    assert.equal(existsSync(repOut.mdPath), true);
+    assert.equal(existsSync(repOut.htmlPath), true);
   });
 });

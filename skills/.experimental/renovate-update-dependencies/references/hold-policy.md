@@ -1,0 +1,100 @@
+# Hold Policy & Executive Decision Brief Template
+
+The default bias is **upgrade, migrate, prove, and merge** (`policy.bias: "upgrade"`).
+Holding a PR for a human should be **rare and high-signal**—reserved for
+genuine product, infrastructure, security, or verification boundaries, never
+for effort size.
+
+## 1. Do NOT Hold For
+
+Work through these autonomously (Worker + Blind Verifier + CI):
+- Large mechanical or structural refactors across many files.
+- 1:1 API renames, import path moves, option restructurings, or type signature
+  updates with clear behavioral equivalents.
+- Test updates required because internal mocks/fixtures changed (while
+  preserving behavioral assertions).
+- Resolvable lockfile, peer-dependency, or rebase conflicts on Renovate's
+  branch.
+- Upgrading a tightly coupled peer pair that requires coordinated migration
+  steps documented upstream.
+
+## 2. DO Hold For
+
+Escalate to `held` immediately (at the Planning Checkpoint when detected early,
+or after retry/review caps) when **any** of these six boundaries is crossed:
+
+1. **Product, UX, or architecture ambiguity**: Upstream removed or
+   fundamentally changed a feature with multiple valid replacement paths that
+   change user-visible behavior or system architecture.
+2. **Out-of-repo infrastructure contract or license change**: The upgrade
+   requires bumping a database, OS image, cloud hosting runtime (violating
+   `runtime_constraints`), or introduces a material license change (e.g.
+   MIT/Apache → BSL/SSPL/AGPL).
+3. **Supply-chain or security red flag**: Unaged release or SHA-pinned Action
+   violation, unexpected lifecycle script escalation (`preinstall`/`postinstall`),
+   maintainer/tarball anomaly, retracted version, or a new unresolved CVE
+   introduced by the bump.
+4. **Confirmed upstream regression with no clean workaround**: Reproducible
+   upstream bug in the target version with no safe shim or patch.
+5. **Unverifiable high-blast-radius runtime path**: High-scrutiny dependency
+   (`policy.high_scrutiny_patterns`: auth, crypto, payments, ORM/DB schema
+   migrations) where automated tests and local smoke checks cannot meaningfully
+   prove behavioral equivalence.
+6. **Unresolved Verifier objection or CI deadlock**: Worker and Blind Verifier
+   remain deadlocked after `orchestration.max_review_rounds`, or CI still fails
+   after `orchestration.max_ci_retries` / `worker_timeout_minutes`.
+
+> **Note on grouped PRs**: If a single package inside a grouped Renovate PR
+> hits a Hold boundary, hold the PR cleanly and name the **exact culprit
+> package** in the Decision Brief. Never silently downgrade one package on
+> Renovate's branch.
+
+## 3. Standardized Decision Brief (`prs/<id>/assessment.md`)
+
+Every held PR must write `prs/<id>/assessment.md` following this exact
+structure so `scripts/commands/report.ts` can extract the risk, options, and
+recommendation directly into the top section of `report.md` and `report.html`:
+
+```markdown
+# Decision Brief: <owner/repo>#<pr> — <dependency from -> to>
+
+- **PR:** <url>
+- **Head SHA:** `<headSha>`
+- **Hold Boundary:** <1–6 category from Hold Policy>
+- **Culprit Package (if grouped):** <package name or N/A>
+
+## What Changed
+<2–3 sentences summarizing the upstream breaking change or boundary hit, with links to upstream release notes/issues.>
+
+## Evidence & Call Sites
+- `<path/to/file.ts:line>` — <why this call site or constraint is affected>
+- <test/CI/proof evidence or runtime constraint reference>
+
+## Exact Risk
+<1–2 crisp sentences stating what breaks or what decision cannot be made autonomously.>
+
+## Options
+- **Option A (Recommended):** <concrete action> — Effort: <S/M/L>. Trade-offs: <concise pros/cons>.
+- **Option B:** <alternative concrete action, e.g. defer/pin/replace> — Effort: <S/M/L>. Trade-offs: <concise pros/cons>.
+- **Option C (optional):** <third concrete option if genuinely distinct>.
+
+## Recommendation
+<1–2 sentences naming the recommended option and why it is the best path forward.>
+```
+
+## 4. Recording a Hold
+
+Always record holds via `emit --phase held --record-hold`:
+
+```bash
+node {baseDir}/scripts/cli.ts emit \
+  --run-dir <runDir> --repo <owner/repo> --pr <num> \
+  --phase held --head-sha <sha> \
+  --hold-reason "<concise 1-line reason>" --record-hold
+```
+
+This atomically updates `holds.json` (lock-protected across parallel repos) so
+subsequent runs skip `(repo, pr, headSha)` as `already-held` until Renovate
+pushes a new commit or the user passes `--recheck`. Only post a GitHub PR
+comment (including the returned `holdMarker`) when `github.post_comments` is
+enabled for the repo (`holds-only`, `migrated-and-holds`, or `all`).
