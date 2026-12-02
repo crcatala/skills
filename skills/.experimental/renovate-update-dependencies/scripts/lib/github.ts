@@ -267,15 +267,23 @@ export function classifyPr(input: {
     /to v?0\.\d+/i.test(input.title) ||
     /`0\.\d+\.\d+`\s*->\s*`0\.\d+/i.test(input.body);
 
+  const runtimeNamePattern =
+    "(?:(?:docker\\.io/)?library/)?(?:ruby|node\\.?js|node|python|golang|go|rust|typescript)";
+  const runtimeEcosystemNounNeg =
+    "(?!\\s+(?:crate|module|package|gem|plugin|sdk|client|driver|adapter)\\b)";
+  const runtimeTokenRe = new RegExp(
+    `(?<![@/._a-z0-9-])${runtimeNamePattern}(?![@/._a-z0-9-])${runtimeEcosystemNounNeg}`,
+    "i",
+  );
+  const runtimeBranchRe =
+    /(?:^|\/)(?:major-)?(?:(?:docker\.io-)?library-)?(?:ruby|node\.?js|node|python|golang|go|rust|typescript)(?:[-/.]|$)/i;
+  const runtimeTitlePhraseRe = new RegExp(
+    `\\b(?:update|bump|upgrade)\\s+(?:dependency\\s+)?${runtimeNamePattern}(?![@/._a-z0-9-])${runtimeEcosystemNounNeg}`,
+    "i",
+  );
   const isRuntime =
-    /\b(ruby|node\.?js|node|python|golang|go|rust|typescript)\b/i.test(input.title) &&
-    (lowerBranch.includes("ruby") ||
-      lowerBranch.includes("node") ||
-      lowerBranch.includes("python") ||
-      lowerBranch.includes("typescript") ||
-      /update\s+(?:dependency\s+)?(ruby|node\.?js|node|python|typescript)/i.test(
-        input.title,
-      ));
+    runtimeTokenRe.test(input.title) &&
+    (runtimeBranchRe.test(lowerBranch) || runtimeTitlePhraseRe.test(input.title));
 
   const isGrouped =
     lowerTitle.includes("non-major") ||
@@ -1350,11 +1358,16 @@ export async function discoverRepoPrs(
       recheck: options.recheck,
     });
 
+    const blockedByChecksOrGates =
+      effectiveFailingChecks.length > 0 ||
+      effectivePendingChecks.length > 0 ||
+      renovateGates.some((g) => g.state === "fail" || g.state === "pending");
+
     const requiresHumanMerge =
       (prProtection.requiresApprovingReviews &&
         prProtection.requiredApprovingReviewCount > 0) ||
       prProtection.requiresCommitSignatures ||
-      node.mergeStateStatus === "BLOCKED";
+      (node.mergeStateStatus === "BLOCKED" && !blockedByChecksOrGates);
 
     prs.push({
       repo,
