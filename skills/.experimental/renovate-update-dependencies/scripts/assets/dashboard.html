@@ -441,6 +441,8 @@
         drawerTab: "worker-log",
         eventSource: null,
         logSource: null,
+        drawerFetchController: null,
+        drawerRequestSeq: 0,
         autoScrollLog: true,
       };
 
@@ -546,12 +548,15 @@
             container.appendChild(el("pre", { textContent: buf.join("\n") }));
             continue;
           }
-          const heading = line.match(/^(#{1,4})\s+(.+)$/);
+          const heading = line.match(/^(#{1,4})\s+(.*)$/);
           if (heading) {
-            const tag = "h" + heading[1].length;
-            const h = el(tag);
-            appendInline(h, heading[2]);
-            container.appendChild(h);
+            const text = heading[2].trim();
+            if (text) {
+              const tag = "h" + heading[1].length;
+              const h = el(tag);
+              appendInline(h, text);
+              container.appendChild(h);
+            }
             i += 1;
             continue;
           }
@@ -597,8 +602,13 @@
           while (
             i < lines.length &&
             lines[i].trim() &&
-            !/^(#{1,4}\s+|```|\s*[-*]\s+|\s*\d+\.\s+|\s*>\s?)/.test(lines[i])
+            !/^(#{1,4}\s+|\s*```|\s*[-*]\s+|\s*\d+\.\s+|\s*>\s?)/.test(lines[i])
           ) {
+            pLines.push(lines[i]);
+            i += 1;
+          }
+          // Guarantee forward progress on any unmatched line.
+          if (pLines.length === 0) {
             pLines.push(lines[i]);
             i += 1;
           }
@@ -1013,8 +1023,17 @@
         }
       }
 
-      function closeDrawer() {
+      function cancelDrawerWork() {
         closeLogStream();
+        state.drawerRequestSeq += 1;
+        if (state.drawerFetchController) {
+          state.drawerFetchController.abort();
+          state.drawerFetchController = null;
+        }
+      }
+
+      function closeDrawer() {
+        cancelDrawerWork();
         state.selectedPrId = null;
         $("drawer").classList.add("hidden");
         $("drawer-backdrop").classList.add("hidden");
@@ -1072,7 +1091,8 @@
       }
 
       async function renderDrawerTab(entry) {
-        closeLogStream();
+        cancelDrawerWork();
+        const reqSeq = state.drawerRequestSeq;
         const body = $("drawer-body");
         clear(body);
         const runId = state.selectedRunId;
@@ -1138,11 +1158,15 @@
 
         if (["research.md", "assessment.md", "verifier.md", "verifier.json"].includes(state.drawerTab)) {
           const name = state.drawerTab;
+          const controller = new AbortController();
+          state.drawerFetchController = controller;
           body.appendChild(el("div", { className: "muted", textContent: `Loading ${name}…` }));
           try {
             const resp = await fetch(
-              `/api/runs/${encodeURIComponent(runId)}/prs/${encodeURIComponent(entry.prId)}/artifact/${encodeURIComponent(name)}`
+              `/api/runs/${encodeURIComponent(runId)}/prs/${encodeURIComponent(entry.prId)}/artifact/${encodeURIComponent(name)}`,
+              { signal: controller.signal }
             );
+            if (reqSeq !== state.drawerRequestSeq) return;
             clear(body);
             if (!resp.ok) {
               body.appendChild(
@@ -1151,6 +1175,7 @@
               return;
             }
             const text = await resp.text();
+            if (reqSeq !== state.drawerRequestSeq) return;
             if (name.endsWith(".json")) {
               let formatted = text;
               try {
@@ -1162,9 +1187,14 @@
             } else {
               body.appendChild(renderSafeMarkdown(text));
             }
-          } catch {
+          } catch (err) {
+            if (reqSeq !== state.drawerRequestSeq || (err && err.name === "AbortError")) return;
             clear(body);
             body.appendChild(el("div", { className: "muted", textContent: `Failed to load ${name}.` }));
+          } finally {
+            if (state.drawerFetchController === controller) {
+              state.drawerFetchController = null;
+            }
           }
           return;
         }

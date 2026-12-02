@@ -352,7 +352,17 @@ export function listPrStates(runDir: string): PrStateRecord[] {
     const statePath = join(prsRoot, entry.name, "state.json");
     if (!existsSync(statePath)) continue;
     try {
-      records.push(JSON.parse(readFileSync(statePath, "utf8")) as PrStateRecord);
+      const parsed = JSON.parse(readFileSync(statePath, "utf8")) as unknown;
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        typeof (parsed as PrStateRecord).repo === "string" &&
+        typeof (parsed as PrStateRecord).prNumber === "number" &&
+        typeof (parsed as PrStateRecord).phase === "string"
+      ) {
+        records.push(parsed as PrStateRecord);
+      }
     } catch {
       // Skip malformed partial file if any.
     }

@@ -30,6 +30,59 @@ function shellQuote(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`;
 }
 
+async function probeExistingWebMonitor(
+  stateRoot: string,
+  requestedPort: number,
+  runId: string,
+): Promise<{
+  url: string;
+  baseUrl: string;
+  port: number;
+  pid: number;
+  readyFile: string;
+  reused: true;
+} | null> {
+  const stateReadyPath = join(stateRoot, "monitor-web.json");
+  if (!existsSync(stateReadyPath)) return null;
+  let parsed: { baseUrl?: string; port?: number; pid?: number };
+  try {
+    parsed = JSON.parse(readFileSync(stateReadyPath, "utf8")) as {
+      baseUrl?: string;
+      port?: number;
+      pid?: number;
+    };
+  } catch {
+    return null;
+  }
+  if (
+    typeof parsed.baseUrl !== "string" ||
+    !/^http:\/\/127\.0\.0\.1:\d+$/.test(parsed.baseUrl) ||
+    typeof parsed.port !== "number" ||
+    typeof parsed.pid !== "number"
+  ) {
+    return null;
+  }
+  if (requestedPort > 0 && parsed.port !== requestedPort) {
+    return null;
+  }
+  try {
+    const resp = await fetch(`${parsed.baseUrl}/api/runs`, {
+      signal: AbortSignal.timeout(500),
+    });
+    if (!resp.ok) return null;
+    return {
+      url: `${parsed.baseUrl}/#run=${encodeURIComponent(runId)}`,
+      baseUrl: parsed.baseUrl,
+      port: parsed.port,
+      pid: parsed.pid,
+      readyFile: stateReadyPath,
+      reused: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function launchDetachedWebMonitor(options: {
   runId: string;
   runDir: string;
@@ -38,9 +91,25 @@ async function launchDetachedWebMonitor(options: {
   configPath?: string;
   timeoutMs?: number;
 }): Promise<{
-  launched?: { url: string; baseUrl: string; port: number; pid: number; readyFile: string };
+  launched?: {
+    url: string;
+    baseUrl: string;
+    port: number;
+    pid: number;
+    readyFile: string;
+    reused?: boolean;
+  };
   launchError?: string;
 }> {
+  const existing = await probeExistingWebMonitor(
+    options.stateRoot,
+    options.port,
+    options.runId,
+  );
+  if (existing) {
+    return { launched: existing };
+  }
+
   const readyFile = join(options.runDir, "monitor-web.json");
   const logFile = join(options.runDir, "monitor-web.log");
   const args = [
@@ -115,6 +184,12 @@ async function launchDetachedWebMonitor(options: {
     await new Promise((r) => setTimeout(r, 40));
   }
 
+  // Readiness timed out: terminate the unresponsive child so it never leaks.
+  try {
+    child.kill("SIGTERM");
+  } catch {
+    // Already exited.
+  }
   child.unref();
   return {
     launchError: `Timed out waiting for monitor --web readiness file (${readyFile})`,
@@ -231,11 +306,21 @@ async function cliInitRun(argv: string[]): Promise<void> {
   const tuiCommand = `node ${shellQuote(CLI_SCRIPT_PATH)} monitor --run ${shellQuote(meta.runId)}${stateRootArg}`;
   const webCommand = `node ${shellQuote(CLI_SCRIPT_PATH)} monitor --web --run ${shellQuote(meta.runId)}${stateRootArg}`;
 
+  const stopCommand = `node ${shellQuote(CLI_SCRIPT_PATH)} monitor --stop${stateRootArg}`;
+
   const monitorInfo: {
     autoLaunch: string;
     tuiCommand: string;
     webCommand: string;
-    launched?: { url: string; baseUrl: string; port: number; pid: number; readyFile: string };
+    stopCommand?: string;
+    launched?: {
+      url: string;
+      baseUrl: string;
+      port: number;
+      pid: number;
+      readyFile: string;
+      reused?: boolean;
+    };
     launchError?: string;
   } = {
     autoLaunch: cfg.monitor.auto_launch,
@@ -254,7 +339,10 @@ async function cliInitRun(argv: string[]): Promise<void> {
       port: cfg.monitor.web_port,
       configPath,
     });
-    if (launchRes.launched) monitorInfo.launched = launchRes.launched;
+    if (launchRes.launched) {
+      monitorInfo.launched = launchRes.launched;
+      monitorInfo.stopCommand = stopCommand;
+    }
     if (launchRes.launchError) monitorInfo.launchError = launchRes.launchError;
   }
 

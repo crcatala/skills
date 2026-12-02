@@ -10,10 +10,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { request as httpRequest } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import {
   buildRunDetail,
   renderTuiFrame,
@@ -526,6 +528,114 @@ describe("monitor --web HTTP/SSE server & security boundaries", () => {
     }
   });
 
+  test("rejects symlinked prs/ directory and escaped state/event files without leaking content", async () => {
+    const stateRoot = mkTemp();
+    const outsideDir = mkTemp();
+    const outsidePrDir = join(outsideDir, "acme__app__1");
+    mkdirSync(outsidePrDir, { recursive: true });
+    writeFileSync(
+      join(outsidePrDir, "state.json"),
+      JSON.stringify({ repo: "acme/app", prNumber: 1, phase: "held", message: "OUTSIDE_SECRET" }),
+      "utf8",
+    );
+    writeFileSync(join(outsidePrDir, "worker.log"), "OUTSIDE_SECRET_LOG\n", "utf8");
+    writeFileSync(
+      join(outsideDir, "events.ndjson"),
+      `${JSON.stringify({ ts: "2026-12-02T00:00:00Z", type: "run.started", message: "OUTSIDE_EVENT" })}\n`,
+      "utf8",
+    );
+
+    const runDir = join(stateRoot, "runs", "20261202-115500-symprs");
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(
+      join(runDir, "run.json"),
+      JSON.stringify({
+        runId: "20261202-115500-symprs",
+        startedAt: "2026-12-02T11:55:00.000Z",
+        mode: "dry-run",
+        scope: { repos: ["acme/app"] },
+        stateDir: runDir,
+        configSources: [],
+      }),
+      "utf8",
+    );
+    symlinkSync(outsideDir, join(runDir, "prs"));
+    symlinkSync(join(outsideDir, "events.ndjson"), join(runDir, "events.ndjson"));
+
+    const server = await startMonitorWebServer({ stateRoot, port: 0 });
+    try {
+      const logRes = await rawHttpGet(
+        server.port,
+        "/api/runs/20261202-115500-symprs/prs/acme__app__1/log?kind=worker",
+      );
+      assert.equal(logRes.status, 403);
+      assert.equal(logRes.body.includes("OUTSIDE_SECRET"), false);
+
+      const detailRes = await fetch(`${server.url}/api/runs/20261202-115500-symprs`);
+      assert.equal(detailRes.status, 200);
+      const text = await detailRes.text();
+      assert.equal(text.includes("OUTSIDE_SECRET"), false);
+      assert.equal(text.includes("OUTSIDE_EVENT"), false);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("handles malformed discovery.json, null state.json, and corrupt run.json without crashing", async () => {
+    const stateRoot = mkTemp();
+    const { runDir } = seedSampleRun(
+      stateRoot,
+      "20261202-115800-badjson",
+      "2026-12-02T11:58:00.000Z",
+    );
+    writeFileSync(join(runDir, "discovery.json"), "{", "utf8");
+    const badPrDir = join(runDir, "prs", "acme__broken__99");
+    mkdirSync(badPrDir, { recursive: true });
+    writeFileSync(join(badPrDir, "state.json"), "null", "utf8");
+
+    const corruptRunDir = join(stateRoot, "runs", "20261202-115900-corrupt");
+    mkdirSync(corruptRunDir, { recursive: true });
+    writeFileSync(join(corruptRunDir, "run.json"), "not-json", "utf8");
+
+    const server = await startMonitorWebServer({ stateRoot, port: 0 });
+    try {
+      const runsRes = await fetch(`${server.url}/api/runs`);
+      assert.equal(runsRes.status, 200);
+      const runsData = (await runsRes.json()) as { runs: Array<{ runId: string }> };
+      assert.equal(runsData.runs.length, 2);
+
+      const detailRes = await fetch(`${server.url}/api/runs/20261202-115800-badjson`);
+      assert.equal(detailRes.status, 200);
+      const detail = (await detailRes.json()) as { prs: Array<{ prId: string }> };
+      assert.ok(detail.prs.length >= 4);
+      assert.equal(detail.prs.some((p) => p.prId === "acme__broken__99"), false);
+
+      const corruptRes = await fetch(`${server.url}/api/runs/20261202-115900-corrupt`);
+      assert.equal(corruptRes.status, 200);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("falls back to newest retained run when defaultRunId was pruned or missing", async () => {
+    const stateRoot = mkTemp();
+    seedSampleRun(stateRoot, "20261202-120500-alive1", "2026-12-02T12:05:00.000Z");
+
+    const server = await startMonitorWebServer({
+      stateRoot,
+      port: 0,
+      defaultRunId: "20261202-010000-pruned",
+    });
+    try {
+      const res = await fetch(`${server.url}/api/runs`);
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as { defaultRunId: string | null };
+      assert.equal(data.defaultRunId, "20261202-120500-alive1");
+    } finally {
+      await server.close();
+    }
+  });
+
   test("streams replayed and newly appended SSE events and state snapshots live", async () => {
     const stateRoot = mkTemp();
     const { runDir } = seedSampleRun(
@@ -700,8 +810,48 @@ describe("monitor --web HTTP/SSE server & security boundaries", () => {
       writeFileSync(pr42Log, `${readFileSync(pr42Log, "utf8")}tests passed!\n`, "utf8");
       await waitForText("tests passed!");
 
+      // Verify SSE emits byte-offset id: and Last-Event-ID resumes without duplication
+      const idMatches = Array.from(acc.matchAll(/^id:\s*(\d+)$/gm)).map((m) => Number(m[1]));
+      assert.ok(idMatches.length >= 2);
+      const lastOffset = idMatches[idMatches.length - 1];
+
       controller.abort();
       await reader.cancel().catch(() => {});
+
+      const controller2 = new AbortController();
+      try {
+        const resp2 = await fetch(
+          `${server.url}/api/runs/20261202-121500-log999/prs/${pr42Id}/log?kind=worker&stream=1`,
+          {
+            signal: controller2.signal,
+            headers: { "Last-Event-ID": String(lastOffset) },
+          },
+        );
+        assert.equal(resp2.status, 200);
+        assert.ok(resp2.body);
+        const reader2 = resp2.body.getReader();
+        writeFileSync(pr42Log, `${readFileSync(pr42Log, "utf8")}resumed line!\n`, "utf8");
+        let acc2 = "";
+        const deadline = Date.now() + 3000;
+        while (!acc2.includes("resumed line!")) {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) throw new Error("Timed out waiting for resumed log chunk");
+          const chunk = await Promise.race([
+            reader2.read(),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error("Resume stream timeout")), remaining),
+            ),
+          ]);
+          if (chunk.done) break;
+          acc2 += decoder.decode(chunk.value, { stream: true });
+        }
+        assert.equal(acc2.includes("building app..."), false);
+        assert.equal(acc2.includes("tests passed!"), false);
+        controller2.abort();
+        await reader2.cancel().catch(() => {});
+      } finally {
+        controller2.abort();
+      }
     } finally {
       controller.abort();
       await server.close();
@@ -842,6 +992,73 @@ describe("init-run monitor commands and opt-in auto_launch", () => {
       assert.equal(apiRes.status, 200);
       const body = (await apiRes.json()) as { defaultRunId: string };
       assert.equal(body.defaultRunId, out.meta.runId);
+
+      // Second init-run reuses the healthy detached monitor instead of leaking a second process
+      const res2 = spawnSync(
+        process.execPath,
+        [
+          cliPath,
+          "init-run",
+          "--mode",
+          "dry-run",
+          "--repos",
+          "acme/app",
+          "--config",
+          cfgPath,
+          "--state-root",
+          stateRoot,
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_CONFIG_GLOBAL: "/dev/null",
+          },
+        },
+      );
+      assert.equal(res2.status, 0, res2.stderr);
+      const out2 = JSON.parse(res2.stdout) as {
+        monitor: { launched?: { pid: number; reused?: boolean } };
+      };
+      assert.equal(out2.monitor.launched?.pid, pid);
+      assert.equal(out2.monitor.launched?.reused, true);
+
+      // --no-auto-launch suppresses launching
+      const res3 = spawnSync(
+        process.execPath,
+        [
+          cliPath,
+          "init-run",
+          "--mode",
+          "dry-run",
+          "--repos",
+          "acme/app",
+          "--config",
+          cfgPath,
+          "--state-root",
+          stateRoot,
+          "--no-auto-launch",
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_CONFIG_GLOBAL: "/dev/null",
+          },
+        },
+      );
+      assert.equal(res3.status, 0, res3.stderr);
+      const out3 = JSON.parse(res3.stdout) as { monitor: { launched?: unknown } };
+      assert.equal(out3.monitor.launched, undefined);
+
+      // monitor --stop cleanly stops the detached server
+      const stopRes = spawnSync(
+        process.execPath,
+        [cliPath, "monitor", "--stop", "--state-root", stateRoot],
+        { encoding: "utf8" },
+      );
+      assert.equal(stopRes.status, 0, stopRes.stderr);
+      assert.equal((JSON.parse(stopRes.stdout) as { stopped: boolean }).stopped, true);
     } finally {
       try {
         process.kill(pid, "SIGTERM");
@@ -851,10 +1068,116 @@ describe("init-run monitor commands and opt-in auto_launch", () => {
     }
   });
 
-  test("dashboard.html is self-contained with zero external CDN URLs", () => {
+  test("returns launchError without failing init-run when configured web_port is occupied", async () => {
+    const tmp = mkTemp();
+    const stateRoot = join(tmp, "state");
+    const cfgPath = join(tmp, "config.json");
+
+    const blocker = createNetServer();
+    await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+    const occupiedPort = (blocker.address() as { port: number }).port;
+    try {
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({
+          monitor: { auto_launch: "web", web_port: occupiedPort, keep_runs: 10 },
+        }),
+        "utf8",
+      );
+
+      const res = spawnSync(
+        process.execPath,
+        [
+          cliPath,
+          "init-run",
+          "--mode",
+          "dry-run",
+          "--repos",
+          "acme/app",
+          "--config",
+          cfgPath,
+          "--state-root",
+          stateRoot,
+        ],
+        {
+          encoding: "utf8",
+          env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" },
+        },
+      );
+      assert.equal(res.status, 0, res.stderr);
+      const out = JSON.parse(res.stdout) as {
+        monitor: { launched?: unknown; launchError?: string };
+      };
+      assert.equal(out.monitor.launched, undefined);
+      assert.match(out.monitor.launchError ?? "", /exited early/);
+    } finally {
+      await new Promise<void>((resolve) => blocker.close(() => resolve()));
+    }
+  });
+
+  test("dashboard.html is self-contained, guards stale artifact fetches, and handles empty headings without hanging", () => {
     const html = readFileSync(dashboardPath, "utf8");
     assert.doesNotMatch(html, /https?:\/\//i);
     assert.match(html, /prefers-color-scheme:\s*dark/);
     assert.match(html, /EventSource/);
+    assert.match(html, /drawerRequestSeq/);
+    assert.match(html, /AbortController/);
+
+    // Extract and run renderSafeMarkdown in a sandbox with a minimal DOM mock
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch);
+    const fnMatch = scriptMatch[1].match(
+      /(function el\([\s\S]*?\n      \})\s+function clear[\s\S]*?(function safeHttpUrl\([\s\S]*?\n      \})[\s\S]*?(function renderSafeMarkdown\([\s\S]*?\n      \})/,
+    );
+    assert.ok(fnMatch, "Expected el, safeHttpUrl, and renderSafeMarkdown in dashboard.html");
+
+    const makeNode = (tag: string) => {
+      const node: {
+        tag: string;
+        attrs: Record<string, string>;
+        textContent: string;
+        children: unknown[];
+        className: string;
+        setAttribute: (k: string, v: string) => void;
+        appendChild: (c: unknown) => unknown;
+      } = {
+        tag,
+        attrs: {},
+        textContent: "",
+        children: [],
+        className: "",
+        setAttribute(k: string, v: string) {
+          this.attrs[k] = v;
+        },
+        appendChild(c: unknown) {
+          this.children.push(c);
+          return c;
+        },
+      };
+      return node;
+    };
+
+    const sandbox = {
+      URL,
+      document: {
+        createElement: (tag: string) => makeNode(tag),
+        createTextNode: (text: string) => ({ tag: "#text", text }),
+      },
+      renderSafeMarkdown: undefined as unknown as (md: string) => ReturnType<typeof makeNode>,
+    };
+    runInNewContext(
+      `${fnMatch[1]}\n${fnMatch[2]}\n${fnMatch[3]}\nthis.renderSafeMarkdown = renderSafeMarkdown;`,
+      sandbox,
+      { timeout: 1000 },
+    );
+
+    const rendered = sandbox.renderSafeMarkdown(
+      "# \n###   \n# Valid Heading\n\n<img src=x onerror=alert(1)> and [click](javascript:alert(1))\n",
+    );
+    const serialized = JSON.stringify(rendered);
+    assert.match(serialized, /Valid Heading/);
+    // Ensure XSS payload stayed inert text (no img tag created, no javascript: href)
+    assert.doesNotMatch(serialized, /"tag":"img"/);
+    assert.doesNotMatch(serialized, /"href":"javascript:/);
   });
 });

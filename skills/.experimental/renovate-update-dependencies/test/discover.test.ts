@@ -181,6 +181,61 @@ describe("Renovate helpers", () => {
     });
     assert.equal(actualTs.isRuntime, true);
     assert.equal(actualTs.priority, "runtime");
+
+    // Cargo crates and Go modules must not classify as runtime
+    const rustCrate = classifyPr({
+      title: "Update Rust crate serde to v2",
+      body: "| `serde` | major |",
+      labels: ["dependencies"],
+      headRef: "renovate/serde-2.x",
+      autoMergeEnabled: false,
+      mergeable: "MERGEABLE",
+      effectiveFailingChecks: [],
+      prioritizeOsv: true,
+    });
+    assert.equal(rustCrate.isRuntime, false);
+    assert.equal(rustCrate.isMajor, true);
+    assert.equal(rustCrate.priority, "major");
+
+    const goModule = classifyPr({
+      title: "Update Go module github.com/foo/bar to v2",
+      body: "| `github.com/foo/bar` | major |",
+      labels: ["dependencies"],
+      headRef: "renovate/github.com-foo-bar-2.x",
+      autoMergeEnabled: false,
+      mergeable: "MERGEABLE",
+      effectiveFailingChecks: [],
+      prioritizeOsv: true,
+    });
+    assert.equal(goModule.isRuntime, false);
+    assert.equal(goModule.priority, "major");
+
+    // Official Docker library images for runtimes still classify as runtime
+    const officialDockerNode = classifyPr({
+      title: "Update docker.io/library/node Docker tag to v24",
+      body: "| `docker.io/library/node` | major |",
+      labels: ["dependencies"],
+      headRef: "renovate/node-24.x",
+      autoMergeEnabled: false,
+      mergeable: "MERGEABLE",
+      effectiveFailingChecks: [],
+      prioritizeOsv: true,
+    });
+    assert.equal(officialDockerNode.isRuntime, true);
+    assert.equal(officialDockerNode.priority, "runtime");
+
+    const customDockerNodeApp = classifyPr({
+      title: "Update ghcr.io/myorg/node-app Docker tag to v2",
+      body: "| `ghcr.io/myorg/node-app` | major |",
+      labels: ["dependencies"],
+      headRef: "renovate/myorg-node-app-2.x",
+      autoMergeEnabled: false,
+      mergeable: "MERGEABLE",
+      effectiveFailingChecks: [],
+      prioritizeOsv: true,
+    });
+    assert.equal(customDockerNodeApp.isRuntime, false);
+    assert.equal(customDockerNodeApp.priority, "major");
   });
 });
 

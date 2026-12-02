@@ -267,12 +267,20 @@ export function classifyPr(input: {
     /to v?0\.\d+/i.test(input.title) ||
     /`0\.\d+\.\d+`\s*->\s*`0\.\d+/i.test(input.body);
 
-  const runtimeTokenRe =
-    /(?<![@/._a-z0-9-])(?:ruby|node\.?js|node|python|golang|go|rust|typescript)(?![@/._a-z0-9-])/i;
+  const runtimeNamePattern =
+    "(?:(?:docker\\.io/)?library/)?(?:ruby|node\\.?js|node|python|golang|go|rust|typescript)";
+  const runtimeEcosystemNounNeg =
+    "(?!\\s+(?:crate|module|package|gem|plugin|sdk|client|driver|adapter)\\b)";
+  const runtimeTokenRe = new RegExp(
+    `(?<![@/._a-z0-9-])${runtimeNamePattern}(?![@/._a-z0-9-])${runtimeEcosystemNounNeg}`,
+    "i",
+  );
   const runtimeBranchRe =
-    /(?:^|\/)(?:major-)?(?:ruby|node\.?js|node|python|golang|go|rust|typescript)(?:[-/.]|$)/i;
-  const runtimeTitlePhraseRe =
-    /\b(?:update|bump|upgrade)\s+(?:dependency\s+)?(?:ruby|node\.?js|node|python|golang|go|rust|typescript)(?![@/._a-z0-9-])/i;
+    /(?:^|\/)(?:major-)?(?:(?:docker\.io-)?library-)?(?:ruby|node\.?js|node|python|golang|go|rust|typescript)(?:[-/.]|$)/i;
+  const runtimeTitlePhraseRe = new RegExp(
+    `\\b(?:update|bump|upgrade)\\s+(?:dependency\\s+)?${runtimeNamePattern}(?![@/._a-z0-9-])${runtimeEcosystemNounNeg}`,
+    "i",
+  );
   const isRuntime =
     runtimeTokenRe.test(input.title) &&
     (runtimeBranchRe.test(lowerBranch) || runtimeTitlePhraseRe.test(input.title));

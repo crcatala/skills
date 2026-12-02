@@ -9,6 +9,7 @@ import {
   readSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   watch,
   writeFileSync,
@@ -31,14 +32,7 @@ import {
   UsageError,
 } from "../lib/args.ts";
 import { getStateRoot, loadConfig } from "../lib/config.ts";
-import {
-  listPrStates,
-  prKey,
-  readDiscoveryResult,
-  readRunMeta,
-  readVerifierRecord,
-  runsDir,
-} from "../lib/state.ts";
+import { prKey, runsDir } from "../lib/state.ts";
 import type {
   DiscoverResult,
   ExecutionMode,
@@ -365,21 +359,84 @@ export function computeScoreboardCounts(
   };
 }
 
-function readJsonSafe<T>(filePath: string): T | null {
-  if (!existsSync(filePath)) return null;
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readContainedJsonSafe<T>(
+  containerDir: string,
+  fileName: string,
+): T | null {
+  const check = resolveContainedPath(containerDir, [fileName], "file");
+  if (!check.ok || !check.path) return null;
   try {
-    return JSON.parse(readFileSync(filePath, "utf8")) as T;
+    const parsed = JSON.parse(readFileSync(check.path, "utf8")) as unknown;
+    return isPlainObject(parsed) ? (parsed as T) : null;
   } catch {
     return null;
   }
 }
 
+function isValidPrStateObject(value: unknown): value is PrStateRecord {
+  if (!isPlainObject(value)) return false;
+  return (
+    typeof value.repo === "string" &&
+    typeof value.prNumber === "number" &&
+    Number.isFinite(value.prNumber) &&
+    typeof value.phase === "string"
+  );
+}
+
+function readContainedPrStates(
+  runDir: string,
+): Array<{ prId: string; prDir: string; state: PrStateRecord }> {
+  const prsRootCheck = resolveContainedPath(runDir, ["prs"], "dir");
+  if (!prsRootCheck.ok || !prsRootCheck.path) return [];
+  const prsRoot = prsRootCheck.path;
+
+  let entries: ReturnType<typeof readdirSync>;
+  try {
+    entries = readdirSync(prsRoot, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const out: Array<{ prId: string; prDir: string; state: PrStateRecord }> = [];
+  for (const entry of entries) {
+    if (!isSafeSegment(entry.name)) continue;
+    const prDirCheck = resolveContainedPath(prsRoot, [entry.name], "dir");
+    if (!prDirCheck.ok || !prDirCheck.path) continue;
+    const raw = readContainedJsonSafe<PrStateRecord>(prDirCheck.path, "state.json");
+    if (!isValidPrStateObject(raw)) continue;
+    out.push({
+      prId: entry.name,
+      prDir: prDirCheck.path,
+      state: {
+        ...raw,
+        proofFiles: Array.isArray(raw.proofFiles) ? raw.proofFiles : [],
+      },
+    });
+  }
+  return out.sort((a, b) => {
+    if (a.state.repo !== b.state.repo) return a.state.repo.localeCompare(b.state.repo);
+    return a.state.prNumber - b.state.prNumber;
+  });
+}
+
+function readContainedVerifier(prDir: string): VerifierRecord | null {
+  const raw = readContainedJsonSafe<VerifierRecord>(prDir, "verifier.json");
+  if (!raw || typeof raw.verdict !== "string" || typeof raw.headSha !== "string") {
+    return null;
+  }
+  return raw;
+}
+
 export function readEventsTolerant(runDir: string, limit?: number): RunEvent[] {
-  const p = join(runDir, "events.ndjson");
-  if (!existsSync(p)) return [];
+  const check = resolveContainedPath(runDir, ["events.ndjson"], "file");
+  if (!check.ok || !check.path) return [];
   let raw: string;
   try {
-    raw = readFileSync(p, "utf8");
+    raw = readFileSync(check.path, "utf8");
   } catch {
     return [];
   }
@@ -389,7 +446,7 @@ export function readEventsTolerant(runDir: string, limit?: number): RunEvent[] {
     if (!trimmed) continue;
     try {
       const parsed = JSON.parse(trimmed) as RunEvent;
-      if (parsed && typeof parsed === "object" && typeof parsed.type === "string") {
+      if (isPlainObject(parsed) && typeof parsed.type === "string") {
         events.push(parsed);
       }
     } catch {
@@ -412,8 +469,9 @@ function listPrProofs(
   prId: string,
   prDir: string,
 ): MonitorProofInfo[] {
-  const proofDir = join(prDir, "proof");
-  if (!existsSync(proofDir)) return [];
+  const proofDirCheck = resolveContainedPath(prDir, ["proof"], "dir");
+  if (!proofDirCheck.ok || !proofDirCheck.path) return [];
+  const proofDir = proofDirCheck.path;
 
   let entries: ReturnType<typeof readdirSync>;
   try {
@@ -490,20 +548,25 @@ export function listRuns(
   }
 
   const runs: RunSummaryItem[] = [];
-  for (const runId of dirs) {
-    const contained = resolveContainedPath(root, [runId], "dir");
+  for (const dirRunId of dirs) {
+    const contained = resolveContainedPath(root, [dirRunId], "dir");
     if (!contained.ok || !contained.path) continue;
     const runDir = contained.path;
-    const meta = readJsonSafe<RunMeta>(join(runDir, "run.json"));
-    const states = listPrStates(runDir);
+    const meta = readContainedJsonSafe<RunMeta>(runDir, "run.json");
+    const prItems = readContainedPrStates(runDir);
+    const states = prItems.map((p) => p.state);
     const counts = computeScoreboardCounts(states, meta, now);
+    const scopeRepos = Array.isArray(meta?.scope?.repos) ? meta.scope.repos : [];
     runs.push({
-      runId: meta?.runId ?? runId,
-      mode: meta?.mode ?? "unknown",
-      startedAt: meta?.startedAt,
-      finishedAt: meta?.finishedAt,
+      runId: dirRunId,
+      mode: typeof meta?.mode === "string" ? meta.mode : "unknown",
+      startedAt: typeof meta?.startedAt === "string" ? meta.startedAt : undefined,
+      finishedAt: typeof meta?.finishedAt === "string" ? meta.finishedAt : undefined,
       active: Boolean(meta && !meta.finishedAt),
-      scope: meta?.scope ?? { repos: [] },
+      scope: {
+        repos: scopeRepos,
+        ...(typeof meta?.scope?.owner === "string" ? { owner: meta.scope.owner } : {}),
+      },
       counts,
       hasReportMd: hasRegularFile(runDir, "report.md"),
       hasReportHtml: hasRegularFile(runDir, "report.html"),
@@ -517,18 +580,17 @@ export function buildRunDetail(
   runIdHint?: string,
   now: Date = new Date(),
 ): RunDetailPayload {
-  const meta = readRunMeta(runDir);
-  const runId = meta?.runId ?? runIdHint ?? "unknown";
-  const states = listPrStates(runDir);
-  const discovery = readDiscoveryResult(runDir);
+  const meta = readContainedJsonSafe<RunMeta>(runDir, "run.json");
+  const runId = runIdHint ?? (typeof meta?.runId === "string" ? meta.runId : "unknown");
+  const prItems = readContainedPrStates(runDir);
+  const states = prItems.map((p) => p.state);
+  const discovery = readContainedJsonSafe<DiscoverResult>(runDir, "discovery.json");
   const counts = computeScoreboardCounts(states, meta, now);
 
-  const prs: MonitorPrEntry[] = states.map((state) => {
-    const id = prKey(state.repo, state.prNumber);
-    const prDir = join(runDir, "prs", id);
-    const verifier = readVerifierRecord(runDir, state.repo, state.prNumber);
+  const prs: MonitorPrEntry[] = prItems.map(({ prId, prDir, state }) => {
+    const verifier = readContainedVerifier(prDir);
     return {
-      prId: id,
+      prId: prId || prKey(state.repo, state.prNumber),
       state,
       verifier,
       artifacts: {
@@ -539,20 +601,32 @@ export function buildRunDetail(
         workerLog: hasRegularFile(prDir, "worker.log"),
         verifierLog: hasRegularFile(prDir, "verifier.log"),
       },
-      proofs: listPrProofs(runId, id, prDir),
+      proofs: listPrProofs(runId, prId, prDir),
     };
   });
 
+  const discoveryRepos = Array.isArray(discovery?.repos) ? discovery.repos : [];
   const redByRepo = new Map<string, Set<string>>();
-  for (const r of discovery?.repos ?? []) {
-    if (r.defaultBranchRed && r.baselineFailingChecks.length > 0) {
-      redByRepo.set(r.repo, new Set(r.baselineFailingChecks));
+  for (const r of discoveryRepos) {
+    if (
+      isPlainObject(r) &&
+      typeof r.repo === "string" &&
+      r.defaultBranchRed &&
+      Array.isArray(r.baselineFailingChecks) &&
+      r.baselineFailingChecks.length > 0
+    ) {
+      redByRepo.set(
+        r.repo,
+        new Set(r.baselineFailingChecks.filter((c): c is string => typeof c === "string")),
+      );
     }
   }
   for (const s of states) {
-    if (s.baselineFailingChecks?.length) {
+    if (Array.isArray(s.baselineFailingChecks) && s.baselineFailingChecks.length > 0) {
       const set = redByRepo.get(s.repo) ?? new Set<string>();
-      for (const c of s.baselineFailingChecks) set.add(c);
+      for (const c of s.baselineFailingChecks) {
+        if (typeof c === "string") set.add(c);
+      }
       redByRepo.set(s.repo, set);
     }
   }
@@ -561,8 +635,11 @@ export function buildRunDetail(
     .map(([repo, set]) => ({ repo, checks: Array.from(set).sort() }))
     .sort((a, b) => a.repo.localeCompare(b.repo));
 
-  const scanErrors = (discovery?.repos ?? [])
-    .filter((r) => Boolean(r.error))
+  const scanErrors = discoveryRepos
+    .filter(
+      (r): r is DiscoverResult["repos"][number] =>
+        isPlainObject(r) && typeof r.repo === "string" && typeof r.error === "string" && r.error.length > 0,
+    )
     .map((r) => ({ repo: r.repo, error: r.error! }));
 
   return {
@@ -659,13 +736,17 @@ export class RunWatcher {
 
   pollOnce(): void {
     if (this.closed) return;
-    this.attachWatchers();
-    this.tailEvents(true);
-    const snapshot = buildRunDetail(this.runDir, this.runId);
-    const sig = snapshotSignature(snapshot);
-    if (sig !== this.lastSig) {
-      this.lastSig = sig;
-      this.onSnapshot?.(snapshot);
+    try {
+      this.attachWatchers();
+      this.tailEvents(true);
+      const snapshot = buildRunDetail(this.runDir, this.runId);
+      const sig = snapshotSignature(snapshot);
+      if (sig !== this.lastSig) {
+        this.lastSig = sig;
+        this.onSnapshot?.(snapshot);
+      }
+    } catch {
+      // Never crash the server or TUI on transient/corrupt state file reads.
     }
   }
 
@@ -723,13 +804,16 @@ export class RunWatcher {
 
   private attachWatchers(): void {
     this.watchDir(this.runDir);
-    const prsRoot = join(this.runDir, "prs");
-    if (!existsSync(prsRoot)) return;
+    const prsRootCheck = resolveContainedPath(this.runDir, ["prs"], "dir");
+    if (!prsRootCheck.ok || !prsRootCheck.path) return;
+    const prsRoot = prsRootCheck.path;
     this.watchDir(prsRoot);
     try {
       for (const entry of readdirSync(prsRoot, { withFileTypes: true })) {
-        if (!entry.isDirectory() || !isSafeSegment(entry.name)) continue;
-        this.watchDir(join(prsRoot, entry.name));
+        if (!isSafeSegment(entry.name)) continue;
+        const prDirCheck = resolveContainedPath(prsRoot, [entry.name], "dir");
+        if (!prDirCheck.ok || !prDirCheck.path) continue;
+        this.watchDir(prDirCheck.path);
       }
     } catch {
       // Ignore transient directory errors.
@@ -737,7 +821,13 @@ export class RunWatcher {
   }
 
   private tailEvents(emit: boolean): Array<{ seq: number; event: RunEvent }> {
-    const eventsPath = join(this.runDir, "events.ndjson");
+    const eventsCheck = resolveContainedPath(this.runDir, ["events.ndjson"], "file");
+    if (!eventsCheck.ok || !eventsCheck.path) {
+      this.eventsOffset = 0;
+      this.eventsRemainder = "";
+      return [];
+    }
+    const eventsPath = eventsCheck.path;
     let st: ReturnType<typeof statSync>;
     try {
       st = statSync(eventsPath);
@@ -756,7 +846,7 @@ export class RunWatcher {
     }
 
     const toRead = st.size - this.eventsOffset;
-    const buf = Buffer.allocUnsafe(toRead);
+    const buf = Buffer.alloc(toRead);
     let bytesRead = 0;
     let fd: number | null = null;
     try {
@@ -1110,17 +1200,18 @@ function readTailLog(
   const sizeBytes = st.size;
   const readSize = Math.min(sizeBytes, MAX_LOG_BYTES);
   const startOffset = sizeBytes - readSize;
-  const buf = Buffer.allocUnsafe(readSize);
+  const buf = Buffer.alloc(readSize);
+  let bytesRead = 0;
   let fd: number | null = null;
   try {
     fd = openSync(filePath, "r");
     if (readSize > 0) {
-      readSync(fd, buf, 0, readSize, startOffset);
+      bytesRead = readSync(fd, buf, 0, readSize, startOffset);
     }
   } finally {
     if (fd !== null) closeSync(fd);
   }
-  let text = buf.toString("utf8");
+  let text = buf.subarray(0, bytesRead).toString("utf8");
   let truncated = startOffset > 0;
   if (tailLines > 0) {
     const lines = text.split("\n");
@@ -1173,17 +1264,18 @@ export async function startMonitorWebServer(
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const method = (req.method ?? "GET").toUpperCase();
-    if (method !== "GET" && method !== "HEAD") {
-      res.setHeader("Allow", "GET, HEAD");
-      sendError(res, 405, `Method ${method} not allowed`);
-      return;
-    }
     const headOnly = method === "HEAD";
+    try {
+      if (method !== "GET" && method !== "HEAD") {
+        res.setHeader("Allow", "GET, HEAD");
+        sendError(res, 405, `Method ${method} not allowed`);
+        return;
+      }
 
-    if (!isLoopbackHostHeader(req.headers.host)) {
-      sendError(res, 403, "Forbidden Host header", headOnly);
-      return;
-    }
+      if (!isLoopbackHostHeader(req.headers.host)) {
+        sendError(res, 403, "Forbidden Host header", headOnly);
+        return;
+      }
 
     const rawUrl = req.url ?? "/";
     const qIdx = rawUrl.indexOf("?");
@@ -1236,7 +1328,7 @@ export async function startMonitorWebServer(
       const defaultRunId =
         options.defaultRunId && runs.some((r) => r.runId === options.defaultRunId)
           ? options.defaultRunId
-          : options.defaultRunId ?? runs[0]?.runId ?? null;
+          : runs[0]?.runId ?? null;
       sendJson(res, 200, { defaultRunId, runs }, headOnly);
       return;
     }
@@ -1345,8 +1437,17 @@ export async function startMonitorWebServer(
         sendError(res, 400, "Invalid PR ID", headOnly);
         return;
       }
-      const prsRoot = join(runDir, "prs");
-      const prDirCheck = resolveContainedPath(prsRoot, [prId], "dir");
+      const prsRootCheck = resolveContainedPath(runDir, ["prs"], "dir");
+      if (!prsRootCheck.ok || !prsRootCheck.path) {
+        sendError(
+          res,
+          prsRootCheck.status,
+          prsRootCheck.error ?? "PRs directory not found",
+          headOnly,
+        );
+        return;
+      }
+      const prDirCheck = resolveContainedPath(prsRootCheck.path, [prId], "dir");
       if (!prDirCheck.ok || !prDirCheck.path) {
         sendError(
           res,
@@ -1375,6 +1476,13 @@ export async function startMonitorWebServer(
             return;
           }
 
+          const lastOffsetRaw = req.headers["last-event-id"] ?? query.get("offset");
+          let offset =
+            typeof lastOffsetRaw === "string" && /^\d+$/.test(lastOffsetRaw)
+              ? Number.parseInt(lastOffsetRaw, 10)
+              : 0;
+          const resumedFromClient = offset > 0;
+
           res.writeHead(200, {
             "Content-Type": "text/event-stream; charset=utf-8",
             "Cache-Control": "no-cache, no-store, no-transform",
@@ -1383,7 +1491,6 @@ export async function startMonitorWebServer(
           });
           res.flushHeaders?.();
 
-          let offset = 0;
           const pushChunk = (): void => {
             if (res.writableEnded || res.destroyed) return;
             const check = resolveContainedPath(prDir, [fileName], "file");
@@ -1396,15 +1503,15 @@ export async function startMonitorWebServer(
             }
             if (st.size < offset) {
               offset = 0;
-              res.write(`event: reset\ndata: {}\n\n`);
+              res.write(`id: 0\nevent: reset\ndata: {}\n\n`);
             }
             if (st.size === offset) return;
-            // On initial connect, cap replay to last MAX_LOG_BYTES.
-            if (offset === 0 && st.size > MAX_LOG_BYTES) {
+            // On initial connect (not resuming), cap replay to last MAX_LOG_BYTES.
+            if (!resumedFromClient && offset === 0 && st.size > MAX_LOG_BYTES) {
               offset = st.size - MAX_LOG_BYTES;
             }
             const len = Math.min(st.size - offset, MAX_LOG_BYTES);
-            const buf = Buffer.allocUnsafe(len);
+            const buf = Buffer.alloc(len);
             let read = 0;
             let fd: number | null = null;
             try {
@@ -1418,7 +1525,7 @@ export async function startMonitorWebServer(
             if (read > 0) {
               offset += read;
               res.write(
-                `event: log\ndata: ${JSON.stringify({ chunk: buf.subarray(0, read).toString("utf8"), offset })}\n\n`,
+                `id: ${offset}\nevent: log\ndata: ${JSON.stringify({ chunk: buf.subarray(0, read).toString("utf8"), offset })}\n\n`,
               );
             }
           };
@@ -1608,7 +1715,14 @@ export async function startMonitorWebServer(
       }
     }
 
-    sendError(res, 404, "Not found", headOnly);
+      sendError(res, 404, "Not found", headOnly);
+    } catch {
+      if (!res.headersSent) {
+        sendError(res, 500, "Internal server error", headOnly);
+      } else if (!res.writableEnded && !res.destroyed) {
+        res.end();
+      }
+    }
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -1648,10 +1762,10 @@ function resolveTargetRun(options: {
     if (!existsSync(options.runDir)) {
       throw new Error(`Run directory does not exist: ${options.runDir}`);
     }
-    const meta = readRunMeta(options.runDir);
+    const meta = readContainedJsonSafe<RunMeta>(options.runDir, "run.json");
     return {
       runDir: options.runDir,
-      runId: meta?.runId ?? options.runId ?? "run",
+      runId: (typeof meta?.runId === "string" ? meta.runId : undefined) ?? options.runId ?? "run",
     };
   }
 
@@ -1681,9 +1795,66 @@ function writeReadyFile(filePath: string, payload: Record<string, unknown>): voi
   renameSync(tmp, filePath);
 }
 
+async function stopRecordedWebMonitor(stateRoot: string): Promise<{
+  stopped: boolean;
+  pid?: number;
+  message: string;
+}> {
+  const stateReadyPath = join(stateRoot, "monitor-web.json");
+  if (!existsSync(stateReadyPath)) {
+    return { stopped: false, message: `No active web monitor recorded in ${stateRoot}` };
+  }
+  let record: { pid?: number; baseUrl?: string };
+  try {
+    record = JSON.parse(readFileSync(stateReadyPath, "utf8")) as {
+      pid?: number;
+      baseUrl?: string;
+    };
+  } catch {
+    rmSync(stateReadyPath, { force: true });
+    return { stopped: false, message: "Removed invalid monitor-web.json record" };
+  }
+
+  const pid = record.pid;
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
+    rmSync(stateReadyPath, { force: true });
+    return { stopped: false, message: "Removed invalid PID from monitor-web.json" };
+  }
+
+  // Verify the recorded URL is actually our loopback monitor before signaling PID.
+  let verifiedLoopback = false;
+  if (typeof record.baseUrl === "string" && /^http:\/\/127\.0\.0\.1:\d+$/.test(record.baseUrl)) {
+    try {
+      const resp = await fetch(`${record.baseUrl}/api/runs`, {
+        signal: AbortSignal.timeout(800),
+      });
+      verifiedLoopback = resp.ok;
+    } catch {
+      verifiedLoopback = false;
+    }
+  }
+
+  if (!verifiedLoopback) {
+    rmSync(stateReadyPath, { force: true });
+    return {
+      stopped: false,
+      pid,
+      message: `Recorded web monitor (pid ${pid}) is no longer responding; cleaned up stale record`,
+    };
+  }
+
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    // Already exited.
+  }
+  rmSync(stateReadyPath, { force: true });
+  return { stopped: true, pid, message: `Stopped web monitor (pid ${pid})` };
+}
+
 export async function cliMonitor(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
-    booleanFlags: ["web", "once", "no-color", "help"],
+    booleanFlags: ["web", "stop", "once", "no-color", "help"],
     valueFlags: [
       "run",
       "run-dir",
@@ -1701,11 +1872,13 @@ export async function cliMonitor(argv: string[]): Promise<void> {
         "Usage:",
         "  cli.ts monitor [--run <id> | --run-dir <path>] [--state-root <path>] [--once] [--no-color]",
         "  cli.ts monitor --web [--port <p>] [--run <id>] [--state-root <path>]",
+        "  cli.ts monitor --stop [--state-root <path>]",
         "",
         "Options:",
         "  --run <id>            Run ID to monitor (default: latest run in state root)",
         "  --run-dir <path>      Explicit run directory (TUI mode)",
         "  --web                 Start localhost (127.0.0.1) HTTP + SSE dashboard server",
+        "  --stop                Stop a detached --web monitor recorded in state root",
         "  --port <p>            Port for --web mode (default: monitor.web_port or 0 for ephemeral)",
         "  --state-root <path>   Override XDG state root directory",
         "  --once                Render a single TUI snapshot and exit (also default on non-TTY)",
@@ -1723,6 +1896,12 @@ export async function cliMonitor(argv: string[]): Promise<void> {
   const runIdFlag = getStringFlag(flags, "run");
   const runDirFlag = getStringFlag(flags, "run-dir");
   const refreshMs = getNumberFlag(flags, "refresh-ms") ?? 1000;
+
+  if (getBoolFlag(flags, "stop")) {
+    const result = await stopRecordedWebMonitor(stateRoot);
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
 
   if (getBoolFlag(flags, "web")) {
     if (runIdFlag && !isSafeSegment(runIdFlag)) {
@@ -1742,21 +1921,37 @@ export async function cliMonitor(argv: string[]): Promise<void> {
     console.log(`Monitor web dashboard listening on ${displayUrl}`);
     console.log(`API base: ${handle.url}/api/runs (bound strictly to 127.0.0.1)`);
 
+    const readyPayload = {
+      url: displayUrl,
+      baseUrl: handle.url,
+      host: handle.host,
+      port: handle.port,
+      pid: process.pid,
+      ...(runIdFlag ? { runId: runIdFlag } : {}),
+      startedAt: new Date().toISOString(),
+    };
+    const stateReadyPath = join(stateRoot, "monitor-web.json");
+    writeReadyFile(stateReadyPath, readyPayload);
+
     const readyFile = getStringFlag(flags, "ready-file");
     if (readyFile) {
-      writeReadyFile(readyFile, {
-        url: displayUrl,
-        baseUrl: handle.url,
-        host: handle.host,
-        port: handle.port,
-        pid: process.pid,
-        ...(runIdFlag ? { runId: runIdFlag } : {}),
-        startedAt: new Date().toISOString(),
-      });
+      writeReadyFile(readyFile, readyPayload);
     }
 
     await new Promise<void>((resolve) => {
       const shutdown = () => {
+        try {
+          if (existsSync(stateReadyPath)) {
+            const cur = JSON.parse(readFileSync(stateReadyPath, "utf8")) as {
+              pid?: number;
+            };
+            if (cur.pid === process.pid) {
+              rmSync(stateReadyPath, { force: true });
+            }
+          }
+        } catch {
+          // Best-effort cleanup.
+        }
         void handle.close().finally(resolve);
       };
       process.once("SIGINT", shutdown);
