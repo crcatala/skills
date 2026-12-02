@@ -3,7 +3,7 @@ name: prune-dependencies
 description: "Periodic dependency-reduction audit for any language or stack: inventories a repository's direct dependencies, measures how much of each is actually used, classifies each as remove, replace with a native API, swap, inline, vendor, trim unused framework parts, move to a narrower group, keep, or never-home-roll, researches ambiguous candidates, and, for the ones the user picks, produces one behavior-preserving draft PR per dependency with characterization tests, a blind verifier and proof. Asks whether a dependency should exist at all; not for upgrading dependencies or handling Renovate/Dependabot PRs."
 compatibility: "Requires git. The bundled lockfile helper needs python3 3.11+ (standard library only). Draft PRs need the gh CLI (authenticated) and network access. Ecosystem tools (Knip, deptry, go mod, bundler, …) are used when present and never required."
 disable-model-invocation: true
-argument-hint: "[--audit-only] [--here] [--max-candidates N] [--parallel N] [--ledger-dir PATH] [notes]"
+argument-hint: "[--audit-only] [--here] [--max-candidates N] [--parallel N] [--worker SPEC] [--verifier SPEC] [--ledger-dir PATH] [notes]"
 ---
 
 # Prune Dependencies
@@ -45,6 +45,8 @@ generic method otherwise.
 | `--here` | Audit the current checkout as it is (uncommitted changes included) instead of a fresh worktree at `origin/<default-branch>`. |
 | `--max-candidates N` | Cap on candidates that get web/registry research (default 15). |
 | `--parallel N` | Max workers at once in Phase B (default 3; the user confirms at the gate). |
+| `--worker SPEC` | Who does each candidate's work: `self`, `native` (subagent) or an agent CLI, as `harness[:model][@effort]` (`references/agents.md`). Default: `self`, or `native` when running in parallel. |
+| `--verifier SPEC` | Who verifies, same format, for example `codex:<model>@high` or `claude:fable@xhigh`. Default: a native subagent, on a different model from the worker if the host allows. |
 | `--ledger-dir PATH` | Ledger location in the repo (default `docs/dependency-decisions/`). |
 | notes | Free text: scope (a workspace or subdirectory), packages to focus on or skip, a per-package never-home-roll override. |
 
@@ -191,17 +193,19 @@ risk, one-line reason) and ask:
 3. Whether to record researched `keep` decisions and any `not-pursued`
    results in the ledger, as one small separate draft PR at the end.
 
-Say in the question that Phase B starts one fresh-context verifier agent per
-candidate (and worker agents when running in parallel), so choosing candidates
-is also the go-ahead for those agents; some users only allow subagents when
-asked. Use the harness's question tool if it has one; otherwise ask in plain text and
-end the turn. Do not start Phase B without an answer. Note any never-home-roll
+Say in the question which worker and verifier will run, resolved from
+`--worker` and `--verifier` (`{baseDir}/references/agents.md`), for example
+"worker: self; verifier: codex <model>, effort high", and let the user change
+them for this run. Choosing candidates is also the go-ahead for those agents;
+some users only allow subagents when asked. Use the harness's question tool
+if it has one; otherwise ask in plain text and end the turn. Do not start Phase B without an answer. Note any never-home-roll
 override the user gives here, per package.
 
 ## Phase B: Execute (per chosen dependency)
 
-Run up to N workers at once. Use the harness's native subagent tool if it has
-one; otherwise process candidates one at a time yourself. Two candidates that
+Run up to N workers at once, as chosen by `--worker`
+(`{baseDir}/references/agents.md`). If the host has no subagent tool and no
+agent CLI was chosen, process candidates one at a time yourself. Two candidates that
 touch the same files or the same manifest section run one after the other, not
 in parallel.
 
@@ -261,7 +265,8 @@ remove`); keep the branch locally for inspection.
 
 ### B3. Blind verifier
 
-Start a fresh-context reviewer (a different model if the harness allows) with
+Start the reviewer chosen by `--verifier` (`{baseDir}/references/agents.md`;
+by default a native subagent on a different model from the worker) with
 the inputs in `{baseDir}/references/verifier-playbook.md`: the diff, the
 used-surface inventory, the proof outputs, the base SHA and the HEAD SHA under
 review, but not the worker's narrative or the PR body (`<run-dir>/pr/`).
@@ -270,10 +275,10 @@ worktree so it can install the old dependency without touching the worker's.
 It returns `VERDICT: APPROVE`, `REQUEST_CHANGES` or `REJECT`, with the
 `HEAD_SHA` it reviewed.
 
-If the harness has no way to start a fresh-context reviewer, use another
-agent CLI the user has installed in non-interactive mode (for example
-`claude -p`, `codex exec`, `pi -p`) if the user agrees. If neither is
-possible, do not review the work yourself and do not open a PR: record the
+If the chosen verifier cannot be started (no subagent tool, CLI missing,
+model or effort not supported), say so and ask the user for another spec,
+such as an installed agent CLI (`claude -p`, `codex exec`, `pi -p`); never
+fall back silently. If nothing is possible, do not review the work yourself and do not open a PR: record the
 candidate as `unverified`, leave the branch local, and tell the user it needs
 review.
 
@@ -324,6 +329,7 @@ Remove the audit worktree (`git worktree remove <run-dir>/audit`) unless
 `--here` was used. Write `summary.md` to the run dir and report to the user:
 
 - Draft PRs opened (links), each with its verdict and headline metric delta.
+- The worker and verifier actually used (harness, model, effort).
 - Candidates not pursued or unverified, with reasons and local branch names.
 - Ledger re-check hits that need attention.
 - Suggested guardrails from the report (not applied): for example an unused-

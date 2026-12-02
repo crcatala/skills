@@ -223,7 +223,7 @@ read it):
 ## Risk & rollback
 <residual risk, what reviewers should look at, `git revert` is clean>
 
-Verifier: APPROVE (<model or harness>) at <HEAD SHA> · Decision record: `<ledger path>`
+Verifier: APPROVE (<harness> <model>, effort <effort>) at <HEAD SHA> · Decision record: `<ledger path>`
 ```
 
 Keep only the proof bullet for the path used.

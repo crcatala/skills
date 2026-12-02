@@ -1,7 +1,8 @@
 # Blind Verifier Playbook
 
 A fresh-context reviewer checks each worker's branch before any draft PR is
-opened. Use a different model or harness from the worker if the host allows.
+opened. The orchestrator picks it with `--verifier` (`agents.md`); by default
+it is a different model from the worker if the host allows.
 
 ## Inputs (blind)
 

@@ -143,6 +143,7 @@ We want a **manually invoked, roughly quarterly** skill that:
 | 19 | **Audit a fresh worktree by default** | Phase A reads a detached worktree at `origin/<default>` in the run dir; `--here` audits the current checkout | Phase 1 audits ran on fresh copies because local checkouts were behind; it is also the only way to guarantee the audit never touches the user's working tree, and it gives config-loading tools (Knip) a throwaway place to run. Full history is required to explain why a dependency was added (a shallow clone hid it). |
 | 20 | **Payoff counts the tree that ships** | Published runtime closure for packages on a registry; production install for apps | In a published CLI a runtime dependency (`ora`) looked free in the repo ("exclusive 0", because dev tools shared its packages) yet added 16 of ~47 packages for users. |
 | 21 | **Advisory scan, upgrades handed off** | One OSV `querybatch` over every lockfile package; advisories in unused components raise removal payoff; advisories that need an upgrade go in an "Out of scope: upgrades" section | Cheap (hundreds of packages per request) and it surfaced an urgent framework security release in Phase 1. Upgrading stays with Renovate / `renovate-update-dependencies` to keep the two skills' scopes apart. |
+| 22 | **Configurable worker and verifier agents** | `--worker` and `--verifier` take `harness[:model][@effort]` (`native`, `self`, or an agent CLI such as `claude`, `codex`, `pi`), shown at the gate and recorded in the PR footer; defaults unchanged; an unavailable choice is reported, never silently replaced | Cross-model review is the point of a blind verifier, and which model is strongest at review changes faster than the skill. Mapping to CLI flags lives in `references/agents.md` so `SKILL.md` stays harness-neutral. |
 
 ### Explicitly deferred
 
@@ -152,9 +153,9 @@ We want a **manually invoked, roughly quarterly** skill that:
   "justify new dependencies" rule, `min-release-age`). v1 only suggests them in
   the report.
 - Language-server-based precise usage analysis (v1 uses search + tooling).
-- External-harness workers (Codex/pi/Antigravity) for cross-model review; v1
-  uses the host harness's own subagents, or another agent CLI only as the
-  verifier fallback with the user's agreement.
+- Tested runs with external-harness workers or verifiers. `--worker` and
+  `--verifier` accept agent CLIs (decision 22), but only the native subagent
+  verifier has been dogfooded so far.
 - Recognizing open or closed-unmerged `prune-deps/*` PRs from earlier runs, so
   they are not re-proposed (Phase 3, with the second-run ledger work).
 - Reusing or cleaning up branches left by earlier runs; v1 stops and asks

@@ -12,6 +12,7 @@ pr/<slug>.md        PR body (kept out of proof/ so the verifier stays blind)
 audit/              detached worktree at origin/<default> the audit reads (removed at the end)
 worktrees/<slug>/   worker worktrees (removed after each PR, stop or reject)
 verify/<slug>/      verifier worktrees (removed after each verdict)
+agents/             prompts and full output of agents run through a CLI (--worker/--verifier)
 env/<slug>/         virtualenvs, gem paths and other install state
 summary.md          end-of-run summary: PRs, not-pursued, re-check hits
 ```
