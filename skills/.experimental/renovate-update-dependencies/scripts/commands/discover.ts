@@ -1,0 +1,286 @@
+import { getBoolFlag, getListFlag, getStringFlag, parseArgs } from "../lib/args.ts";
+import { getStateRoot, loadConfig } from "../lib/config.ts";
+import { defaultCommandRunner } from "../lib/exec.ts";
+import { detectRepoFromCwd } from "../lib/git.ts";
+import { discoverRepoPrs, listOwnerRepos } from "../lib/github.ts";
+import type {
+  CommandRunner,
+  DiscoverResult,
+  DiscoveredRepoSummary,
+} from "../lib/types.ts";
+
+export interface RunDiscoverOptions {
+  cwd?: string;
+  configPath?: string;
+  repo?: string;
+  repos?: string[];
+  owner?: string;
+  all?: boolean;
+  includeEmpty?: boolean;
+  recheck?: boolean;
+  ignoreCooldown?: boolean;
+  concurrency?: number;
+  env?: NodeJS.ProcessEnv;
+  runner?: CommandRunner;
+  now?: Date;
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const workerCount = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const index = cursor;
+        cursor += 1;
+        if (index >= items.length) return;
+        results[index] = await fn(items[index], index);
+      }
+    }),
+  );
+  return results;
+}
+
+export async function runDiscover(
+  options: RunDiscoverOptions = {},
+): Promise<DiscoverResult> {
+  const cwd = options.cwd ?? process.cwd();
+  const env = options.env ?? process.env;
+  const runner = options.runner ?? defaultCommandRunner;
+  const now = options.now ?? new Date();
+  const stateRoot = getStateRoot(env);
+
+  const detected = await detectRepoFromCwd(cwd, runner);
+  const baseConfig = loadConfig({
+    configPath: options.configPath,
+    repo: options.repo ?? detected?.repo,
+    repoRoot: detected?.repoRoot,
+    env,
+    cliOverrides: {
+      ...(options.ignoreCooldown ? { ignoreCooldown: true } : {}),
+    },
+  });
+
+  let scopeMode: DiscoverResult["scope"]["mode"];
+  let targetOwner: string | undefined;
+  let targetRepos: string[] = [];
+
+  const explicitRepos = [
+    ...(options.repo ? [options.repo] : []),
+    ...(options.repos ?? []),
+  ];
+
+  if (explicitRepos.length > 0) {
+    scopeMode = "explicit-repos";
+    targetRepos = Array.from(new Set(explicitRepos));
+  } else if (options.owner || options.all) {
+    scopeMode = "owner";
+    targetOwner = options.owner || baseConfig.scope.default_owner;
+    if (!targetOwner) {
+      throw new Error(
+        "Fleet discovery requires --owner <owner> or scope.default_owner in config.json",
+      );
+    }
+    targetRepos = await listOwnerRepos(targetOwner, {
+      includePatterns: baseConfig.scope.include_repos,
+      excludePatterns: baseConfig.scope.exclude_repos,
+      onlyWithOpenRenovatePrs: !options.includeEmpty,
+      runner,
+    });
+  } else if (detected) {
+    scopeMode = "current-repo";
+    targetRepos = [detected.repo];
+  } else if (baseConfig.scope.default_owner) {
+    scopeMode = "owner";
+    targetOwner = baseConfig.scope.default_owner;
+    targetRepos = await listOwnerRepos(targetOwner, {
+      includePatterns: baseConfig.scope.include_repos,
+      excludePatterns: baseConfig.scope.exclude_repos,
+      onlyWithOpenRenovatePrs: !options.includeEmpty,
+      runner,
+    });
+  } else {
+    throw new Error(
+      "Not inside a GitHub git repository and no --repo, --repos, or --owner specified.",
+    );
+  }
+
+  const commitDateCache = new Map<string, Promise<string | null>>();
+  const repoSummaries = await mapWithConcurrency(
+    targetRepos,
+    options.concurrency ?? 6,
+    async (repo): Promise<DiscoveredRepoSummary> => {
+      const repoCfg = loadConfig({
+        configPath: options.configPath,
+        repo,
+        repoRoot: detected?.repo === repo ? detected.repoRoot : undefined,
+        env,
+        cliOverrides: {
+          ...(options.ignoreCooldown ? { ignoreCooldown: true } : {}),
+        },
+      });
+      try {
+        return await discoverRepoPrs(repo, {
+          stateRoot,
+          prioritizeOsv: repoCfg.scope.prioritize_osv,
+          respectStabilityDays: repoCfg.policy.respect_stability_days,
+          verifyPinnedActionAge: repoCfg.policy.verify_pinned_action_age,
+          minActionAgeDays: repoCfg.policy.min_action_age_days,
+          recheck: Boolean(options.recheck),
+          runner,
+          now,
+          commitDateCache,
+        });
+      } catch (err) {
+        return {
+          repo,
+          defaultBranch: "main",
+          baselineFailingChecks: [],
+          defaultBranchRed: false,
+          branchProtection: {
+            requiresApprovingReviews: false,
+            requiredApprovingReviewCount: 0,
+            requiresCommitSignatures: false,
+            requiresStatusChecks: false,
+            requiredStatusCheckContexts: [],
+            isProtected: false,
+          },
+          prs: [],
+          error: (err as Error).message,
+        };
+      }
+    },
+  );
+
+  const allPrs = repoSummaries.flatMap((r) => r.prs);
+  const queue = allPrs
+    .filter((pr) => pr.skipReason === null)
+    .sort((a, b) => {
+      if (a.priorityRank !== b.priorityRank) return a.priorityRank - b.priorityRank;
+      if (a.repo !== b.repo) return a.repo.localeCompare(b.repo);
+      return a.number - b.number;
+    });
+
+  return {
+    generatedAt: now.toISOString(),
+    scope: {
+      mode: scopeMode,
+      ...(targetOwner ? { owner: targetOwner } : {}),
+      repos: targetRepos,
+    },
+    totals: {
+      reposScanned: repoSummaries.length,
+      reposWithRedBase: repoSummaries.filter((r) => r.defaultBranchRed).length,
+      prsFound: allPrs.length,
+      actionable: queue.length,
+      skippedCooldown: allPrs.filter((p) => p.skipReason === "cooldown").length,
+      skippedActionAge: allPrs.filter((p) => p.skipReason === "action-age").length,
+      skippedAlreadyHeld: allPrs.filter((p) => p.skipReason === "already-held").length,
+      skippedAutomergeGreen: allPrs.filter((p) => p.skipReason === "automerge-green")
+        .length,
+      osvCount: allPrs.filter((p) => p.isOsv).length,
+    },
+    repos: repoSummaries,
+    queue,
+  };
+}
+
+export function formatDiscoverHuman(result: DiscoverResult): string {
+  const lines: string[] = [];
+  const t = result.totals;
+  lines.push(
+    `Scope: ${result.scope.mode} (${t.reposScanned} repo(s)) · ${t.prsFound} Renovate PR(s) · ${t.actionable} actionable · ${t.osvCount} OSV`,
+  );
+  if (t.reposWithRedBase > 0) {
+    const red = result.repos
+      .filter((r) => r.defaultBranchRed)
+      .map((r) => `${r.repo} (${r.baselineFailingChecks.join(", ")})`)
+      .join("; ");
+    lines.push(`Red default branch(es): ${red}`);
+  }
+  lines.push(
+    `Skipped: cooldown=${t.skippedCooldown}, action-age=${t.skippedActionAge}, already-held=${t.skippedAlreadyHeld}, automerge-green=${t.skippedAutomergeGreen}`,
+  );
+  lines.push("");
+
+  if (result.queue.length === 0) {
+    lines.push("No actionable Renovate PRs.");
+  } else {
+    lines.push("Actionable queue (priority order):");
+    for (const pr of result.queue) {
+      const ciSummary =
+        pr.effectiveFailingChecks.length > 0
+          ? `FAIL(${pr.effectiveFailingChecks.length})`
+          : pr.effectivePendingChecks.length > 0
+            ? `PENDING(${pr.effectivePendingChecks.length})`
+            : "GREEN";
+      const humanFlag = pr.requiresHumanMerge ? " [human-merge]" : "";
+      lines.push(
+        `  [${pr.priority}] ${pr.repo}#${pr.number} · ${ciSummary}${humanFlag} · ${pr.title}`,
+      );
+    }
+  }
+
+  for (const r of result.repos) {
+    if (r.error) {
+      lines.push(`Error scanning ${r.repo}: ${r.error}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+export async function cliDiscover(argv: string[]): Promise<void> {
+  const { flags } = parseArgs(argv, {
+    booleanFlags: [
+      "all",
+      "include-empty",
+      "recheck",
+      "ignore-cooldown",
+      "human",
+      "help",
+    ],
+    multiFlags: ["repos"],
+  });
+
+  if (getBoolFlag(flags, "help")) {
+    console.log(
+      [
+        "Usage: cli.ts discover [options]",
+        "",
+        "Options:",
+        "  --repo <owner/repo>     Discover PRs in one repository",
+        "  --repos <a,b>           Discover PRs in comma-separated repositories",
+        "  --owner <owner>         Discover PRs across repos with open Renovate PRs for owner",
+        "  --all                   Fleet discovery using scope.default_owner from config",
+        "  --include-empty         Scan all non-archived owner repos, not only those with open Renovate PRs",
+        "  --recheck               Include PRs previously held at the same headSha",
+        "  --ignore-cooldown       Ignore renovate/stability-days and Action age checks",
+        "  --config <path>         Explicit config JSON path",
+        "  --human                 Print human-readable summary instead of JSON",
+      ].join("\n"),
+    );
+    return;
+  }
+
+  const result = await runDiscover({
+    configPath: getStringFlag(flags, "config"),
+    repo: getStringFlag(flags, "repo"),
+    repos: getListFlag(flags, "repos"),
+    owner: getStringFlag(flags, "owner"),
+    all: getBoolFlag(flags, "all"),
+    includeEmpty: getBoolFlag(flags, "include-empty"),
+    recheck: getBoolFlag(flags, "recheck"),
+    ignoreCooldown: getBoolFlag(flags, "ignore-cooldown"),
+  });
+
+  if (getBoolFlag(flags, "human")) {
+    console.log(formatDiscoverHuman(result));
+  } else {
+    console.log(JSON.stringify(result, null, 2));
+  }
+}

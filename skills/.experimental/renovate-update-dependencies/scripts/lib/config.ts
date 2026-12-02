@@ -1,0 +1,632 @@
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type {
+  CommentPolicy,
+  ExecutionMode,
+  MergeStrategy,
+  MonitorAutoLaunch,
+  RepoOverride,
+  ResolvedRepoConfig,
+  SkillConfig,
+} from "./types.ts";
+
+export const SKILL_SLUG = "renovate-update-dependencies";
+export const REPO_CONFIG_FILENAME = ".renovate-update-dependencies.json";
+
+const VALID_MODES = new Set<ExecutionMode>([
+  "plan-only",
+  "dry-run",
+  "pr-only",
+  "autonomous",
+]);
+const VALID_MERGE_STRATEGIES = new Set<MergeStrategy>([
+  "squash",
+  "merge",
+  "rebase",
+  "auto",
+]);
+const VALID_COMMENT_POLICIES = new Set<CommentPolicy>([
+  "never",
+  "holds-only",
+  "migrated-and-holds",
+  "all",
+]);
+const VALID_AUTO_LAUNCH = new Set<MonitorAutoLaunch>(["none", "web"]);
+
+export function createDefaultConfig(): SkillConfig {
+  return {
+    scope: {
+      default_owner: "",
+      include_repos: [],
+      exclude_repos: [],
+      prioritize_osv: true,
+    },
+    orchestration: {
+      mode: "autonomous",
+      max_parallel_repos: 3,
+      max_parallel_per_repo: 1,
+      ci_timeout_minutes: 30,
+      ci_grace_seconds: 20,
+      worker_timeout_minutes: 45,
+      max_ci_retries: 3,
+      max_review_rounds: 2,
+    },
+    agents: {
+      default_harness: "native",
+      roles: {
+        worker: { harness: "native" },
+        verifier: { harness: "native" },
+        triage: { harness: "native" },
+      },
+    },
+    policy: {
+      bias: "upgrade",
+      auto_merge_source_migrations: true,
+      require_blind_verifier_on_edits: true,
+      respect_stability_days: true,
+      verify_pinned_action_age: true,
+      min_action_age_days: 7,
+      ignore_scripts: true,
+      merge_strategy: "squash",
+      forbid_paths: [".github/workflows/**"],
+      high_scrutiny_patterns: [
+        "stripe*",
+        "*auth*",
+        "*crypto*",
+        "prisma*",
+        "drizzle*",
+      ],
+    },
+    github: {
+      post_comments: "never",
+      attach_proof: true,
+      hold_label: "",
+    },
+    monitor: {
+      auto_launch: "none",
+      web_port: 0,
+      keep_runs: 20,
+    },
+    repos: {},
+  };
+}
+
+export function getConfigPath(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.RENOVATE_UPDATE_DEPENDENCIES_CONFIG) {
+    return env.RENOVATE_UPDATE_DEPENDENCIES_CONFIG;
+  }
+  const xdg = env.XDG_CONFIG_HOME || join(homedir(), ".config");
+  return join(xdg, SKILL_SLUG, "config.json");
+}
+
+export function getStateRoot(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.RENOVATE_UPDATE_DEPENDENCIES_STATE_DIR) {
+    return env.RENOVATE_UPDATE_DEPENDENCIES_STATE_DIR;
+  }
+  const xdg = env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+  return join(xdg, SKILL_SLUG);
+}
+
+export function getCacheRoot(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.RENOVATE_UPDATE_DEPENDENCIES_CACHE_DIR) {
+    return env.RENOVATE_UPDATE_DEPENDENCIES_CACHE_DIR;
+  }
+  const xdg = env.XDG_CACHE_HOME || join(homedir(), ".cache");
+  return join(xdg, SKILL_SLUG);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readJsonFile(path: string): Record<string, unknown> {
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (err) {
+    throw new Error(`Failed to read config file ${path}: ${(err as Error).message}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`Invalid JSON in config file ${path}: ${(err as Error).message}`);
+  }
+  if (!isPlainObject(parsed)) {
+    throw new Error(`Config file ${path} must contain a JSON object`);
+  }
+  return parsed;
+}
+
+function assertPositiveInt(value: unknown, label: string, allowZero = false): number {
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    throw new Error(`Config field ${label} must be an integer`);
+  }
+  if (allowZero ? value < 0 : value <= 0) {
+    throw new Error(
+      `Config field ${label} must be ${allowZero ? ">= 0" : "> 0"}`,
+    );
+  }
+  return value;
+}
+
+function assertStringArray(value: unknown, label: string): string[] {
+  if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) {
+    throw new Error(`Config field ${label} must be an array of strings`);
+  }
+  return [...value];
+}
+
+function mergeGlobalConfig(
+  base: SkillConfig,
+  raw: Record<string, unknown>,
+): SkillConfig {
+  const cfg = structuredClone(base);
+
+  if (raw.scope !== undefined) {
+    if (!isPlainObject(raw.scope)) throw new Error("Config field scope must be an object");
+    if (raw.scope.default_owner !== undefined) {
+      if (typeof raw.scope.default_owner !== "string") {
+        throw new Error("Config field scope.default_owner must be a string");
+      }
+      cfg.scope.default_owner = raw.scope.default_owner;
+    }
+    if (raw.scope.include_repos !== undefined) {
+      cfg.scope.include_repos = assertStringArray(raw.scope.include_repos, "scope.include_repos");
+    }
+    if (raw.scope.exclude_repos !== undefined) {
+      cfg.scope.exclude_repos = assertStringArray(raw.scope.exclude_repos, "scope.exclude_repos");
+    }
+    if (raw.scope.prioritize_osv !== undefined) {
+      if (typeof raw.scope.prioritize_osv !== "boolean") {
+        throw new Error("Config field scope.prioritize_osv must be a boolean");
+      }
+      cfg.scope.prioritize_osv = raw.scope.prioritize_osv;
+    }
+  }
+
+  if (raw.orchestration !== undefined) {
+    if (!isPlainObject(raw.orchestration)) {
+      throw new Error("Config field orchestration must be an object");
+    }
+    const o = raw.orchestration;
+    if (o.mode !== undefined) {
+      if (typeof o.mode !== "string" || !VALID_MODES.has(o.mode as ExecutionMode)) {
+        throw new Error(`Invalid orchestration.mode: ${String(o.mode)}`);
+      }
+      cfg.orchestration.mode = o.mode as ExecutionMode;
+    }
+    if (o.max_parallel_repos !== undefined) {
+      cfg.orchestration.max_parallel_repos = assertPositiveInt(o.max_parallel_repos, "orchestration.max_parallel_repos");
+    }
+    if (o.max_parallel_per_repo !== undefined) {
+      cfg.orchestration.max_parallel_per_repo = assertPositiveInt(o.max_parallel_per_repo, "orchestration.max_parallel_per_repo");
+    }
+    if (o.ci_timeout_minutes !== undefined) {
+      cfg.orchestration.ci_timeout_minutes = assertPositiveInt(o.ci_timeout_minutes, "orchestration.ci_timeout_minutes");
+    }
+    if (o.ci_grace_seconds !== undefined) {
+      cfg.orchestration.ci_grace_seconds = assertPositiveInt(o.ci_grace_seconds, "orchestration.ci_grace_seconds", true);
+    }
+    if (o.worker_timeout_minutes !== undefined) {
+      cfg.orchestration.worker_timeout_minutes = assertPositiveInt(o.worker_timeout_minutes, "orchestration.worker_timeout_minutes");
+    }
+    if (o.max_ci_retries !== undefined) {
+      cfg.orchestration.max_ci_retries = assertPositiveInt(o.max_ci_retries, "orchestration.max_ci_retries", true);
+    }
+    if (o.max_review_rounds !== undefined) {
+      cfg.orchestration.max_review_rounds = assertPositiveInt(o.max_review_rounds, "orchestration.max_review_rounds", true);
+    }
+  }
+
+  if (raw.agents !== undefined) {
+    if (!isPlainObject(raw.agents)) throw new Error("Config field agents must be an object");
+    if (raw.agents.default_harness !== undefined) {
+      if (typeof raw.agents.default_harness !== "string") {
+        throw new Error("Config field agents.default_harness must be a string");
+      }
+      cfg.agents.default_harness = raw.agents.default_harness;
+    }
+    if (raw.agents.roles !== undefined) {
+      if (!isPlainObject(raw.agents.roles)) {
+        throw new Error("Config field agents.roles must be an object");
+      }
+      for (const role of ["worker", "verifier", "triage"] as const) {
+        const entry = raw.agents.roles[role];
+        if (entry === undefined) continue;
+        if (!isPlainObject(entry) || typeof entry.harness !== "string") {
+          throw new Error(`Config field agents.roles.${role} must be an object with string harness`);
+        }
+        cfg.agents.roles[role] = {
+          harness: entry.harness,
+          ...(typeof entry.model === "string" ? { model: entry.model } : {}),
+          ...(typeof entry.effort === "string" ? { effort: entry.effort } : {}),
+        };
+      }
+    }
+  }
+
+  if (raw.policy !== undefined) {
+    if (!isPlainObject(raw.policy)) throw new Error("Config field policy must be an object");
+    const p = raw.policy;
+    if (p.bias !== undefined) {
+      if (p.bias !== "upgrade" && p.bias !== "conservative") {
+        throw new Error(`Invalid policy.bias: ${String(p.bias)}`);
+      }
+      cfg.policy.bias = p.bias;
+    }
+    for (const key of [
+      "auto_merge_source_migrations",
+      "require_blind_verifier_on_edits",
+      "respect_stability_days",
+      "verify_pinned_action_age",
+      "ignore_scripts",
+    ] as const) {
+      if (p[key] !== undefined) {
+        if (typeof p[key] !== "boolean") {
+          throw new Error(`Config field policy.${key} must be a boolean`);
+        }
+        cfg.policy[key] = p[key] as boolean;
+      }
+    }
+    if (p.min_action_age_days !== undefined) {
+      cfg.policy.min_action_age_days = assertPositiveInt(p.min_action_age_days, "policy.min_action_age_days", true);
+    }
+    if (p.merge_strategy !== undefined) {
+      if (
+        typeof p.merge_strategy !== "string" ||
+        !VALID_MERGE_STRATEGIES.has(p.merge_strategy as MergeStrategy)
+      ) {
+        throw new Error(`Invalid policy.merge_strategy: ${String(p.merge_strategy)}`);
+      }
+      cfg.policy.merge_strategy = p.merge_strategy as MergeStrategy;
+    }
+    if (p.forbid_paths !== undefined) {
+      cfg.policy.forbid_paths = assertStringArray(p.forbid_paths, "policy.forbid_paths");
+    }
+    if (p.high_scrutiny_patterns !== undefined) {
+      cfg.policy.high_scrutiny_patterns = assertStringArray(
+        p.high_scrutiny_patterns,
+        "policy.high_scrutiny_patterns",
+      );
+    }
+  }
+
+  if (raw.github !== undefined) {
+    if (!isPlainObject(raw.github)) throw new Error("Config field github must be an object");
+    const g = raw.github;
+    if (g.post_comments !== undefined) {
+      if (
+        typeof g.post_comments !== "string" ||
+        !VALID_COMMENT_POLICIES.has(g.post_comments as CommentPolicy)
+      ) {
+        throw new Error(`Invalid github.post_comments: ${String(g.post_comments)}`);
+      }
+      cfg.github.post_comments = g.post_comments as CommentPolicy;
+    }
+    if (g.attach_proof !== undefined) {
+      if (typeof g.attach_proof !== "boolean") {
+        throw new Error("Config field github.attach_proof must be a boolean");
+      }
+      cfg.github.attach_proof = g.attach_proof;
+    }
+    if (g.hold_label !== undefined) {
+      if (typeof g.hold_label !== "string") {
+        throw new Error("Config field github.hold_label must be a string");
+      }
+      cfg.github.hold_label = g.hold_label;
+    }
+  }
+
+  if (raw.monitor !== undefined) {
+    if (!isPlainObject(raw.monitor)) throw new Error("Config field monitor must be an object");
+    const m = raw.monitor;
+    if (m.auto_launch !== undefined) {
+      if (
+        typeof m.auto_launch !== "string" ||
+        !VALID_AUTO_LAUNCH.has(m.auto_launch as MonitorAutoLaunch)
+      ) {
+        throw new Error(`Invalid monitor.auto_launch: ${String(m.auto_launch)}`);
+      }
+      cfg.monitor.auto_launch = m.auto_launch as MonitorAutoLaunch;
+    }
+    if (m.web_port !== undefined) {
+      cfg.monitor.web_port = assertPositiveInt(m.web_port, "monitor.web_port", true);
+    }
+    if (m.keep_runs !== undefined) {
+      cfg.monitor.keep_runs = assertPositiveInt(m.keep_runs, "monitor.keep_runs", true);
+    }
+  }
+
+  if (raw.repos !== undefined) {
+    if (!isPlainObject(raw.repos)) throw new Error("Config field repos must be an object");
+    for (const [repoName, override] of Object.entries(raw.repos)) {
+      if (!isPlainObject(override)) {
+        throw new Error(`Config field repos["${repoName}"] must be an object`);
+      }
+      cfg.repos[repoName] = validateRepoOverride(override, `repos["${repoName}"]`);
+    }
+  }
+
+  return cfg;
+}
+
+function validateRepoOverride(
+  raw: Record<string, unknown>,
+  prefix: string,
+): RepoOverride {
+  const out: RepoOverride = {};
+  if (raw.merge_strategy !== undefined) {
+    if (
+      typeof raw.merge_strategy !== "string" ||
+      !VALID_MERGE_STRATEGIES.has(raw.merge_strategy as MergeStrategy)
+    ) {
+      throw new Error(`Invalid ${prefix}.merge_strategy: ${String(raw.merge_strategy)}`);
+    }
+    out.merge_strategy = raw.merge_strategy as MergeStrategy;
+  }
+  if (raw.github !== undefined) {
+    if (!isPlainObject(raw.github)) throw new Error(`${prefix}.github must be an object`);
+    out.github = {};
+    if (raw.github.post_comments !== undefined) {
+      if (
+        typeof raw.github.post_comments !== "string" ||
+        !VALID_COMMENT_POLICIES.has(raw.github.post_comments as CommentPolicy)
+      ) {
+        throw new Error(`Invalid ${prefix}.github.post_comments: ${String(raw.github.post_comments)}`);
+      }
+      out.github.post_comments = raw.github.post_comments as CommentPolicy;
+    }
+    if (raw.github.attach_proof !== undefined) {
+      if (typeof raw.github.attach_proof !== "boolean") {
+        throw new Error(`${prefix}.github.attach_proof must be a boolean`);
+      }
+      out.github.attach_proof = raw.github.attach_proof;
+    }
+    if (raw.github.hold_label !== undefined) {
+      if (typeof raw.github.hold_label !== "string") {
+        throw new Error(`${prefix}.github.hold_label must be a string`);
+      }
+      out.github.hold_label = raw.github.hold_label;
+    }
+  }
+  if (raw.policy !== undefined) {
+    if (!isPlainObject(raw.policy)) throw new Error(`${prefix}.policy must be an object`);
+    const p = raw.policy;
+    out.policy = {};
+    for (const key of [
+      "respect_stability_days",
+      "verify_pinned_action_age",
+      "ignore_scripts",
+      "require_blind_verifier_on_edits",
+    ] as const) {
+      if (p[key] !== undefined) {
+        if (typeof p[key] !== "boolean") {
+          throw new Error(`${prefix}.policy.${key} must be a boolean`);
+        }
+        out.policy[key] = p[key] as boolean;
+      }
+    }
+    if (p.min_action_age_days !== undefined) {
+      out.policy.min_action_age_days = assertPositiveInt(
+        p.min_action_age_days,
+        `${prefix}.policy.min_action_age_days`,
+        true,
+      );
+    }
+    if (p.forbid_paths !== undefined) {
+      out.policy.forbid_paths = assertStringArray(p.forbid_paths, `${prefix}.policy.forbid_paths`);
+    }
+    if (p.high_scrutiny_patterns !== undefined) {
+      out.policy.high_scrutiny_patterns = assertStringArray(
+        p.high_scrutiny_patterns,
+        `${prefix}.policy.high_scrutiny_patterns`,
+      );
+    }
+  }
+  if (raw.runtime_constraints !== undefined) {
+    if (!isPlainObject(raw.runtime_constraints)) {
+      throw new Error(`${prefix}.runtime_constraints must be an object`);
+    }
+    const rc: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw.runtime_constraints)) {
+      if (typeof v !== "string") {
+        throw new Error(`${prefix}.runtime_constraints.${k} must be a string`);
+      }
+      rc[k] = v;
+    }
+    out.runtime_constraints = rc;
+  }
+  if (raw.verify !== undefined) {
+    if (!isPlainObject(raw.verify)) throw new Error(`${prefix}.verify must be an object`);
+    out.verify = {};
+    if (raw.verify.commands !== undefined) {
+      out.verify.commands = assertStringArray(raw.verify.commands, `${prefix}.verify.commands`);
+    }
+    if (raw.verify.start !== undefined) {
+      if (typeof raw.verify.start !== "string") throw new Error(`${prefix}.verify.start must be a string`);
+      out.verify.start = raw.verify.start;
+    }
+    if (raw.verify.url !== undefined) {
+      if (typeof raw.verify.url !== "string") throw new Error(`${prefix}.verify.url must be a string`);
+      out.verify.url = raw.verify.url;
+    }
+    if (raw.verify.smoke_flows !== undefined) {
+      out.verify.smoke_flows = assertStringArray(raw.verify.smoke_flows, `${prefix}.verify.smoke_flows`);
+    }
+  }
+  return out;
+}
+
+function applyRepoOverride(
+  resolved: ResolvedRepoConfig,
+  override: RepoOverride,
+  tightenOnly: boolean,
+): void {
+  if (override.merge_strategy) {
+    resolved.policy.merge_strategy = override.merge_strategy;
+  }
+  if (override.github) {
+    if (override.github.post_comments !== undefined) {
+      resolved.github.post_comments = override.github.post_comments;
+    }
+    if (override.github.attach_proof !== undefined) {
+      resolved.github.attach_proof = override.github.attach_proof;
+    }
+    if (override.github.hold_label !== undefined) {
+      resolved.github.hold_label = override.github.hold_label;
+    }
+  }
+  if (override.policy) {
+    const p = override.policy;
+    const applyBoolGuard = (
+      key:
+        | "respect_stability_days"
+        | "verify_pinned_action_age"
+        | "ignore_scripts"
+        | "require_blind_verifier_on_edits",
+    ): void => {
+      if (p[key] === undefined) return;
+      if (tightenOnly && resolved.policy[key] && !p[key]) {
+        return; // Repo-local config cannot weaken a global security guard.
+      }
+      resolved.policy[key] = p[key] as boolean;
+    };
+    applyBoolGuard("respect_stability_days");
+    applyBoolGuard("verify_pinned_action_age");
+    applyBoolGuard("ignore_scripts");
+    applyBoolGuard("require_blind_verifier_on_edits");
+
+    if (p.min_action_age_days !== undefined) {
+      resolved.policy.min_action_age_days = tightenOnly
+        ? Math.max(resolved.policy.min_action_age_days, p.min_action_age_days)
+        : p.min_action_age_days;
+    }
+    if (p.forbid_paths !== undefined) {
+      resolved.policy.forbid_paths = tightenOnly
+        ? Array.from(new Set([...resolved.policy.forbid_paths, ...p.forbid_paths]))
+        : [...p.forbid_paths];
+    }
+    if (p.high_scrutiny_patterns !== undefined) {
+      resolved.policy.high_scrutiny_patterns = tightenOnly
+        ? Array.from(
+            new Set([
+              ...resolved.policy.high_scrutiny_patterns,
+              ...p.high_scrutiny_patterns,
+            ]),
+          )
+        : [...p.high_scrutiny_patterns];
+    }
+  }
+  if (override.runtime_constraints) {
+    resolved.runtime_constraints = {
+      ...resolved.runtime_constraints,
+      ...override.runtime_constraints,
+    };
+  }
+  if (override.verify) {
+    resolved.verify = {
+      ...resolved.verify,
+      ...override.verify,
+    };
+  }
+}
+
+export interface LoadConfigOptions {
+  configPath?: string;
+  repo?: string;
+  repoRoot?: string;
+  env?: NodeJS.ProcessEnv;
+  cliOverrides?: {
+    mode?: ExecutionMode;
+    mergeStrategy?: MergeStrategy;
+    postComments?: CommentPolicy;
+    ignoreCooldown?: boolean;
+  };
+}
+
+export function loadConfig(options: LoadConfigOptions = {}): ResolvedRepoConfig {
+  const env = options.env ?? process.env;
+  const sources: string[] = ["built-in defaults"];
+  let base = createDefaultConfig();
+
+  const globalPath = options.configPath ?? getConfigPath(env);
+  if (existsSync(globalPath)) {
+    base = mergeGlobalConfig(base, readJsonFile(globalPath));
+    sources.push(globalPath);
+  } else if (options.configPath) {
+    throw new Error(`Explicit config file does not exist: ${options.configPath}`);
+  }
+
+  const resolved: ResolvedRepoConfig = {
+    ...structuredClone(base),
+    repo: options.repo,
+    runtime_constraints: {},
+    verify: {},
+    config_sources: sources,
+  };
+
+  if (options.repo && base.repos[options.repo]) {
+    applyRepoOverride(resolved, base.repos[options.repo], false);
+    sources.push(`global.repos["${options.repo}"]`);
+  }
+
+  if (options.repoRoot) {
+    const repoLocalPath = join(options.repoRoot, REPO_CONFIG_FILENAME);
+    if (existsSync(repoLocalPath)) {
+      const localOverride = validateRepoOverride(
+        readJsonFile(repoLocalPath),
+        REPO_CONFIG_FILENAME,
+      );
+      applyRepoOverride(resolved, localOverride, true);
+      sources.push(repoLocalPath);
+    }
+  }
+
+  const cli = options.cliOverrides;
+  if (cli?.mode) {
+    if (!VALID_MODES.has(cli.mode)) {
+      throw new Error(`Invalid execution mode: ${cli.mode}`);
+    }
+    resolved.orchestration.mode = cli.mode;
+  }
+  if (cli?.mergeStrategy) {
+    if (!VALID_MERGE_STRATEGIES.has(cli.mergeStrategy)) {
+      throw new Error(`Invalid merge strategy: ${cli.mergeStrategy}`);
+    }
+    resolved.policy.merge_strategy = cli.mergeStrategy;
+  }
+  if (cli?.postComments) {
+    if (!VALID_COMMENT_POLICIES.has(cli.postComments)) {
+      throw new Error(`Invalid comment policy: ${cli.postComments}`);
+    }
+    resolved.github.post_comments = cli.postComments;
+  }
+  if (cli?.ignoreCooldown) {
+    resolved.policy.respect_stability_days = false;
+    resolved.policy.verify_pinned_action_age = false;
+  }
+
+  return resolved;
+}
+
+export function shouldPostCommentForOutcome(
+  policy: CommentPolicy,
+  outcome: "merged-clean" | "migrated-merged" | "ready-for-human-merge" | "held",
+): boolean {
+  switch (policy) {
+    case "never":
+      return false;
+    case "holds-only":
+      return outcome === "held";
+    case "migrated-and-holds":
+      return (
+        outcome === "held" ||
+        outcome === "migrated-merged" ||
+        outcome === "ready-for-human-merge"
+      );
+    case "all":
+      return true;
+  }
+}
