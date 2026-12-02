@@ -3,6 +3,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -22,6 +23,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -32,6 +34,7 @@ import {
   UsageError,
 } from "../lib/args.ts";
 import { getStateRoot, loadConfig } from "../lib/config.ts";
+import { seedDemoState, startDemoSimulation } from "../lib/demo-fixture.ts";
 import { prKey, runsDir } from "../lib/state.ts";
 import type {
   DiscoverResult,
@@ -1854,7 +1857,7 @@ async function stopRecordedWebMonitor(stateRoot: string): Promise<{
 
 export async function cliMonitor(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
-    booleanFlags: ["web", "stop", "once", "no-color", "help"],
+    booleanFlags: ["web", "stop", "demo", "sim", "once", "no-color", "help"],
     valueFlags: [
       "run",
       "run-dir",
@@ -1872,12 +1875,16 @@ export async function cliMonitor(argv: string[]): Promise<void> {
         "Usage:",
         "  cli.ts monitor [--run <id> | --run-dir <path>] [--state-root <path>] [--once] [--no-color]",
         "  cli.ts monitor --web [--port <p>] [--run <id>] [--state-root <path>]",
+        "  cli.ts monitor --web --demo [--port <p>] [--no-sim]",
+        "  cli.ts monitor --demo [--once] [--no-sim]",
         "  cli.ts monitor --stop [--state-root <path>]",
         "",
         "Options:",
         "  --run <id>            Run ID to monitor (default: latest run in state root)",
         "  --run-dir <path>      Explicit run directory (TUI mode)",
         "  --web                 Start localhost (127.0.0.1) HTTP + SSE dashboard server",
+        "  --demo                Seed an isolated temporary multi-repo fixture with live updates",
+        "  --no-sim              Disable periodic live phase updates in --demo mode",
         "  --stop                Stop a detached --web monitor recorded in state root",
         "  --port <p>            Port for --web mode (default: monitor.web_port or 0 for ephemeral)",
         "  --state-root <path>   Override XDG state root directory",
@@ -1892,8 +1899,10 @@ export async function cliMonitor(argv: string[]): Promise<void> {
   }
 
   const cfg = loadConfig({ configPath: getStringFlag(flags, "config") });
-  const stateRoot = getStringFlag(flags, "state-root") ?? getStateRoot();
-  const runIdFlag = getStringFlag(flags, "run");
+  const demoMode = getBoolFlag(flags, "demo") === true;
+  const simEnabled = getBoolFlag(flags, "sim") !== false;
+  let stateRoot = getStringFlag(flags, "state-root") ?? getStateRoot();
+  let runIdFlag = getStringFlag(flags, "run");
   const runDirFlag = getStringFlag(flags, "run-dir");
   const refreshMs = getNumberFlag(flags, "refresh-ms") ?? 1000;
 
@@ -1903,161 +1912,208 @@ export async function cliMonitor(argv: string[]): Promise<void> {
     return;
   }
 
-  if (getBoolFlag(flags, "web")) {
-    if (runIdFlag && !isSafeSegment(runIdFlag)) {
-      throw new UsageError(`Invalid --run "${runIdFlag}"`);
-    }
-    const port = getNumberFlag(flags, "port") ?? cfg.monitor.web_port;
-    const handle = await startMonitorWebServer({
-      stateRoot,
-      port,
-      defaultRunId: runIdFlag,
-      pollIntervalMs: refreshMs,
-    });
-
-    const displayUrl = runIdFlag
-      ? `${handle.url}/#run=${encodeURIComponent(runIdFlag)}`
-      : handle.url;
-    console.log(`Monitor web dashboard listening on ${displayUrl}`);
-    console.log(`API base: ${handle.url}/api/runs (bound strictly to 127.0.0.1)`);
-
-    const readyPayload = {
-      url: displayUrl,
-      baseUrl: handle.url,
-      host: handle.host,
-      port: handle.port,
-      pid: process.pid,
-      ...(runIdFlag ? { runId: runIdFlag } : {}),
-      startedAt: new Date().toISOString(),
-    };
-    const stateReadyPath = join(stateRoot, "monitor-web.json");
-    writeReadyFile(stateReadyPath, readyPayload);
-
-    const readyFile = getStringFlag(flags, "ready-file");
-    if (readyFile) {
-      writeReadyFile(readyFile, readyPayload);
-    }
-
-    await new Promise<void>((resolve) => {
-      const shutdown = () => {
-        try {
-          if (existsSync(stateReadyPath)) {
-            const cur = JSON.parse(readFileSync(stateReadyPath, "utf8")) as {
-              pid?: number;
-            };
-            if (cur.pid === process.pid) {
-              rmSync(stateReadyPath, { force: true });
-            }
-          }
-        } catch {
-          // Best-effort cleanup.
-        }
-        void handle.close().finally(resolve);
-      };
-      process.once("SIGINT", shutdown);
-      process.once("SIGTERM", shutdown);
-    });
-    return;
+  let demoTempDir: string | null = null;
+  let stopSim: (() => void) | null = null;
+  let demoActiveRunDir: string | null = null;
+  if (demoMode) {
+    demoTempDir = mkdtempSync(join(tmpdir(), "renovate-monitor-demo-"));
+    stateRoot = demoTempDir;
+    const seeded = seedDemoState(demoTempDir);
+    demoActiveRunDir = seeded.activeRunDir;
+    if (!runIdFlag) runIdFlag = seeded.activeRunId;
   }
 
-  // TUI mode
-  const isTty = Boolean(process.stdout.isTTY);
-  const once = getBoolFlag(flags, "once") === true || !isTty;
-  const noColor =
-    getBoolFlag(flags, "no-color") === true ||
-    Boolean(process.env.NO_COLOR) ||
-    !isTty;
-  const ansi = !noColor;
+  const cleanupDemo = () => {
+    stopSim?.();
+    stopSim = null;
+    if (demoTempDir) {
+      try {
+        rmSync(demoTempDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort temp dir cleanup.
+      }
+      demoTempDir = null;
+    }
+  };
 
-  const target = resolveTargetRun({
-    stateRoot,
-    runId: runIdFlag,
-    runDir: runDirFlag,
-  });
+  try {
+    if (getBoolFlag(flags, "web")) {
+      if (runIdFlag && !isSafeSegment(runIdFlag)) {
+        throw new UsageError(`Invalid --run "${runIdFlag}"`);
+      }
+      const port = getNumberFlag(flags, "port") ?? cfg.monitor.web_port;
+      const handle = await startMonitorWebServer({
+        stateRoot,
+        port,
+        defaultRunId: runIdFlag,
+        pollIntervalMs: refreshMs,
+      });
 
-  if (once) {
-    const detail = target ? buildRunDetail(target.runDir, target.runId) : null;
-    process.stdout.write(
-      renderTuiFrame(detail, {
+      const displayUrl = runIdFlag
+        ? `${handle.url}/#run=${encodeURIComponent(runIdFlag)}`
+        : handle.url;
+      console.log(`Monitor web dashboard listening on ${displayUrl}`);
+      if (demoMode) {
+        console.log(
+          `Demo mode: synthetic multi-repo fixture in ${stateRoot}${simEnabled ? " (live simulation active; pass --no-sim for static)" : " (static snapshot)"}`,
+        );
+        if (simEnabled && demoActiveRunDir) {
+          stopSim = startDemoSimulation(demoActiveRunDir);
+        }
+      } else {
+        console.log(`API base: ${handle.url}/api/runs (bound strictly to 127.0.0.1)`);
+      }
+
+      const readyPayload = {
+        url: displayUrl,
+        baseUrl: handle.url,
+        host: handle.host,
+        port: handle.port,
+        pid: process.pid,
+        ...(runIdFlag ? { runId: runIdFlag } : {}),
+        startedAt: new Date().toISOString(),
+      };
+      const stateReadyPath = join(stateRoot, "monitor-web.json");
+      if (!demoMode) {
+        writeReadyFile(stateReadyPath, readyPayload);
+      }
+
+      const readyFile = getStringFlag(flags, "ready-file");
+      if (readyFile) {
+        writeReadyFile(readyFile, readyPayload);
+      }
+
+      await new Promise<void>((resolve) => {
+        const shutdown = () => {
+          stopSim?.();
+          stopSim = null;
+          if (!demoMode) {
+            try {
+              if (existsSync(stateReadyPath)) {
+                const cur = JSON.parse(readFileSync(stateReadyPath, "utf8")) as {
+                  pid?: number;
+                };
+                if (cur.pid === process.pid) {
+                  rmSync(stateReadyPath, { force: true });
+                }
+              }
+            } catch {
+              // Best-effort cleanup.
+            }
+          }
+          void handle.close().finally(resolve);
+        };
+        process.once("SIGINT", shutdown);
+        process.once("SIGTERM", shutdown);
+      });
+      return;
+    }
+
+    // TUI mode
+    const isTty = Boolean(process.stdout.isTTY);
+    const once = getBoolFlag(flags, "once") === true || !isTty;
+    const noColor =
+      getBoolFlag(flags, "no-color") === true ||
+      Boolean(process.env.NO_COLOR) ||
+      !isTty;
+    const ansi = !noColor;
+
+    const target = resolveTargetRun({
+      stateRoot,
+      runId: runIdFlag,
+      runDir: runDirFlag,
+    });
+
+    if (once) {
+      const detail = target ? buildRunDetail(target.runDir, target.runId) : null;
+      process.stdout.write(
+        renderTuiFrame(detail, {
+          ansi,
+          columns: process.stdout.columns ?? 120,
+          stateRoot,
+        }),
+      );
+      return;
+    }
+
+    if (demoMode && simEnabled && demoActiveRunDir) {
+      stopSim = startDemoSimulation(demoActiveRunDir);
+    }
+
+    // Interactive live TTY dashboard
+    let currentTarget = target;
+    let watcher: RunWatcher | null = null;
+    let latestDetail: RunDetailPayload | null = currentTarget
+      ? buildRunDetail(currentTarget.runDir, currentTarget.runId)
+      : null;
+
+    const paint = () => {
+      const frame = renderTuiFrame(latestDetail, {
         ansi,
         columns: process.stdout.columns ?? 120,
         stateRoot,
-      }),
-    );
-    return;
-  }
-
-  // Interactive live TTY dashboard
-  let currentTarget = target;
-  let watcher: RunWatcher | null = null;
-  let latestDetail: RunDetailPayload | null = currentTarget
-    ? buildRunDetail(currentTarget.runDir, currentTarget.runId)
-    : null;
-
-  const paint = () => {
-    const frame = renderTuiFrame(latestDetail, {
-      ansi,
-      columns: process.stdout.columns ?? 120,
-      stateRoot,
-    });
-    process.stdout.write(`\x1b[2J\x1b[H${frame}`);
-  };
-
-  const attachToTarget = (t: { runDir: string; runId: string }) => {
-    watcher?.close();
-    watcher = new RunWatcher({
-      runDir: t.runDir,
-      runId: t.runId,
-      pollIntervalMs: refreshMs,
-      onEvent: () => {
-        latestDetail = buildRunDetail(t.runDir, t.runId);
-        paint();
-      },
-      onSnapshot: (snap) => {
-        latestDetail = snap;
-        paint();
-      },
-    });
-    const started = watcher.start();
-    latestDetail = started.snapshot;
-    paint();
-  };
-
-  process.stdout.write("\x1b[?25l");
-  if (currentTarget) {
-    attachToTarget(currentTarget);
-  } else {
-    paint();
-  }
-
-  const tick = setInterval(() => {
-    if (!currentTarget) {
-      const discovered = resolveTargetRun({
-        stateRoot,
-        runId: runIdFlag,
-        runDir: runDirFlag,
       });
-      if (discovered) {
-        currentTarget = discovered;
-        attachToTarget(discovered);
-        return;
-      }
-    }
-    paint();
-  }, 1000);
-
-  const onResize = () => paint();
-  process.stdout.on("resize", onResize);
-
-  await new Promise<void>((resolve) => {
-    const cleanup = () => {
-      clearInterval(tick);
-      process.stdout.off("resize", onResize);
-      watcher?.close();
-      process.stdout.write("\x1b[?25h\n");
-      resolve();
+      process.stdout.write(`\x1b[2J\x1b[H${frame}`);
     };
-    process.once("SIGINT", cleanup);
-    process.once("SIGTERM", cleanup);
-  });
+
+    const attachToTarget = (t: { runDir: string; runId: string }) => {
+      watcher?.close();
+      watcher = new RunWatcher({
+        runDir: t.runDir,
+        runId: t.runId,
+        pollIntervalMs: refreshMs,
+        onEvent: () => {
+          latestDetail = buildRunDetail(t.runDir, t.runId);
+          paint();
+        },
+        onSnapshot: (snap) => {
+          latestDetail = snap;
+          paint();
+        },
+      });
+      const started = watcher.start();
+      latestDetail = started.snapshot;
+      paint();
+    };
+
+    process.stdout.write("\x1b[?25l");
+    if (currentTarget) {
+      attachToTarget(currentTarget);
+    } else {
+      paint();
+    }
+
+    const tick = setInterval(() => {
+      if (!currentTarget) {
+        const discovered = resolveTargetRun({
+          stateRoot,
+          runId: runIdFlag,
+          runDir: runDirFlag,
+        });
+        if (discovered) {
+          currentTarget = discovered;
+          attachToTarget(discovered);
+          return;
+        }
+      }
+      paint();
+    }, 1000);
+
+    const onResize = () => paint();
+    process.stdout.on("resize", onResize);
+
+    await new Promise<void>((resolve) => {
+      const cleanup = () => {
+        clearInterval(tick);
+        process.stdout.off("resize", onResize);
+        watcher?.close();
+        process.stdout.write("\x1b[?25h\n");
+        resolve();
+      };
+      process.once("SIGINT", cleanup);
+      process.once("SIGTERM", cleanup);
+    });
+  } finally {
+    cleanupDemo();
+  }
 }

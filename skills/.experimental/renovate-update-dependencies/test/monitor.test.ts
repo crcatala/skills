@@ -18,10 +18,12 @@ import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import {
   buildRunDetail,
+  listRuns,
   renderTuiFrame,
   startMonitorWebServer,
   stripTerminalControlChars,
 } from "../scripts/commands/monitor.ts";
+import { seedDemoState, startDemoSimulation } from "../scripts/lib/demo-fixture.ts";
 import {
   appendEvent,
   finishRun,
@@ -1179,5 +1181,47 @@ describe("init-run monitor commands and opt-in auto_launch", () => {
     // Ensure XSS payload stayed inert text (no img tag created, no javascript: href)
     assert.doesNotMatch(serialized, /"tag":"img"/);
     assert.doesNotMatch(serialized, /"href":"javascript:/);
+  });
+
+  test("monitor --demo seeds multi-repo fixture with proofs, briefs, historical run, and live simulation", async () => {
+    const res = spawnSync(
+      process.execPath,
+      [cliPath, "monitor", "--demo", "--once"],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /20261202-130000-demo02/);
+    assert.match(res.stdout, /acme\/web-app#412/);
+    assert.match(res.stdout, /OSV/);
+    assert.match(res.stdout, /acme\/web-app#415/);
+    assert.match(res.stdout, /held/);
+
+    const stateRoot = mkTemp();
+    const seeded = seedDemoState(stateRoot);
+    const runs = listRuns(stateRoot);
+    assert.equal(runs.length, 2);
+    assert.equal(runs[0].runId, seeded.activeRunId);
+    assert.equal(runs[1].runId, seeded.historicalRunId);
+    assert.equal(runs[0].active, true);
+    assert.equal(runs[1].active, false);
+
+    const detail = buildRunDetail(seeded.activeRunDir, seeded.activeRunId);
+    assert.equal(detail.prs.length, 9);
+    assert.equal(detail.discovery?.redBaseBranches.length, 1);
+    const pr398 = detail.prs.find((p) => p.state.prNumber === 398);
+    assert.ok(pr398);
+    assert.equal(pr398.proofs.length, 3);
+    assert.equal(pr398.artifacts.verifierMd, true);
+
+    // Live simulation advances PR #412 from migrating -> proving
+    const stop = startDemoSimulation(seeded.activeRunDir, { intervalMs: 250 });
+    try {
+      await new Promise((r) => setTimeout(r, 380));
+      const updated = buildRunDetail(seeded.activeRunDir, seeded.activeRunId);
+      const pr412 = updated.prs.find((p) => p.state.prNumber === 412);
+      assert.equal(pr412?.state.phase, "proving");
+    } finally {
+      stop();
+    }
   });
 });
