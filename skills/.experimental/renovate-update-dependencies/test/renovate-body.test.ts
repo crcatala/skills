@@ -1,0 +1,164 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import { formatDiscoverHuman, formatUnrecognizedBodies } from "../scripts/commands/discover.ts";
+import {
+  classifyPr,
+  parseRenovateUpdateTable,
+  renovateVersionFromBody,
+  versionCore,
+} from "../scripts/lib/github.ts";
+import type { DiscoverResult, DiscoveredPr } from "../scripts/lib/types.ts";
+
+// Real Renovate bodies (trimmed after the table, debug comment kept). When
+// Renovate changes its format, add the new body here rather than editing these.
+const fixture = (name: string): string =>
+  readFileSync(join(import.meta.dirname, "fixtures", "renovate-bodies", `${name}.md`), "utf8");
+
+function classify(title: string, headRef: string, body: string) {
+  return classifyPr({
+    title,
+    body,
+    labels: ["dependencies"],
+    headRef,
+    autoMergeEnabled: false,
+    mergeable: "MERGEABLE",
+    effectiveFailingChecks: [],
+    prioritizeOsv: true,
+  });
+}
+
+describe("Renovate update table", () => {
+  test("parses the current format (caret ranges, → arrow, no Update column)", () => {
+    const rows = parseRenovateUpdateTable(fixture("js-dependencies-zerox"));
+    assert.ok(rows);
+    assert.equal(rows.length, 5);
+    assert.deepEqual(rows[2], { package: "three", from: "^0.186.1", to: "^0.187.0" });
+    assert.equal(rows[0].package, "@cloudflare/vite-plugin");
+  });
+
+  test("parses the legacy format (Update column, -> arrow)", () => {
+    const rows = parseRenovateUpdateTable(fixture("legacy-update-column"));
+    assert.deepEqual(rows, [
+      { package: "eslint", from: "8.57.0", to: "9.0.0", updateType: "major" },
+    ]);
+  });
+
+  test("reads unlinked Change cells and extra columns (GitHub Actions node-version)", () => {
+    const rows = parseRenovateUpdateTable(fixture("actions-node-runtime"));
+    assert.deepEqual(rows, [{ package: "node", from: "24", to: "26", updateType: "major" }]);
+  });
+
+  test("a table without versions is still recognized (lock file maintenance)", () => {
+    const rows = parseRenovateUpdateTable(fixture("lock-file-maintenance"));
+    assert.deepEqual(rows, [{ package: "lockFileMaintenance" }]);
+  });
+
+  test("returns null when there is no table with a Change column", () => {
+    assert.equal(parseRenovateUpdateTable("Bumps foo from 1.0 to 2.0."), null);
+    assert.equal(parseRenovateUpdateTable("| `node` | major |"), null);
+  });
+
+  test("versionCore strips range prefixes and rejects digests", () => {
+    assert.deepEqual(versionCore("^0.186.1"), [0, 186]);
+    assert.deepEqual(versionCore("~> 4.2"), [4, 2]);
+    assert.deepEqual(versionCore("v5"), [5, undefined]);
+    assert.deepEqual(versionCore(">= 22.0.0 < 27"), [22, 0]);
+    assert.deepEqual(versionCore("5.20261125.1"), [5, 20261125]);
+    assert.equal(versionCore("abc1234"), null);
+    assert.equal(versionCore("1a2b3c4"), null);
+    assert.equal(versionCore(undefined), null);
+  });
+
+  test("reads the Renovate version from the hidden debug comment", () => {
+    assert.equal(renovateVersionFromBody(fixture("js-dependencies-zerox")), "45.12.0");
+    assert.equal(renovateVersionFromBody("<!--renovate-debug:not-json-->"), undefined);
+    assert.equal(renovateVersionFromBody("no comment"), undefined);
+  });
+});
+
+describe("classifyPr with real Renovate bodies", () => {
+  test("a 0.x minor inside a group is a breaking 0.x bump (three 0.186 → 0.187)", () => {
+    const c = classify("fix(deps): update js dependencies", "renovate/js-dependencies", fixture("js-dependencies-zerox"));
+    assert.equal(c.bodyFormat, "table");
+    assert.equal(c.isZeroX, true);
+    assert.equal(c.isMajor, false);
+    assert.equal(c.isGrouped, true);
+    assert.equal(c.priority, "minor-0x");
+  });
+
+  test("a multi-package table is grouped even when the title does not say so", () => {
+    const c = classify("chore(deps): update type definitions", "renovate/type-definitions", fixture("type-definitions-grouped"));
+    assert.equal(c.isGrouped, true);
+    assert.equal(c.isZeroX, true, "@types/three 0.186 → 0.187");
+    assert.equal(c.updates?.length, 3);
+  });
+
+  test("majors come from the version change without an Update column", () => {
+    const c = classify("chore(deps): update dependency @types/node to v26", "renovate/major-type-definitions", fixture("types-node-major"));
+    assert.equal(c.isMajor, true);
+    assert.equal(c.isGrouped, false);
+    assert.equal(c.priority, "major");
+  });
+
+  test("runtime priority still wins for typescript", () => {
+    const c = classify("chore(deps): update dependency typescript to v7", "renovate/typescript-7.x", fixture("typescript-major"));
+    assert.equal(c.isMajor, true);
+    assert.equal(c.priority, "runtime");
+  });
+
+  test("an unrecognized body falls back to title/branch hints and says so", () => {
+    const c = classify("chore(deps): update dependency foo to v3", "renovate/foo-3.x", "Some future body format.");
+    assert.equal(c.bodyFormat, "unrecognized");
+    assert.equal(c.isMajor, true, "title hint still applies");
+    assert.equal(c.updates, undefined);
+    assert.equal(classify("x", "renovate/x", "  ").bodyFormat, "empty");
+  });
+});
+
+describe("unrecognized body warnings", () => {
+  test("discover output flags the PR and names the Renovate version", () => {
+    const pr = {
+      repo: "acme/app",
+      number: 7,
+      title: "chore(deps): update dependency foo to v3",
+      priority: "major",
+      priorityRank: 3,
+      bodyFormat: "unrecognized",
+      renovateVersion: "46.0.0",
+      requiresHumanMerge: false,
+      effectiveFailingChecks: [],
+      effectivePendingChecks: [],
+      skipReason: null,
+    } as unknown as DiscoveredPr;
+    const result = {
+      generatedAt: "2026-12-02T00:00:00Z",
+      scope: { mode: "repo", repos: ["acme/app"] },
+      totals: {
+        reposScanned: 1,
+        reposWithRedBase: 0,
+        prsFound: 1,
+        actionable: 1,
+        skippedCooldown: 0,
+        skippedActionAge: 0,
+        skippedAlreadyHeld: 0,
+        skippedAutomergeGreen: 0,
+        osvCount: 0,
+        unrecognizedBodies: 1,
+      },
+      repos: [{ repo: "acme/app", defaultBranchRed: false, prs: [pr] }],
+      queue: [pr],
+    } as unknown as DiscoverResult;
+    const human = formatDiscoverHuman(result);
+    assert.match(human, /Warning: 1 PR \(acme\/app#7\) written by Renovate 46\.0\.0/);
+    assert.match(human, /acme\/app#7 .*\[body-unparsed\]/);
+    assert.equal(
+      formatUnrecognizedBodies([
+        { repo: "a/b", number: 1 },
+        { repo: "a/b", number: 2 },
+      ]),
+      "2 PRs (a/b#1, a/b#2)",
+    );
+  });
+});

@@ -109,10 +109,12 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
      [--host-model <your model id>] [--host-effort <your effort level>]
    ```
 
-   Pass `--host-model` / `--host-effort` with your own model and reasoning
-   effort when you know them. `init-run` reads the host agent (Claude Code,
-   Codex, pi) from its environment and session file, and your values fill only
-   what it could not find.
+   `init-run` reads the host agent (Claude Code, Codex, pi) from its
+   environment and session file. Pass `--host-model` / `--host-effort` only
+   with values you were told (by the user, or shown in your context); never
+   guess your own effort, since agents cannot observe it. They fill only what
+   detection missed. The run uses whatever model and effort the session was
+   started with; a cheaper run means starting the session at lower effort.
 
    `init-run` preflights external agent roles: free checks every run (CLI,
    sign-in, model/effort where the CLI can list them), plus one tiny live
@@ -146,6 +148,13 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
    ```
 
    If `queue` is empty, jump straight to Phase 4 (`report --finalize`).
+
+   Priorities come from Renovate's update table (versions per package, row
+   count for groups), with title and branch hints as fallback. A PR marked
+   `[body-unparsed]` (and a `Warning:` line) means Renovate's body format was
+   not recognized: read those PR bodies yourself and reorder them if the
+   fallback priority is wrong. The report repeats the warning so the parser
+   gets a new fixture.
 
 ### Phase 2: Scheduling & Concurrency
 
@@ -206,7 +215,9 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
      clean up the worktree, and advance to the next PR in the repo.
    - In `plan-only` mode, emit the research summary and clean up without editing
      or pushing: `emit --phase planning --track <track> --refactor-summary
-     "<one-line verdict>"`. The report lists these as Planned verdicts.
+     "<one-line verdict>"`, with `--track hold` for a would-hold. The report
+     lists these as Planned verdicts. Plan-only never records holds (even
+     `--phase held --record-hold`), so later runs still pick the PR up.
    - Emit `researching` when each PR starts and its result as soon as that PR
      finishes. Don't batch emits at the end of the repo or run, or `monitor`
      shows nothing until everything is done.

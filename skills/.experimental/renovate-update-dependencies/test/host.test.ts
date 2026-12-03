@@ -64,6 +64,24 @@ describe("detectHostAgent", () => {
     assert.match(info.sessionFile ?? "", /-work-repo/);
   });
 
+  test("Claude Code: the transcript's per-request effort beats CLAUDE_EFFORT (skill frontmatter, /effort)", () => {
+    const home = mkTemp();
+    const dir = join(home, ".claude", "projects", "-work-repo");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, `${CLAUDE_SESSION}.jsonl`),
+      jsonl([
+        { type: "assistant", effort: "high", perTurnEffort: "high", message: { id: "a", model: "claude-opus-5-5" } },
+        { type: "user", message: { role: "user", content: "/renovate-update-dependencies" } },
+        { type: "assistant", effort: "low", perTurnEffort: "low", message: { id: "b", model: "claude-opus-5-5" } },
+      ]),
+    );
+    const info = detectHostAgent({ env: CLAUDE_ENV, home, declared: { effort: "max" } });
+    assert.equal(info.effort, "low");
+    assert.equal(info.effortSource, "session");
+    assert.equal(info.model, "claude-opus-5-5");
+  });
+
   test("Claude Code: honors CLAUDE_CONFIG_DIR; a missing transcript leaves the model to --host-model", () => {
     const home = claudeHome();
     const viaConfigDir = detectHostAgent({

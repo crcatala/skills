@@ -47,6 +47,23 @@ export type SkipReason =
   | "already-held"
   | "automerge-green";
 
+/** One row of the "This PR contains the following updates" table. */
+export interface RenovateUpdateRow {
+  package: string;
+  /** Raw version text from the Change cell, range prefix kept (e.g. `^0.186.1`). */
+  from?: string;
+  to?: string;
+  /** The `Update` column (major/minor/patch/digest/pin…) when Renovate prints one. */
+  updateType?: string;
+}
+
+/**
+ * How discovery read the PR body: `table` (Renovate's update table parsed),
+ * `unrecognized` (a body without a table discovery understands, usually a
+ * Renovate format change), or `empty`.
+ */
+export type PrBodyFormat = "table" | "unrecognized" | "empty";
+
 export type PrPriority =
   | "osv"
   | "stuck-automerge"
@@ -229,6 +246,11 @@ export interface DiscoveredPr {
   isZeroX: boolean;
   isGrouped: boolean;
   isRuntime: boolean;
+  /** Optional so older discovery.json files and fixtures still load. */
+  bodyFormat?: PrBodyFormat;
+  updates?: RenovateUpdateRow[];
+  /** Renovate version that last wrote the body (from its hidden debug comment). */
+  renovateVersion?: string;
   hasExternalCommits: boolean;
   checks: NormalizedCheck[];
   renovateGates: NormalizedCheck[];
@@ -269,6 +291,8 @@ export interface DiscoverResult {
     skippedAlreadyHeld: number;
     skippedAutomergeGreen: number;
     osvCount: number;
+    /** PR bodies without a Renovate update table (optional for older discovery.json). */
+    unrecognizedBodies?: number;
   };
   repos: DiscoveredRepoSummary[];
   queue: DiscoveredPr[];

@@ -99,6 +99,25 @@ describe("cli.ts", () => {
     );
   });
 
+  test("plan-only never persists a hold, so later runs still pick the PR up", () => {
+    const tmp = mkTemp();
+    const env = isolatedEnv(tmp);
+    const init = runCli(["init-run", "--mode", "plan-only", "--repos", "acme/app"], env);
+    assert.equal(init.status, 0, init.stderr);
+    const { runDir } = JSON.parse(init.stdout) as { runDir: string };
+    const emit = runCli(
+      ["emit", "--run-dir", runDir, "--repo", "acme/app", "--pr", "19", "--phase", "held",
+        "--head-sha", "abcdef1234567890", "--hold-reason", "Would hold", "--record-hold"],
+      env,
+    );
+    assert.equal(emit.status, 0, emit.stderr);
+    const out = JSON.parse(emit.stdout) as { state: { phase: string }; holdMarker?: string; holdNotRecorded?: string };
+    assert.equal(out.state.phase, "held");
+    assert.equal(out.holdMarker, undefined);
+    assert.match(out.holdNotRecorded ?? "", /plan-only/);
+    assert.equal(existsSync(join(tmp, "state", "renovate-update-dependencies", "holds.json")), false);
+  });
+
   test("rejects unknown flags and missing values with exit 2", () => {
     const env = isolatedEnv(mkTemp());
     const typo = runCli(["init-run", "--dry_run", "--repos", "acme/app"], env);

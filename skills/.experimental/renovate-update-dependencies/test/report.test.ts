@@ -308,6 +308,42 @@ describe("generateReport", () => {
     assert.match(html, /<span class="lbl">Planned<\/span>/);
   });
 
+  test("warns when discovery could not read a Renovate PR body", () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({
+      stateRoot,
+      mode: "plan-only",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 5,
+      now: new Date("2026-12-02T10:00:00Z"),
+    });
+    const pr = { repo: "acme/app", number: 7, bodyFormat: "unrecognized", renovateVersion: "46.0.0" };
+    writeDiscoveryResult(runDir, {
+      generatedAt: "2026-12-02T10:00:05Z",
+      scope: { mode: "explicit-repos", repos: ["acme/app"] },
+      totals: {
+        reposScanned: 1,
+        reposWithRedBase: 0,
+        prsFound: 1,
+        actionable: 1,
+        skippedCooldown: 0,
+        skippedActionAge: 0,
+        skippedAlreadyHeld: 0,
+        skippedAutomergeGreen: 0,
+        osvCount: 0,
+        unrecognizedBodies: 1,
+      },
+      repos: [{ repo: "acme/app", defaultBranchRed: false, prs: [pr] }],
+      queue: [],
+    } as unknown as Parameters<typeof writeDiscoveryResult>[1]);
+
+    const res = generateReport({ runDir, now: new Date("2026-12-02T10:05:00Z") });
+    const md = readFileSync(res.mdPath, "utf8");
+    assert.match(md, /### Discovery Warnings\n- Renovate PR body format not recognized on 1 PR \(acme\/app#7\) written by Renovate 46\.0\.0/);
+    assert.match(readFileSync(res.htmlPath, "utf8"), /<h3>Discovery Warnings<\/h3>/);
+  });
+
   test("planning outside plan-only stays In Progress", () => {
     const stateRoot = mkTemp();
     const { runDir } = initRun({

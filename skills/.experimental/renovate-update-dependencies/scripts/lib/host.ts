@@ -16,8 +16,9 @@ import { join } from "node:path";
  *
  * Each host exposes different facts to the commands it runs:
  * - Claude Code: `CLAUDECODE=1`, `AI_AGENT=claude-code_<ver>_agent`,
- *   `CLAUDE_EFFORT`, `CLAUDE_CODE_SESSION_ID`. The model is read from the
- *   session transcript (`<config>/projects/<slug>/<id>.jsonl`).
+ *   `CLAUDE_EFFORT`, `CLAUDE_CODE_SESSION_ID`. Model and effort are read from
+ *   the session transcript (`<config>/projects/<slug>/<id>.jsonl`), falling
+ *   back to `CLAUDE_EFFORT` for effort.
  * - Codex: `CODEX_THREAD_ID`. Version, model and effort are read from the
  *   rollout (`$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<id>.jsonl`).
  * - pi: `PI_CODING_AGENT=true`, `AI_AGENT=pi`, and when session env is exposed
@@ -125,16 +126,27 @@ export function findClaudeTranscript(
   return undefined;
 }
 
+/**
+ * The model of the latest real assistant message, and the effort of the latest
+ * request (`perTurnEffort`, else `effort`, recorded on each transcript entry).
+ * The transcript beats `CLAUDE_EFFORT`, which is fixed at launch: a skill's
+ * `effort:` frontmatter or a mid-session `/effort` change shows only here.
+ */
+export function lastClaudeSettings(file: string): { model?: string; effort?: string } {
+  const out: { model?: string; effort?: string } = {};
+  const entries = parseJsonLines(readWindow(file, "tail", TAIL_BYTES));
+  for (let i = entries.length - 1; i >= 0 && !(out.model && out.effort); i--) {
+    const e = entries[i];
+    if (!out.effort) out.effort = str(e.perTurnEffort) ?? str(e.effort);
+    const model = str(obj(e.message)?.model);
+    if (!out.model && e.type === "assistant" && model && model !== "<synthetic>") out.model = model;
+  }
+  return out;
+}
+
 /** The model of the latest real assistant message in a Claude Code transcript. */
 export function lastClaudeModel(file: string): string | undefined {
-  const entries = parseJsonLines(readWindow(file, "tail", TAIL_BYTES));
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const e = entries[i];
-    const msg = obj(e.message);
-    const model = str(msg?.model);
-    if (e.type === "assistant" && model && model !== "<synthetic>") return model;
-  }
-  return undefined;
+  return lastClaudeSettings(file).model;
 }
 
 function detectClaudeCode(env: NodeJS.ProcessEnv, home: string): HostAgentInfo {
@@ -154,8 +166,9 @@ function detectClaudeCode(env: NodeJS.ProcessEnv, home: string): HostAgentInfo {
     const file = findClaudeTranscript(sessionId, env, home);
     if (file) {
       info.sessionFile = file;
-      const model = lastClaudeModel(file);
+      const { model, effort: sessionEffort } = lastClaudeSettings(file);
       if (model) Object.assign(info, { model, modelSource: "session" });
+      if (sessionEffort) Object.assign(info, { effort: sessionEffort, effortSource: "session" });
     }
   }
   return info;

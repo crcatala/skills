@@ -13,7 +13,9 @@ import type {
   HoldMarkerInfo,
   MergeStrategy,
   NormalizedCheck,
+  PrBodyFormat,
   PrPriority,
+  RenovateUpdateRow,
   SkipReason,
 } from "./types.ts";
 
@@ -227,6 +229,84 @@ function toBranchProtection(
   };
 }
 
+/** Strips Markdown links/images and code ticks from a table cell. */
+function plainCell(cell: string): string {
+  return cell
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/`/g, "")
+    .trim();
+}
+
+function splitRow(line: string): string[] | null {
+  const t = line.trim();
+  if (!t.startsWith("|")) return null;
+  return t.replace(/^\|/, "").replace(/\|\s*$/, "").split("|");
+}
+
+/**
+ * Parses Renovate's update table by column name, so column order, extra columns
+ * (Age, Confidence, Type, Update) and the arrow style (`->` or `→`) do not
+ * matter. Returns null when the body has no table with a `Change` column: the
+ * caller treats that as a format Renovate changed, not as "no updates".
+ */
+export function parseRenovateUpdateTable(body: string): RenovateUpdateRow[] | null {
+  const lines = body.split(/\r?\n/);
+  for (let i = 0; i + 1 < lines.length; i++) {
+    const header = splitRow(lines[i]);
+    if (!header || !/^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1]) || !lines[i + 1].includes("-")) continue;
+    const names = header.map((h) => plainCell(h).toLowerCase());
+    const changeCol = names.indexOf("change");
+    if (changeCol < 0) continue;
+    const packageCol = names.findIndex((n) =>
+      ["package", "dependency", "action", "image", "update"].includes(n),
+    );
+    const updateCol = names.indexOf("update");
+    const rows: RenovateUpdateRow[] = [];
+    for (let j = i + 2; j < lines.length; j++) {
+      const cells = splitRow(lines[j]);
+      if (!cells) break;
+      const change = cells[changeCol] ?? "";
+      const ticks = [...change.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim());
+      const [from, to] =
+        ticks.length >= 2
+          ? ticks
+          : plainCell(change).split(/\s*(?:->|→)\s*/).map((v) => v.trim());
+      const row: RenovateUpdateRow = {
+        package: plainCell(cells[packageCol >= 0 ? packageCol : 0] ?? "").replace(/\s*\(source\)$/, ""),
+      };
+      if (from && to) Object.assign(row, { from, to });
+      if (updateCol >= 0 && updateCol !== packageCol) {
+        const type = plainCell(cells[updateCol] ?? "").toLowerCase();
+        if (type) row.updateType = type;
+      }
+      rows.push(row);
+    }
+    return rows;
+  }
+  return null;
+}
+
+/** `[major, minor]` of a version or range like `^0.186.1`, `~> 4.2`, `v5`, `>=22.0.0`. */
+export function versionCore(raw: string | undefined): [number, number | undefined] | null {
+  const m = /^[\s^~=<>!v]*(\d+)(?:\.(\d+))?(?:\.\d+)*(?:[-+][\w.-]*)?(?:\s.*)?$/i.exec(raw ?? "");
+  if (!m) return null;
+  return [Number(m[1]), m[2] === undefined ? undefined : Number(m[2])];
+}
+
+/** Renovate version recorded in the hidden `<!--renovate-debug:…-->` comment. */
+export function renovateVersionFromBody(body: string): string | undefined {
+  const m = /<!--renovate-debug:([A-Za-z0-9+/=]+)-->/.exec(body);
+  if (!m) return undefined;
+  try {
+    const meta = JSON.parse(Buffer.from(m[1], "base64").toString("utf8")) as Record<string, unknown>;
+    const v = meta.updatedInVer ?? meta.createdInVer;
+    return typeof v === "string" && v ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function classifyPr(input: {
   title: string;
   body: string;
@@ -244,6 +324,8 @@ export function classifyPr(input: {
   isRuntime: boolean;
   priority: PrPriority;
   priorityRank: number;
+  bodyFormat: PrBodyFormat;
+  updates?: RenovateUpdateRow[];
 } {
   const lowerTitle = input.title.toLowerCase();
   const lowerBody = input.body.toLowerCase();
@@ -257,13 +339,39 @@ export function classifyPr(input: {
     lowerBody.includes("renovate has detected a vulnerability") ||
     /\*\*vulnerability alerts?\*\*/i.test(input.body);
 
+  const updates = input.body.trim() ? parseRenovateUpdateTable(input.body) : null;
+  const bodyFormat: PrBodyFormat = !input.body.trim()
+    ? "empty"
+    : updates
+      ? "table"
+      : "unrecognized";
+  const cores = (updates ?? []).map((u) => ({
+    type: u.updateType,
+    from: versionCore(u.from),
+    to: versionCore(u.to),
+  }));
+  const tableMajor = cores.some(
+    (c) => c.type === "major" || (c.from && c.to && c.from[0] !== c.to[0]),
+  );
+  const tableZeroX = cores.some(
+    (c) =>
+      c.from &&
+      c.to &&
+      c.from[0] === 0 &&
+      c.to[0] === 0 &&
+      c.from[1] !== undefined &&
+      c.from[1] !== c.to[1],
+  );
+
   const isMajor =
+    tableMajor ||
     /\(major\)/i.test(input.title) ||
     /\bto v?\d+(?:\s+\[security\])?\s*$/i.test(input.title.trim()) ||
     /major/i.test(lowerBranch) ||
     /\|\s*`?major`?\s*\|/i.test(input.body);
 
   const isZeroX =
+    tableZeroX ||
     /to v?0\.\d+/i.test(input.title) ||
     /`0\.\d+\.\d+`\s*->\s*`0\.\d+/i.test(input.body);
 
@@ -286,6 +394,7 @@ export function classifyPr(input: {
     (runtimeBranchRe.test(lowerBranch) || runtimeTitlePhraseRe.test(input.title));
 
   const isGrouped =
+    (updates?.length ?? 0) > 1 ||
     lowerTitle.includes("non-major") ||
     lowerTitle.includes("dependencies") ||
     lowerTitle.includes("group") ||
@@ -320,6 +429,8 @@ export function classifyPr(input: {
     isRuntime,
     priority,
     priorityRank: PRIORITY_RANK[priority],
+    bodyFormat,
+    ...(updates ? { updates } : {}),
   };
 }
 
@@ -1384,6 +1495,9 @@ export async function discoverRepoPrs(
       mergeStateStatus: node.mergeStateStatus ?? "UNKNOWN",
       autoMergeEnabled,
       ...classified,
+      ...(renovateVersionFromBody(node.body ?? "")
+        ? { renovateVersion: renovateVersionFromBody(node.body ?? "") }
+        : {}),
       hasExternalCommits,
       checks: ciChecks,
       renovateGates,
