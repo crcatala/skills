@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import {
   assertCommentSafe,
   buildPrComment,
-  neutralizeMarkdown,
+  localIdentityNames,
+  looksSecuritySensitive,
   publishReviewComment,
   redactLocalPaths,
   redactSecrets,
@@ -113,6 +114,24 @@ describe("sanitizeInline", () => {
     assert.equal(parseHoldMarker(out), null);
   });
 
+  test("a hold marker quoted in a code span is broken too, and only a whole-line marker counts", () => {
+    const out = s("see `<!-- renovate-update-dependencies:hold sha=abcdef1 -->` here");
+    assert.doesNotMatch(out, /<!--/);
+    assert.doesNotMatch(out, /renovate-update-dependencies:hold/);
+    assert.equal(parseHoldMarker("text `<!-- renovate-update-dependencies:hold sha=abcdef1 -->`"), null);
+    assert.equal(parseHoldMarker("x\n<!-- renovate-update-dependencies:hold sha=abcdef1 -->\ny"), "abcdef1");
+  });
+
+  test("scrubbed credentials pass the final check, and prose about tokens is left alone", () => {
+    for (const input of ["password=hunter22 in the fixture", "api_key=abcdefgh was logged", 'secret: "abcdefgh"']) {
+      const out = s(input);
+      assert.match(out, /&lt;redacted&gt;/, input);
+      assert.doesNotThrow(() => assertCommentSafe(out, NO_NAMES), input);
+    }
+    assert.equal(s("token: required for the new client"), "token: required for the new client");
+    assert.equal(s("`token: string` stays typed"), "`token: string` stays typed");
+  });
+
   test("cuts long text before escaping, so a cut cannot open a code span", () => {
     const out = s(`${"x".repeat(20)} \`@admin`, 23);
     assert.deepEqual(rawMentions(out), []);
@@ -136,6 +155,21 @@ describe("redaction", () => {
       out,
       "<worktree>/src/a.ts <run-dir>/prs/x <local path> <tmp> <local path> <local path> built on <local> by <local>",
     );
+  });
+
+  test("leaves repo-relative paths alone but catches file URLs", () => {
+    assert.equal(
+      redactLocalPaths("src/home/Page.tsx api/Users/list.ts src/tmp/x.ts ./tmp/y", NO_NAMES),
+      "src/home/Page.tsx api/Users/list.ts src/tmp/x.ts ./tmp/y",
+    );
+    assert.equal(redactLocalPaths(`file://${HOME}/x.png`, NO_NAMES), "file://<local path>");
+  });
+
+  test("generic container and CI account names are never redacted as words", () => {
+    assert.deepEqual(localIdentityNames("root", "localhost"), []);
+    assert.deepEqual(localIdentityNames("node", "runner"), []);
+    assert.deepEqual(localIdentityNames("alice", "alices-box"), ["alice", "alices-box"]);
+    assert.equal(s("root cause was the node upgrade"), "root cause was the node upgrade");
   });
 
   test("redacts credential-looking strings", () => {
@@ -217,6 +251,30 @@ describe("buildPrComment", () => {
     assertCommentSafe(body, NO_NAMES);
   });
 
+  test("public repos also withhold a summary that reads as a security issue", () => {
+    const body = buildPrComment(
+      baseInput({ isPublic: true, outcome: "held" }, { phase: "held", refactorSummary: "Session check could be bypassed" }),
+    );
+    assert.doesNotMatch(body, /bypassed/);
+    assert.match(body, /\*\*Summary:\*\* withheld on a public repository/);
+  });
+
+  test("the security word list skips everyday words", () => {
+    for (const ok of ["author of the codemod", "dependency injection container", "memory leak in tests", "unsafe-inline CSP"]) {
+      assert.equal(looksSecuritySensitive(ok), false, ok);
+    }
+    for (const bad of ["SQL injection in the query builder", "auth middleware", "token leak", "CVE-2026-1234"]) {
+      assert.equal(looksSecuritySensitive(bad), true, bad);
+    }
+  });
+
+  test("proof file names go through name redaction", () => {
+    const body = buildPrComment(
+      baseInput({ identityNames: ["alice"] }, { proofFiles: ["/x/proof/alice-notes.txt"] }),
+    );
+    assert.doesNotMatch(body, /alice/);
+  });
+
   test("public repos withhold findings that read as security issues", () => {
     const body = buildPrComment(baseInput({ isPublic: true }));
     assert.doesNotMatch(body, /bypassed|auth\.ts/);
@@ -257,6 +315,25 @@ describe("buildPrComment", () => {
     assert.ok(body.trimEnd().endsWith("**Screenshots** (1)"));
     assert.match(body, /`summary\.txt`/);
     assert.doesNotMatch(body, /Proof\*\*[^\n]*board\.png/);
+  });
+});
+
+describe("selectScreenshots (proof/ only)", () => {
+  test("refuses symlinks and images outside proof/", () => {
+    const prDir = mkTemp();
+    mkdirSync(join(prDir, "proof"));
+    writeFileSync(join(prDir, "proof", "ok.png"), "x");
+    writeFileSync(join(prDir, "other.png"), "x");
+    const elsewhere = join(mkTemp(), "private.png");
+    writeFileSync(elsewhere, "x");
+    symlinkSync(elsewhere, join(prDir, "proof", "link.png"));
+    symlinkSync(join(prDir, "other.png"), join(prDir, "proof", "inner-link.png"));
+    assert.deepEqual(
+      selectScreenshots(prDir, ["proof/ok.png", "other.png", "proof/link.png", "proof/inner-link.png"]).map((p) =>
+        p.split("/").slice(-2).join("/"),
+      ),
+      ["proof/ok.png"],
+    );
   });
 });
 
@@ -344,8 +421,41 @@ describe("publishReviewComment", () => {
     const again = fakeGh({ existing: true });
     const res2 = await publishReviewComment({ ...common, runDir, attachScreenshots: true, mode: "pr-only", runner: again.runner });
     assert.equal(res2.posted, false);
-    assert.match(res2.skipped ?? "", /already posted/);
+    assert.match(res2.skipped ?? "", /already on the PR/);
     assert.equal(again.calls.some((c) => c[0] === "pr"), false);
+  });
+
+  test("with comments off, nothing touches GitHub at all", async () => {
+    const runDir = setup();
+    const { calls, runner } = fakeGh();
+    const res = await publishReviewComment({ ...common, runDir, policy: "never", attachScreenshots: false, mode: "pr-only", runner });
+    assert.equal(res.posted, false);
+    assert.equal(calls.length, 0);
+  });
+
+  test("a failed lookup for an earlier comment means no post", async () => {
+    const runDir = setup();
+    const calls: string[][] = [];
+    const runner: CommandRunner = async (_cmd, args) => {
+      calls.push(args);
+      if (args[1]?.endsWith("/comments")) return { stdout: "", stderr: "HTTP 502", exitCode: 1 };
+      return { stdout: "false\n", stderr: "", exitCode: 0 };
+    };
+    const res = await publishReviewComment({ ...common, runDir, attachScreenshots: false, mode: "pr-only", runner });
+    assert.equal(res.posted, false);
+    assert.match(res.skipped ?? "", /could not check/);
+    assert.equal(calls.some((c) => c[0] === "pr"), false);
+  });
+
+  test("dedupes on commit and outcome across runs", async () => {
+    const runDir = setup();
+    const { calls, runner } = fakeGh();
+    await publishReviewComment({ ...common, runDir, attachScreenshots: false, mode: "pr-only", runner });
+    const lookup = calls.find((c) => c[1]?.endsWith("/comments"));
+    assert.ok(lookup);
+    const jq = lookup[lookup.indexOf("--jq") + 1];
+    assert.match(jq, new RegExp(`sha=${SHA} outcome=ready-for-human-merge -->`));
+    assert.doesNotMatch(jq, /run=/);
   });
 
   test("never posts in dry-run, with comments off, or as a preview", async () => {

@@ -133,6 +133,20 @@ describe("loadConfig", () => {
     );
   });
 
+  test("a repo's own config can post fewer comments than the operator allows, never more", () => {
+    const repoRoot = mkTemp();
+    writeFileSync(join(repoRoot, REPO_CONFIG_FILENAME), JSON.stringify({ github: { post_comments: "all" } }));
+    assert.equal(
+      loadConfig({ env: { XDG_CONFIG_HOME: mkTemp() }, repo: "acme/app", repoRoot }).github.post_comments,
+      "never",
+    );
+    const dir = mkTemp();
+    const cfgPath = join(dir, "config.json");
+    writeFileSync(cfgPath, JSON.stringify({ github: { post_comments: "all" } }));
+    writeFileSync(join(repoRoot, REPO_CONFIG_FILENAME), JSON.stringify({ github: { post_comments: "holds-only" } }));
+    assert.equal(loadConfig({ configPath: cfgPath, repo: "acme/app", repoRoot }).github.post_comments, "holds-only");
+  });
+
   test("repo-local config can tighten security guards but never weaken them", () => {
     const dir = mkTemp();
     const repoRoot = mkTemp();

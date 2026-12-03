@@ -12,7 +12,7 @@
  * `assertCommentSafe` re-checks the finished body and refuses to post on any
  * leftover mention, path or secret. See references/pr-comments.md.
  */
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { basename, extname, isAbsolute, join, relative } from "node:path";
 import { extractAssessmentHighlights } from "../commands/report.ts";
@@ -44,30 +44,47 @@ const MAX_SCREENSHOT_BYTES = 10 * 1024 * 1024;
 // ---------------------------------------------------------------------------
 
 const PATH_CHARS = "[^\\s`'\"()<>|]";
+const PATH_START = "(?<![\\w.~-])";
 const LOCAL_PATH_RULES: Array<[RegExp, string]> = [
   [new RegExp(`${PATH_CHARS}*[\\\\/]renovate-update-dependencies[\\\\/]worktrees[\\\\/][^\\s\\\\/\`'"()<>|]+[\\\\/][^\\s\\\\/\`'"()<>|]+`, "g"), "<worktree>"],
   [new RegExp(`${PATH_CHARS}*[\\\\/]renovate-update-dependencies[\\\\/]runs[\\\\/][^\\s\\\\/\`'"()<>|]+`, "g"), "<run-dir>"],
-  [new RegExp(`(?:/home|/Users|/var/home)/${PATH_CHARS}+`, "g"), "<local path>"],
-  [new RegExp(`/root(?:/${PATH_CHARS}*)?(?![\\w-])`, "g"), "<local path>"],
-  [new RegExp(`[A-Za-z]:\\\\Users\\\\${PATH_CHARS}+`, "g"), "<local path>"],
-  [new RegExp(`/(?:private/)?(?:tmp|var/folders)/${PATH_CHARS}+`, "g"), "<tmp>"],
+  // Only where a path starts: `src/home/Page.tsx` is a repo path, not a home dir.
+  [new RegExp(`${PATH_START}(?:/home|/Users|/var/home)/${PATH_CHARS}+`, "g"), "<local path>"],
+  [new RegExp(`${PATH_START}/root(?:/${PATH_CHARS}*)?(?![\\w-])`, "g"), "<local path>"],
+  [new RegExp(`(?<![\\w])[A-Za-z]:\\\\Users\\\\${PATH_CHARS}+`, "g"), "<local path>"],
+  [new RegExp(`${PATH_START}/(?:private/)?(?:tmp|var/folders)/${PATH_CHARS}+`, "g"), "<tmp>"],
 ];
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Names that identify this machine or account: the OS user and host name. */
-function localIdentityNames(): string[] {
+/**
+ * Account and host names common to containers and CI identify no one, and
+ * redacting them as words would mangle prose ("root cause") or the comment's
+ * own wording.
+ */
+const GENERIC_NAMES = new Set([
+  "root", "node", "user", "users", "admin", "runner", "ubuntu", "debian", "alpine", "fedora", "app", "dev",
+  "developer", "docker", "build", "builder", "ci", "test", "tester", "local", "localhost", "default", "vscode",
+  "codespace", "codespaces", "gitpod", "review", "proof", "worker", "agent", "home", "server", "host", "container",
+  "sandbox", "ec2-user", "pi", "git", "www-data", "nobody", "linux", "macbook", "laptop", "desktop",
+]);
+
+/** Names that identify this machine or account: the OS user and host name, unless generic. */
+export function localIdentityNames(user?: string, host?: string): string[] {
   const names: string[] = [];
-  try {
-    const user = userInfo().username;
-    if (user && user.length >= 3) names.push(user);
-  } catch {
-    // No user database entry (some containers).
+  let u = user;
+  if (u === undefined) {
+    try {
+      u = userInfo().username;
+    } catch {
+      // No user database entry (some containers).
+    }
   }
-  const host = hostname();
-  if (host && host.length >= 4) names.push(host);
+  if (u && u.length >= 3 && !GENERIC_NAMES.has(u.toLowerCase())) names.push(u);
+  const h = host ?? hostname();
+  if (h && h.length >= 4 && !GENERIC_NAMES.has(h.toLowerCase())) names.push(h);
   return names;
 }
 
@@ -76,7 +93,7 @@ export function redactLocalPaths(text: string, identityNames: string[] = localId
   let out = text;
   for (const [re, placeholder] of LOCAL_PATH_RULES) out = out.replace(re, placeholder);
   for (const name of identityNames) {
-    out = out.replace(new RegExp(`(?<![\\w.-])${escapeRegExp(name)}(?![\\w-])`, "gi"), "<local>");
+    out = out.replace(new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(name)}(?![A-Za-z0-9])`, "gi"), "<local>");
   }
   return out;
 }
@@ -91,7 +108,9 @@ const SECRET_RULES: Array<[RegExp, string]> = [
   [/\bnpm_[A-Za-z0-9]{30,}/g, "<redacted>"],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "<redacted>"],
   [/\b(Bearer)\s+[A-Za-z0-9._~+/-]{16,}=*/gi, "$1 <redacted>"],
-  [/\b(authorization|token|password|passwd|secret|api[_-]?key|access[_-]?key|client[_-]?secret)(\s*[:=]\s*)(["']?)[^\s"']{6,}\3/gi, "$1$2<redacted>"],
+  // `key=value`, or `key: "value"` (quoted). Plain `token: required` is prose.
+  // A placeholder is never re-matched, so the final check accepts scrubbed text.
+  [/\b(authorization|token|password|passwd|secret|api[_-]?key|access[_-]?key|client[_-]?secret)(\s*=\s*|\s*:\s*(?=["']))(["']?)(?!<|&lt;)[^\s"'`<&]{6,}\3/gi, "$1$2<redacted>"],
 ];
 
 /** Replaces strings that look like credentials with `<redacted>`. */
@@ -196,7 +215,7 @@ function truncate(text: string, max: number): string {
 }
 
 // Bidi overrides and zero-width characters can disguise text.
-const INVISIBLE_RE = /[​-‏‪-‮⁠-⁩﻿]/g;
+const INVISIBLE_RE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 // eslint-disable-next-line no-control-regex
 const CONTROL_RE = /[\u0000-\u0008\u000b-\u001f\u007f]/g;
 
@@ -204,11 +223,20 @@ const CONTROL_RE = /[\u0000-\u0008\u000b-\u001f\u007f]/g;
 export function sanitizeInline(text: string, max = 300, identityNames?: string[]): string {
   let t = stripAnsi(text).replace(INVISIBLE_RE, "").replace(CONTROL_RE, " ").replace(/\s+/g, " ").trim();
   t = redactSecrets(redactLocalPaths(t, identityNames));
+  // No variable text may carry something a marker parser could read, even in a code span.
+  t = t.replace(/<!--/g, "<! --").replace(/renovate-update-dependencies:(hold|review)/gi, "renovate-update-dependencies $1");
   return neutralizeMarkdown(truncate(t, max));
 }
 
-const SECURITY_HINT =
-  /\b(?:security|vulnerab\w*|CVE-\d{4}-\d+|GHSA-[\w-]+|exploit\w*|XSS|CSRF|SSRF|RCE|inject\w*|auth\w*|bypass\w*|credential\w*|secret\w*|privilege\w*|sanitiz\w*|leak\w*|unsafe)\b/i;
+const SECURITY_HINT = new RegExp(
+  [
+    "\\b(?:security|vulnerab\\w*|CVE-\\d{4}-\\d+|GHSA-[\\w-]+|exploit\\w*|XSS|CSRF|SSRF|RCE",
+    "|(?:sql|command|code|header|template|prompt|script|html|ldap|xml|xpath|shell)\\s+injection",
+    "|auth|authn|authz|authenticat\\w*|authoriz\\w*|bypass\\w*|credentials?|secrets?|privilege\\w*|sanitiz\\w*",
+    "|(?:data|secret|credential|token|key|information|info|memory\\s+contents?)\\s+leak\\w*)\\b",
+  ].join(""),
+  "i",
+);
 
 /** True when text reads as describing a security issue. */
 export function looksSecuritySensitive(text: string): boolean {
@@ -301,7 +329,11 @@ export function buildPrComment(input: PrCommentInput): string {
 
   const summary = state.refactorSummary ?? (outcome === "held" ? undefined : state.message);
   if (summary) {
-    lines.push(`**Summary:** ${s(summary)}`);
+    lines.push(
+      withheld(summary)
+        ? "**Summary:** withheld on a public repository (it may describe a security issue); see the local run."
+        : `**Summary:** ${s(summary)}`,
+    );
     lines.push("");
   }
 
@@ -353,7 +385,7 @@ export function buildPrComment(input: PrCommentInput): string {
   }
 
   const proofNames = (state.proofFiles ?? [])
-    .map((p) => basename(p))
+    .map((p) => redactLocalPaths(basename(p), input.identityNames))
     .filter((n) => !SCREENSHOT_EXTS.has(extname(n).toLowerCase()) || !input.screenshotNames.includes(n));
   if (proofNames.length > 0) {
     lines.push(`**Proof** (kept with the local run): ${proofNames.slice(0, 8).map((n) => `\`${safeFileName(n)}\``).join(", ")}`);
@@ -370,21 +402,32 @@ export function buildPrComment(input: PrCommentInput): string {
   return `${lines.join("\n")}\n`;
 }
 
-/** Image proof files inside the PR's state dir, for attaching. */
+/**
+ * Image proof files for attaching: regular files (not symlinks) whose real
+ * path is inside the PR's own `proof/` folder. Uploads are public on public
+ * repos, so nothing else on disk can be picked up.
+ */
 export function selectScreenshots(prDir: string, proofFiles: string[]): string[] {
+  let proofRoot: string;
+  try {
+    proofRoot = realpathSync(join(prDir, "proof"));
+  } catch {
+    return [];
+  }
   const out: string[] = [];
   for (const raw of proofFiles) {
     const abs = isAbsolute(raw) ? raw : join(prDir, raw);
-    const rel = relative(prDir, abs);
-    if (!rel || rel.startsWith("..") || isAbsolute(rel)) continue;
     if (!SCREENSHOT_EXTS.has(extname(abs).toLowerCase()) || abs.includes("#")) continue;
     try {
-      const st = statSync(abs);
+      const st = lstatSync(abs);
       if (!st.isFile() || st.size === 0 || st.size > MAX_SCREENSHOT_BYTES) continue;
+      const real = realpathSync(abs);
+      const rel = relative(proofRoot, real);
+      if (!rel || rel.startsWith("..") || isAbsolute(rel)) continue;
+      out.push(real);
     } catch {
       continue;
     }
-    out.push(abs);
     if (out.length >= MAX_SCREENSHOTS) break;
   }
   return out;
@@ -422,20 +465,33 @@ async function repoIsPublic(repo: string, runner: CommandRunner): Promise<boolea
   return !(res.exitCode === 0 && res.stdout.trim() === "true");
 }
 
-async function alreadyPosted(repo: string, prNumber: number, marker: string, runner: CommandRunner): Promise<boolean> {
+/**
+ * Whether a review comment for this commit and outcome is already on the PR,
+ * from any run: a scheduled re-run that reaches the same verdict adds nothing.
+ * `null` when the lookup failed.
+ */
+async function alreadyPosted(
+  repo: string,
+  prNumber: number,
+  headSha: string,
+  outcome: CommentOutcome,
+  runner: CommandRunner,
+): Promise<boolean | null> {
+  const needle = `sha=${headSha.toLowerCase()} outcome=${outcome} -->`;
   const res = await runner("gh", [
     "api",
     `repos/${repo}/issues/${prNumber}/comments`,
     "--paginate",
     "--jq",
-    `.[] | select(.body | contains("${marker}")) | .id`,
+    `.[] | select(.body | contains("${REVIEW_MARKER_PREFIX} ") and contains("${needle}")) | .id`,
   ]);
-  return res.exitCode === 0 && res.stdout.trim().length > 0;
+  if (res.exitCode !== 0) return null;
+  return res.stdout.trim().length > 0;
 }
 
 /**
  * Posts the review comment for a PR when the mode and `github.post_comments`
- * allow it, once per run, commit and outcome. Text proof is never attached.
+ * allow it, once per commit and outcome. Text proof is never attached.
  */
 export async function publishReviewComment(opts: PublishReviewCommentOptions): Promise<PublishReviewCommentResult> {
   const runner = opts.runner ?? defaultCommandRunner;
@@ -443,6 +499,15 @@ export async function publishReviewComment(opts: PublishReviewCommentOptions): P
   const state = readPrState(opts.runDir, opts.repo, opts.prNumber);
   if (!meta || !state) {
     throw new Error(`No recorded state for ${opts.repo}#${opts.prNumber} in ${opts.runDir}`);
+  }
+  const skippedEarly = (skipped: string): PublishReviewCommentResult => ({ posted: false, skipped, body: "", attachments: [] });
+  if (!opts.preview) {
+    if (opts.mode !== "pr-only" && opts.mode !== "autonomous") {
+      return skippedEarly(`${opts.mode} runs never post to GitHub`);
+    }
+    if (!shouldPostCommentForOutcome(opts.policy, opts.outcome)) {
+      return skippedEarly(`github.post_comments is "${opts.policy}"`);
+    }
   }
   const prDir = prDirPath(opts.runDir, opts.repo, opts.prNumber);
   const isPublic = await repoIsPublic(opts.repo, runner);
@@ -468,16 +533,9 @@ export async function publishReviewComment(opts: PublishReviewCommentOptions): P
     attachments,
   });
   if (opts.preview) return result("preview only");
-  if (opts.mode !== "pr-only" && opts.mode !== "autonomous") {
-    return result(`${opts.mode} runs never post to GitHub`);
-  }
-  if (!shouldPostCommentForOutcome(opts.policy, opts.outcome)) {
-    return result(`github.post_comments is "${opts.policy}"`);
-  }
-  const marker = body.split("\n")[0];
-  if (await alreadyPosted(opts.repo, opts.prNumber, marker, runner)) {
-    return result("already posted for this run, commit and outcome");
-  }
+  const posted = await alreadyPosted(opts.repo, opts.prNumber, opts.headSha, opts.outcome, runner);
+  if (posted === null) return result("could not check the PR for an earlier review comment; not posting");
+  if (posted) return result("a review comment for this commit and outcome is already on the PR");
   const args = ["pr", "comment", String(opts.prNumber), "--repo", opts.repo, "--body", body];
   for (const file of attachments) args.push("--attach", `${file}#${safeFileName(basename(file))}`);
   const res = await runner("gh", args);

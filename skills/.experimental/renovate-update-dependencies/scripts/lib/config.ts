@@ -32,6 +32,14 @@ const VALID_COMMENT_POLICIES = new Set<CommentPolicy>([
   "migrated-and-holds",
   "all",
 ]);
+/** Each policy posts for a superset of the outcomes of the one before it. */
+const COMMENT_POLICY_RANK: Record<CommentPolicy, number> = {
+  never: 0,
+  "holds-only": 1,
+  "migrated-and-holds": 2,
+  all: 3,
+};
+
 const ATTACH_PROOF_RENAMED = (where: string): string =>
   `${where}.attach_proof was renamed to attach_screenshots (default false). Text proof is never attached; ` +
   "enable screenshots only for repos whose screenshots show no real sessions or data.";
@@ -491,7 +499,12 @@ function applyRepoOverride(
   }
   if (override.github) {
     if (override.github.post_comments !== undefined) {
-      resolved.github.post_comments = override.github.post_comments;
+      // A repo's own config can post less than the operator allows, never more:
+      // comments are GitHub writes under the operator's account.
+      const next = override.github.post_comments;
+      if (!tightenOnly || COMMENT_POLICY_RANK[next] < COMMENT_POLICY_RANK[resolved.github.post_comments]) {
+        resolved.github.post_comments = next;
+      }
     }
     if (override.github.attach_screenshots !== undefined) {
       // A repo's own config can turn screenshots off, never on: posting images

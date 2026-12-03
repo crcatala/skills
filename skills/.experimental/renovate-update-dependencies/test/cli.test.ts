@@ -164,6 +164,43 @@ describe("cli.ts", () => {
     assert.equal(readFileSync(outside, "utf8"), coloured);
   });
 
+  test("comment: maps phases to outcomes, previews with --print, and posts nothing with comments off", () => {
+    const tmp = mkTemp();
+    const env = isolatedEnv(tmp);
+    const bin = join(tmp, "bin");
+    mkdirSync(bin);
+    const ghLog = join(tmp, "gh.log");
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "$*" >> "${ghLog}"\nexit 1\n`);
+    chmodSync(join(bin, "gh"), 0o755);
+    const ghEnv = { ...env, PATH: `${bin}:${process.env.PATH ?? ""}` };
+    const init = runCli(["init-run", "--mode", "pr-only", "--repos", "acme/app"], env);
+    assert.equal(init.status, 0, init.stderr);
+    const { runDir } = JSON.parse(init.stdout) as { runDir: string };
+    const sha = "c".repeat(40);
+    const emit = (phase: string, extra: string[] = []) =>
+      runCli(["emit", "--run-dir", runDir, "--repo", "acme/app", "--pr", "9", "--phase", phase, "--head-sha", sha, ...extra], env);
+
+    assert.equal(emit("verifying").status, 0);
+    const early = runCli(["comment", "--run-dir", runDir, "--repo", "acme/app", "--pr", "9", "--print"], ghEnv);
+    assert.equal(early.status, 2);
+    assert.match(early.stderr, /Nothing to comment on yet/);
+
+    assert.equal(emit("held", ["--hold-reason", "Needs a product call, cc @someone"]).status, 0);
+    const preview = runCli(["comment", "--run-dir", runDir, "--repo", "acme/app", "--pr", "9", "--print"], ghEnv);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stdout, /### Dependency upgrade review: held for a decision/);
+    assert.match(preview.stdout, new RegExp(`^<!-- renovate-update-dependencies:hold sha=${sha} -->$`, "m"));
+    assert.match(preview.stdout, /cc `@someone`/);
+
+    writeFileSync(ghLog, "");
+    const post = runCli(["comment", "--run-dir", runDir, "--repo", "acme/app", "--pr", "9"], ghEnv);
+    assert.equal(post.status, 0, post.stderr);
+    const out = JSON.parse(post.stdout) as { posted: boolean; skipped?: string };
+    assert.equal(out.posted, false);
+    assert.match(out.skipped ?? "", /post_comments is "never"/);
+    assert.equal(readFileSync(ghLog, "utf8"), "");
+  });
+
   test("rejects unknown flags and missing values with exit 2", () => {
     const env = isolatedEnv(mkTemp());
     const typo = runCli(["init-run", "--dry_run", "--repos", "acme/app"], env);

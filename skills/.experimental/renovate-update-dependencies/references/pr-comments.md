@@ -15,9 +15,10 @@ are off by default (`github.post_comments: "never"`).
 | Merged cleanly (no edits) | `safe-merge`, after the merge | no | no | yes |
 
 - Only `pr-only` and `autonomous` runs post. `plan-only` and `dry-run` never do.
-- One comment per run, commit and outcome: a retry finds its hidden
-  marker and posts nothing. A later run posts its own comment, so the PR keeps
-  each run's record.
+- One comment per commit and outcome. A hidden marker identifies it, so a
+  retry or a later run that reaches the same verdict on the same commit posts
+  nothing. A new commit or a different outcome gets a new comment. If the
+  lookup for an earlier comment fails, nothing is posted.
 - A comment problem never blocks a merge. `safe-merge` reports it as
   `commentNote`.
 - Preview a comment with `cli.ts comment --run-dir <runDir> --repo <repo> --pr <num> --print`.
@@ -45,9 +46,10 @@ Every comment is built from recorded run state, never written free-form:
 | Local paths, user and host names | Worktree, run-dir, home, temp and Windows user paths become placeholders; the OS user and host names become `<local>` |
 | Secrets | Token, key and `password=`-style strings become `<redacted>` |
 | `@mentions` | Every `@name` and `@org/team` is put in a code span, where GitHub never pings |
-| Issue references, links, HTML, entities | `#12`, `owner/repo#12`, URLs go in code spans; markdown links become their text; `<`, `>` and `&` are escaped, so planted HTML, hold markers or `&#64;` entities cannot render |
+| Issue references, links, HTML, entities | `#12`, `owner/repo#12`, URLs go in code spans; markdown links become their text; `<`, `>` and `&` are escaped, so planted HTML or `&#64;` entities cannot render. Bare commit SHAs may still autolink to commits, which pings no one |
+| Planted hold or review markers | `<!--` and the marker prefix are broken in all variable text, code spans included, and a hold marker counts only on a line of its own |
 | Screenshots of real sessions or data | Off by default; enable per repo only where screenshots show no real data |
-| Security-sensitive findings on public repos | Findings and hold-brief fields that read as security issues are withheld, with a pointer to the local run |
+| Security-sensitive text on public repos | The summary, findings and hold-brief fields that read as security issues (CVE/GHSA IDs, XSS, SQL injection, auth, bypass, credentials, secrets…) are withheld, with a pointer to the local run |
 
 Variable text is cut to length before it is escaped, so a cut cannot open a
 code span. Bidi overrides and zero-width characters are removed. Before
@@ -73,8 +75,11 @@ scrubbing.
 ```
 
 - `attach_screenshots` attaches image proof (`.png`, `.jpg`, `.gif`, `.webp`,
-  up to six, 10 MB each) from the PR's own `proof/` folder. GitHub hosts the
-  uploads at public URLs on public repos.
-- A repo's own config file can turn `attach_screenshots` off, never on.
+  up to six, 10 MB each) whose real path is in the PR's own `proof/` folder;
+  symlinks are refused. GitHub hosts the uploads at public URLs on public repos.
+- A repo's own config file can post fewer comments than your global config
+  (`post_comments` only narrows) and can turn `attach_screenshots` off, never on.
+- Generic account and host names (`root`, `node`, `runner`, `localhost`…) are
+  not redacted as words; they identify no one.
 - `attach_proof` was renamed to `attach_screenshots`. The old key is rejected,
   because text proof is no longer attached.
