@@ -438,6 +438,8 @@ export interface DiffScopeRecord {
 export interface VerifierFinding {
   file?: string;
   line?: number;
+  /** Last line of a range (`file.ts:11-19`). */
+  endLine?: number;
   severity?: "blocking" | "warning" | "note";
   message: string;
 }

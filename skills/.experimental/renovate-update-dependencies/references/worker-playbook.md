@@ -94,7 +94,9 @@ Before editing code, decide the track and write a short plan in `research.md`:
 
 ### Step 5: Proportional Proof Ladder (`prs/<id>/proof/`)
 Save proof artifacts inside `prs/<id>/proof/` (never commit proof files to git)
-and register them via `emit --proof`:
+and register them via `emit --proof`. Capture command output without colours
+(`NO_COLOR=1 FORCE_COLOR=0`); `emit --proof` also strips terminal escape codes
+from `.txt`, `.log`, `.md` and `.out` proof files inside `prs/<id>/`:
 
 | App / Package Type | Required Proof |
 | --- | --- |

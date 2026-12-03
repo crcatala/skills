@@ -333,7 +333,9 @@ node {baseDir}/scripts/cli.ts report --run-dir <runDir> --finalize
 ```
 
 Present the single-line scoreboard, any **Decisions Needed** cards first, and
-links to `report.md` and `report.html`. Finalizing also records session stats
+links to `report.md` and `report.html`. The Blind Verifier column lists the
+Verifier's blocking and warning findings next to its verdict; repeat any
+warning on a PR left for human merge. Finalizing also records session stats
 (responses, tool calls, tokens) for the host agent over the run window (when a
 role is native) and for every external spawn; quote the report's **Usage**
 line.

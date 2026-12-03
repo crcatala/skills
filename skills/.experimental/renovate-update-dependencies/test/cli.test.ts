@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -138,6 +138,30 @@ describe("cli.ts", () => {
     assert.equal(out.holdMarker, undefined);
     assert.match(out.holdNotRecorded ?? "", /run metadata missing/);
     assert.equal(existsSync(join(tmp, "state", "renovate-update-dependencies", "holds.json")), false);
+  });
+
+  test("emit --proof strips terminal colour codes from text proof files in the PR dir only", () => {
+    const tmp = mkTemp();
+    const env = isolatedEnv(tmp);
+    const init = runCli(["init-run", "--mode", "pr-only", "--repos", "acme/app"], env);
+    assert.equal(init.status, 0, init.stderr);
+    const { runDir } = JSON.parse(init.stdout) as { runDir: string };
+    const proofDir = join(runDir, "prs", "acme__app__7", "proof");
+    mkdirSync(proofDir, { recursive: true });
+    const coloured = "\x1b[31m FAIL \x1b[39m tests/a.test.ts\x1b]8;;https://x\x07link\x1b]8;;\x07\n";
+    writeFileSync(join(proofDir, "checks.txt"), coloured);
+    writeFileSync(join(proofDir, "shot.png"), coloured);
+    const outside = join(tmp, "outside.txt");
+    writeFileSync(outside, coloured);
+    const emit = runCli(
+      ["emit", "--run-dir", runDir, "--repo", "acme/app", "--pr", "7", "--phase", "verifying",
+        "--proof", join(proofDir, "checks.txt"), "--proof", "proof/shot.png", "--proof", outside],
+      env,
+    );
+    assert.equal(emit.status, 0, emit.stderr);
+    assert.equal(readFileSync(join(proofDir, "checks.txt"), "utf8"), " FAIL  tests/a.test.tslink\n");
+    assert.equal(readFileSync(join(proofDir, "shot.png"), "utf8"), coloured);
+    assert.equal(readFileSync(outside, "utf8"), coloured);
   });
 
   test("rejects unknown flags and missing values with exit 2", () => {

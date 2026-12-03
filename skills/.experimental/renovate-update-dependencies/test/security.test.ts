@@ -5,6 +5,7 @@ import {
   buildScrubbedEnv,
   detectLifecycleScriptAdditions,
   parseVerifierOutput,
+  stripAnsi,
   wrapUntrustedInput,
 } from "../scripts/lib/security.ts";
 
@@ -157,6 +158,52 @@ describe("parseVerifierOutput", () => {
     assert.equal(reject.findings[0].severity, "blocking");
     assert.equal(reject.findings[0].file, "src/api/client.ts");
     assert.equal(reject.findings[0].line, 84);
+  });
+
+  test("keeps a finding's indented continuation lines and reads line ranges", () => {
+    const parsed = parseVerifierOutput(
+      [
+        "VERDICT: APPROVE",
+        "HEAD_SHA: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "### Findings",
+        "- [warning] tests/tooling/alarmCalls.test.ts:11-19 — Relies on an unstable API.",
+        "- [note] src/a.ts:47 — Checked equivalence. Results:",
+        "  - All 106 files resolve.",
+        "    - Nested detail.",
+        "",
+        "  | Command | Result |",
+        "  |---|---|",
+        "  | `npm test` | exit 0 |",
+        "",
+        "Closing remark that is not part of any finding.",
+        "- [note] src/b.ts:3 — Last one.",
+      ].join("\n"),
+    );
+    assert.equal(parsed.verdict, "APPROVE");
+    assert.equal(parsed.findings.length, 3);
+    const [range, nested, last] = parsed.findings;
+    assert.equal(range.line, 11);
+    assert.equal(range.endLine, 19);
+    assert.equal(range.message, "Relies on an unstable API.");
+    assert.equal(
+      nested.message,
+      [
+        "Checked equivalence. Results:",
+        "- All 106 files resolve.",
+        "  - Nested detail.",
+        "",
+        "| Command | Result |",
+        "|---|---|",
+        "| `npm test` | exit 0 |",
+      ].join("\n"),
+    );
+    assert.equal(last.message, "Last one.");
+    assert.equal(last.endLine, undefined);
+  });
+
+  test("stripAnsi removes colour (CSI) and hyperlink (OSC) sequences", () => {
+    assert.equal(stripAnsi("\x1b[1m\x1b[41m FAIL \x1b[49m\x1b[22m ok\x1b[2K"), " FAIL  ok");
+    assert.equal(stripAnsi("\x1b]8;;https://e.x\x1b\\link\x1b]8;;\x1b\\"), "link");
   });
 
   test("fails closed on missing or ambiguous verdicts", () => {

@@ -206,6 +206,42 @@ function verifierBadge(entry: ReportPrEntry): string {
   return entry.state.edited ? "PENDING" : "N/A (no edits)";
 }
 
+const MAX_VERIFIER_CONCERNS = 2;
+const MAX_CONCERN_CHARS = 240;
+
+/**
+ * The Verifier's blocking and warning findings, one line each, so a human
+ * merging a `pr-only` PR sees them without opening verifier.md. Notes are
+ * left out; the last entry says how many more there are.
+ */
+export function verifierConcerns(entry: Pick<ReportPrEntry, "verifier">): string[] {
+  const concerns = (entry.verifier?.findings ?? []).filter(
+    (f) => f.severity === "blocking" || f.severity === "warning",
+  );
+  concerns.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "blocking" ? -1 : 1));
+  const lines = concerns.slice(0, MAX_VERIFIER_CONCERNS).map((f) => {
+    const range = f.line ? `:${f.line}${f.endLine ? `-${f.endLine}` : ""}` : "";
+    const where = f.file ? `${f.file}${range} — ` : "";
+    let text = f.message.split("\n")[0].trim();
+    if (text.length > MAX_CONCERN_CHARS) text = `${text.slice(0, MAX_CONCERN_CHARS - 1).trimEnd()}…`;
+    return `${f.severity}: ${where}${text}`;
+  });
+  const more = concerns.length - lines.length;
+  if (more > 0) lines.push(`+${more} more in verifier.md`);
+  return lines;
+}
+
+function verifierCellMd(entry: ReportPrEntry): string {
+  return escapeMdCell([verifierBadge(entry), ...verifierConcerns(entry).map((c) => `⚠ ${c}`)].join(" · "));
+}
+
+function verifierCellHtml(entry: ReportPrEntry): string {
+  const concerns = verifierConcerns(entry)
+    .map((c) => `<div class="verifier-concern">⚠ ${escapeHtml(c)}</div>`)
+    .join("");
+  return `<span class="badge badge-ok">${escapeHtml(verifierBadge(entry))}</span>${concerns}`;
+}
+
 /**
  * One-line summary of the agent settings recorded in run.json, e.g.
  * `worker claude-code (native)/claude-opus-5-5 · high (v2.1.335) · verifier codex/gpt-6.2-sol · high (codex-cli 0.173.0; probe cached 2026-12-01; OS sandbox)`.
@@ -710,7 +746,7 @@ export function renderReportMarkdown(
               .join(", ")
           : "—";
       lines.push(
-        `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | ${escapeMdCell(s.refactorSummary ?? s.message ?? "Verified & CI-green")} | ${escapeMdCell(verifierBadge(entry))} | ${proofs} |`,
+        `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | ${escapeMdCell(s.refactorSummary ?? s.message ?? "Verified & CI-green")} | ${verifierCellMd(entry)} | ${proofs} |`,
       );
     }
   }
@@ -734,7 +770,7 @@ export function renderReportMarkdown(
           : "—";
       const wouldOutcome = s.edited ? "migrated-merged" : "merged-clean";
       lines.push(
-        `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | \`${wouldOutcome}\` | ${escapeMdCell(s.refactorSummary ?? s.message ?? "Dry-run verified")} | ${escapeMdCell(verifierBadge(entry))} | ${proofs} |`,
+        `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | \`${wouldOutcome}\` | ${escapeMdCell(s.refactorSummary ?? s.message ?? "Dry-run verified")} | ${verifierCellMd(entry)} | ${proofs} |`,
       );
     }
     lines.push("");
@@ -774,7 +810,7 @@ export function renderReportMarkdown(
               .join(", ")
           : "—";
       lines.push(
-        `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | ${escapeMdCell(s.refactorSummary ?? s.message ?? "Migrated")} | ${escapeMdCell(s.diffStats ?? "—")} | ${escapeMdCell(verifierBadge(entry))} | ${proofs} |`,
+        `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | ${escapeMdCell(s.refactorSummary ?? s.message ?? "Migrated")} | ${escapeMdCell(s.diffStats ?? "—")} | ${verifierCellMd(entry)} | ${proofs} |`,
       );
     }
   }
@@ -997,7 +1033,7 @@ export function renderReportHtml(
       : `<table><thead><tr><th>PR</th><th>Title</th><th>Summary</th><th>Blind Verifier</th><th>Proof</th></tr></thead><tbody>${ready
           .map(
             (e) =>
-              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "Verified & CI-green")}</td><td><span class="badge badge-ok">${escapeHtml(verifierBadge(e))}</span></td><td>${renderProofGalleryHtml(e)}</td></tr>`,
+              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "Verified & CI-green")}</td><td>${verifierCellHtml(e)}</td><td>${renderProofGalleryHtml(e)}</td></tr>`,
           )
           .join("")}</tbody></table>`;
 
@@ -1007,7 +1043,7 @@ export function renderReportHtml(
       : `<table><thead><tr><th>PR</th><th>Dependency / Title</th><th>Refactor Summary</th><th>Diff Stats</th><th>Blind Verifier</th><th>Proof</th></tr></thead><tbody>${migrated
           .map(
             (e) =>
-              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "Migrated")}</td><td><code>${escapeHtml(e.state.diffStats ?? "—")}</code></td><td><span class="badge badge-ok">${escapeHtml(verifierBadge(e))}</span></td><td>${renderProofGalleryHtml(e)}</td></tr>`,
+              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "Migrated")}</td><td><code>${escapeHtml(e.state.diffStats ?? "—")}</code></td><td>${verifierCellHtml(e)}</td><td>${renderProofGalleryHtml(e)}</td></tr>`,
           )
           .join("")}</tbody></table>`;
 
@@ -1089,7 +1125,7 @@ export function renderReportHtml(
       <table><thead><tr><th>PR</th><th>Dependency / Title</th><th>Would Outcome</th><th>Summary</th><th>Blind Verifier</th><th>Proof</th></tr></thead><tbody>${dryRunVerified
           .map(
             (e) =>
-              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td><code>${e.state.edited ? "migrated-merged" : "merged-clean"}</code></td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "Dry-run verified")}</td><td><span class="badge badge-ok">${escapeHtml(verifierBadge(e))}</span></td><td>${renderProofGalleryHtml(e)}</td></tr>`,
+              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td><code>${e.state.edited ? "migrated-merged" : "merged-clean"}</code></td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "Dry-run verified")}</td><td>${verifierCellHtml(e)}</td><td>${renderProofGalleryHtml(e)}</td></tr>`,
           )
           .join("")}</tbody></table>
     </section>`;
@@ -1210,6 +1246,7 @@ export function renderReportHtml(
     .badge-ok { background: var(--ok-bg); color: var(--ok-fg); }
     .badge-warn { background: var(--warn-bg); color: var(--warn-fg); }
     .badge-err { background: var(--err-bg); color: var(--err-fg); }
+    .verifier-concern { margin-top: 6px; font-size: 12px; color: var(--warn-fg); }
     table { width: 100%; border-collapse: collapse; margin: 8px 0 16px; font-size: 13px; }
     th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
     th { font-weight: 600; color: var(--muted); background: var(--card); }
