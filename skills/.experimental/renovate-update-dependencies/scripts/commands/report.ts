@@ -345,13 +345,20 @@ function costNote(stats?: AgentSessionStats): string {
   return stats?.costUsd !== undefined ? ` · reported cost $${stats.costUsd.toFixed(2)}` : "";
 }
 
+/**
+ * The orchestrating agent's own session is read only when a role runs
+ * natively in it; otherwise the totals cover spawned agents alone.
+ */
+const ORCHESTRATOR_NOT_MEASURED = "orchestrating agent's own session not counted (no native role)";
+
 /** One-line summary for the report header, or null when nothing was measured. */
 export function formatRunUsageSummary(meta: RunMeta | null): string | null {
   const rows = usageRows(meta).filter((r) => r.stats);
   if (rows.length === 0) return null;
-  return rows
+  const line = rows
     .map((r) => `${r.agent.replace(/ \(native.*\)$/, "")}: ${formatStatsLine(r.stats!)}`)
     .join(" · ");
+  return meta?.usage?.host ? line : `${line} · ${ORCHESTRATOR_NOT_MEASURED}`;
 }
 
 function renderUsageMarkdown(meta: RunMeta | null, entries: ReportPrEntry[]): string[] {
@@ -370,6 +377,7 @@ function renderUsageMarkdown(meta: RunMeta | null, entries: ReportPrEntry[]): st
     );
   }
   lines.push("");
+  if (!meta?.usage?.host) lines.push(`Note: the ${ORCHESTRATOR_NOT_MEASURED}.`, "");
   const perPr = entries.filter((e) => e.state.usage && Object.keys(e.state.usage).length > 0);
   if (perPr.length > 0) {
     lines.push("| PR | Worker | Verifier |", "| --- | --- | --- |");
@@ -405,7 +413,10 @@ function renderUsageHtml(meta: RunMeta | null, entries: ReportPrEntry[]): string
       : `<table><thead><tr><th>PR</th><th>Worker</th><th>Verifier</th></tr></thead><tbody>${perPr
           .map((e) => `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${cell(e.state.usage?.worker)}</td><td>${cell(e.state.usage?.verifier)}</td></tr>`)
           .join("")}</tbody></table>`;
-  return `<section><h2>6. Agent Usage</h2><table><thead><tr><th>Agent</th><th>Sessions</th><th>Responses</th><th>Tool calls</th><th>Input</th><th>Output</th><th>Cache read</th><th>Cache write</th><th>Models</th><th>Notes</th></tr></thead><tbody>${body}</tbody></table>${perPrHtml}</section>`;
+  const orchestratorNote = meta?.usage?.host
+    ? ""
+    : `<p class="muted">Note: the ${escapeHtml(ORCHESTRATOR_NOT_MEASURED)}.</p>`;
+  return `<section><h2>6. Agent Usage</h2><table><thead><tr><th>Agent</th><th>Sessions</th><th>Responses</th><th>Tool calls</th><th>Input</th><th>Output</th><th>Cache read</th><th>Cache write</th><th>Models</th><th>Notes</th></tr></thead><tbody>${body}</tbody></table>${orchestratorNote}${perPrHtml}</section>`;
 }
 
 function collectPrEntries(runDir: string): ReportPrEntry[] {
@@ -1276,9 +1287,14 @@ export function generateReport(options: {
 
   const discovery = readDiscoveryResult(options.runDir);
   const entries = collectPrEntries(options.runDir);
-  // Fresh on every report; persisted to run.json once the run is final.
-  const usage = computeRunUsage(meta, entries.map((e) => e.state), now);
-  meta = options.finalize ? (setRunUsage(options.runDir, usage) ?? { ...meta, usage }) : { ...meta, usage };
+  // Fresh on every report until the run is final; `--finalize` stores it in
+  // run.json, and later reports reuse that copy (transcripts may be gone by then).
+  if (options.finalize) {
+    const usage = computeRunUsage(meta, entries.map((e) => e.state), now);
+    meta = setRunUsage(options.runDir, usage) ?? { ...meta, usage };
+  } else if (!(meta.finishedAt && meta.usage)) {
+    meta = { ...meta, usage: computeRunUsage(meta, entries.map((e) => e.state), now) };
+  }
   const { counts, scoreboard } = computeCounts(entries, meta, now);
 
   const mdPath = options.outMd ?? join(options.runDir, "report.md");

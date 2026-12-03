@@ -238,8 +238,11 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
     checkTimeoutMs: options.checkTimeoutMs,
   });
 
-  // Session stats count even when the run failed: the tokens were spent.
-  const usage = recordSpawnUsage(options, spec.harness, res.sessionId, res.stdout, env);
+  // Session stats count even when the run failed or timed out: the tokens were
+  // spent. A run that never started a process spent none and is not counted.
+  const usage = res.launched
+    ? recordSpawnUsage(options, spec.harness, res.sessionId, res.stdout, env)
+    : undefined;
 
   if (!res.ok) {
     return {

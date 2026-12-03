@@ -196,9 +196,11 @@ Reports end with **6. Agent Usage**: model responses, tool calls, tokens
 (uncached input, output, cache read, cache write) and models, read from each
 harness's own transcript. Nothing extra is sent to any model.
 
-- **External spawns** (`cli.ts spawn`): after every run, pass or fail, the
-  session the spawn recorded is read and summed into the PR's
-  `state.json` `usage.<role>` (`spawns`, `measured`, `stats`, `gaps`).
+- **External spawns** (`cli.ts spawn`): after every run that started a
+  harness process (passed, failed or timed out), the session the spawn
+  recorded is read and summed into the PR's `state.json` `usage.<role>`
+  (`spawns`, `measured`, `stats`, `gaps`). Runs that never started (setup
+  needed, a `native` role) are not counted.
   Claude reads `<CLAUDE_CONFIG_DIR>/projects/*/<session>.jsonl` and takes cost
   from the `-p` result. Codex reads the thread's rollout. pi reads
   `~/.pi/agent/sessions/*/*_<session>.jsonl`. Antigravity reads
@@ -207,13 +209,18 @@ harness's own transcript. Nothing extra is sent to any model.
   (`agents.<role>.host.sessionFile`) between the run's start and finish,
   including Claude Code subagents. Native work is counted per run, not per
   PR, and includes anything else done in that session during the run.
-- `report --finalize` stores the totals in `run.json` `usage`; earlier
-  reports compute them fresh.
+  With no native role the host session is not read, and the report says the
+  totals exclude the orchestrating agent.
+- `report --finalize` stores the totals in `run.json` `usage`. Reports
+  before that compute them fresh; reports after it reuse the stored totals,
+  so cleaning up transcripts later does not change them.
 
 Formats change between releases, so readers skip lines they don't recognize.
 A missing or unreadable transcript is recorded as a gap and never fails a
-run. Fallbacks: the Claude `-p` result JSON (no tool-call count) and
-`codex exec --json` events, both marked `partial`. A reported cost
+run. Fallbacks, used when the transcript is missing, unreadable or has no
+model responses: the Claude `-p` result JSON (no tool-call count) and
+`codex exec --json` events, both marked `partial`; the note carries over
+into any total that includes them. A reported cost
 (Claude `-p`, pi) is API-equivalent; subscription plans are not billed it.
 
 ## Live Monitor & Demo Mode

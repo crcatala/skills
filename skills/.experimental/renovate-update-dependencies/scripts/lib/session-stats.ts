@@ -67,7 +67,11 @@ function addTokens(a: TokenTotals, b: TokenTotals): TokenTotals {
   });
 }
 
-/** Sums two stats; models are unioned and optional numbers kept only when present. */
+/**
+ * Sums two stats; models are unioned and optional numbers kept only when
+ * present. `partial` notes from either side are kept, so a total that includes
+ * a fallback reading still says some numbers are missing.
+ */
 export function mergeStats(a: AgentSessionStats, b: AgentSessionStats): AgentSessionStats {
   const cost =
     a.costUsd !== undefined || b.costUsd !== undefined ? (a.costUsd ?? 0) + (b.costUsd ?? 0) : undefined;
@@ -75,6 +79,7 @@ export function mergeStats(a: AgentSessionStats, b: AgentSessionStats): AgentSes
     a.subagents !== undefined || b.subagents !== undefined ? (a.subagents ?? 0) + (b.subagents ?? 0) : undefined;
   const duration =
     a.durationMs !== undefined || b.durationMs !== undefined ? (a.durationMs ?? 0) + (b.durationMs ?? 0) : undefined;
+  const partial = [...new Set([a.partial, b.partial].flatMap((p) => (p ? p.split("; ") : [])))].join("; ");
   return {
     source: a.source === b.source ? a.source : "mixed",
     sessions: a.sessions + b.sessions,
@@ -85,6 +90,7 @@ export function mergeStats(a: AgentSessionStats, b: AgentSessionStats): AgentSes
     ...(subagents !== undefined ? { subagents } : {}),
     ...(cost !== undefined ? { costUsd: Math.round(cost * 1e6) / 1e6 } : {}),
     ...(duration !== undefined ? { durationMs: duration } : {}),
+    ...(partial ? { partial } : {}),
   };
 }
 
@@ -228,7 +234,7 @@ export function readClaudeSessionStats(transcript: string, window?: TimeWindow):
 }
 
 /**
- * Fallback when the transcript is missing: `claude -p --output-format json`
+ * Fallback when the transcript is missing, unreadable or empty: `claude -p --output-format json`
  * reports totals (`usage`, `num_turns`, `total_cost_usd`) but no tool calls.
  */
 export function claudeResultStats(stdout: string): StatsOutcome | undefined {
@@ -251,7 +257,7 @@ export function claudeResultStats(stdout: string): StatsOutcome | undefined {
         costUsd: cost,
       }),
       ...(typeof parsed.duration_ms === "number" ? { durationMs: parsed.duration_ms } : {}),
-      partial: "tool calls unknown (transcript not found)",
+      partial: "tool calls unknown (no usable transcript)",
     },
   };
 }
@@ -315,7 +321,7 @@ export function readCodexRolloutStats(rollout: string, window?: TimeWindow): Sta
 }
 
 /**
- * Fallback when the rollout is missing: `codex exec --json` prints
+ * Fallback when the rollout is missing, unreadable or empty: `codex exec --json` prints
  * `turn.completed` usage and `item.completed` items on stdout.
  */
 export function codexEventStats(stdout: string): StatsOutcome | undefined {
@@ -337,7 +343,7 @@ export function codexEventStats(stdout: string): StatsOutcome | undefined {
   return {
     stats: {
       ...finish("codex-events", { responses: messages, toolCalls, tokens, models: [] }),
-      partial: "from exec events (rollout not found); responses count final messages only",
+      partial: "from exec events (no usable rollout); responses count final messages only",
     },
   };
 }
@@ -475,6 +481,15 @@ export interface StatsLookupOptions {
 }
 
 /**
+ * False when a transcript could not be read or held no model responses (cut
+ * off, or a format the reader doesn't recognize): a stdout fallback, when
+ * there is one, is then the better reading.
+ */
+function measuredSomething(out: StatsOutcome): boolean {
+  return "stats" in out && (out.stats.assistantMessages > 0 || out.stats.tokens.total > 0);
+}
+
+/**
  * Stats for one external harness run (`cli.ts spawn`), by the session id the
  * spawn recorded. `stdout` enables the Claude result / Codex event fallbacks.
  */
@@ -489,21 +504,26 @@ export function collectSpawnStats(
   try {
     if (harness === "claude") {
       const file = sessionId ? findClaudeTranscript(sessionId, env, home) : undefined;
+      const result = stdout ? claudeResultStats(stdout) : undefined;
       if (file) {
         const out = readClaudeSessionStats(file);
+        if (!measuredSomething(out) && result) return result;
         // The transcript has no cost; the result JSON does.
-        const result = stdout ? claudeResultStats(stdout) : undefined;
         if ("stats" in out && result && "stats" in result && result.stats.costUsd !== undefined) {
           out.stats.costUsd = result.stats.costUsd;
         }
         return out;
       }
-      return (stdout && claudeResultStats(stdout)) || { unavailable: "Claude transcript not found" };
+      return result ?? { unavailable: "Claude transcript not found" };
     }
     if (harness === "codex") {
       const file = sessionId ? findCodexRollout(sessionId, env, home) : undefined;
-      if (file) return readCodexRolloutStats(file);
-      return (stdout && codexEventStats(stdout)) || { unavailable: "Codex rollout not found" };
+      const events = stdout ? codexEventStats(stdout) : undefined;
+      if (file) {
+        const out = readCodexRolloutStats(file);
+        return !measuredSomething(out) && events ? events : out;
+      }
+      return events ?? { unavailable: "Codex rollout not found" };
     }
     if (harness === "pi") {
       const file = sessionId ? findPiSession(sessionId, env, home) : undefined;

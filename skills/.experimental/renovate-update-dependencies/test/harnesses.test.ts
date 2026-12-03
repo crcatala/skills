@@ -512,5 +512,50 @@ sleep 30
     assert.equal(res.exitCode, 124);
     assert.match(res.error ?? "", /timed out/);
     assert.match(readFileSync(join(tmp, "worker.log"), "utf8"), /\[timeout\]/);
+    // A timed-out run spent tokens: keep what session stats need to find them.
+    assert.equal(res.launched, true);
+    assert.match(res.sessionId ?? "", /^renovate-deps-[0-9a-f-]{36}$/);
+    assert.match(res.stdout ?? "", /starting slow task/);
+
+    writeExecutable(
+      join(binDir, "codex"),
+      `#!/usr/bin/env bash
+echo '{"type":"thread.started","thread_id":"thr-slow"}'
+sleep 30
+`,
+    );
+    const codex = await invokeHarness({
+      spec: { harness: "codex" },
+      prompt: "slow",
+      cwd: tmp,
+      logFile: join(tmp, "codex.log"),
+      timeoutMs: 250,
+      env: { PATH: `${binDir}:/usr/bin:/bin`, HOME: tmp },
+    });
+    assert.equal(codex.timedOut, true);
+    assert.equal(codex.sessionId, "thr-slow");
+  });
+
+  test("runs that never start a harness process are not counted in usage", async () => {
+    const tmp = mkTemp();
+    const emptyBin = join(tmp, "bin");
+    mkdirSync(emptyBin, { recursive: true });
+    const { runDir } = initRun({ stateRoot: join(tmp, "state"), mode: "dry-run", repos: ["acme/app"], configSources: [], keepRuns: 5 });
+    const env = { PATH: emptyBin, HOME: tmp, XDG_CONFIG_HOME: join(tmp, "cfg") };
+    for (const spec of ["codex", "native"]) {
+      const res = await runSpawn({
+        role: "worker",
+        worktreeDir: tmp,
+        prompt: "noop",
+        spec: parseHarnessSpec(spec),
+        runDir,
+        repo: "acme/app",
+        prNumber: 7,
+        env,
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.usage, undefined, spec);
+    }
+    assert.equal(readPrState(runDir, "acme/app", 7)?.usage, undefined);
   });
 });

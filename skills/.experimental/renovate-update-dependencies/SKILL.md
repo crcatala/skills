@@ -304,8 +304,9 @@ node {baseDir}/scripts/cli.ts report --run-dir <runDir> --finalize
 
 Present the single-line scoreboard, any **Decisions Needed** cards first, and
 links to `report.md` and `report.html`. Finalizing also records session stats
-(responses, tool calls, tokens) for the host agent over the run window and for
-every external spawn; quote the report's **Usage** line.
+(responses, tool calls, tokens) for the host agent over the run window (when a
+role is native) and for every external spawn; quote the report's **Usage**
+line.
 
 Any additional text supplied when this skill was invoked (a trailing
 `ARGUMENTS:` line, or a user message following these instructions) is extra

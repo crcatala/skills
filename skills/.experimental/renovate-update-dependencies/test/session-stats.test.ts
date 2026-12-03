@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -9,6 +9,7 @@ import {
   codexEventStats,
   collectHostStats,
   collectSpawnStats,
+  mergeStats,
   readAntigravityTranscriptStats,
   readClaudeSessionStats,
   readCodexRolloutStats,
@@ -35,6 +36,13 @@ const stats = (o: StatsOutcome): AgentSessionStats => {
 };
 
 const SESSION = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+/** A Claude spawn with no transcript: the `-p` result JSON fallback. */
+const claudeFallback = (): StatsOutcome =>
+  collectSpawnStats("claude", undefined, JSON.stringify({ num_turns: 1, usage: { input_tokens: 10, output_tokens: 5 } }), {
+    env: {},
+    home: mkTemp(),
+  });
 
 /** A Claude Code session with one split response, a synthetic line, and a subagent. */
 function writeClaudeSession(home: string): string {
@@ -193,6 +201,28 @@ describe("session readers", () => {
     assert.equal(out.costUsd, 1.5);
   });
 
+  test("a transcript with no model responses falls back to stdout", () => {
+    const home = mkTemp();
+    const dir = join(home, ".claude", "projects", "-repo");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${SESSION}.jsonl`), jsonl([{ type: "user", message: { role: "user", content: "go" } }]));
+    const result = JSON.stringify({ num_turns: 2, usage: { input_tokens: 10, output_tokens: 5 }, total_cost_usd: 0.1 });
+    const out = stats(collectSpawnStats("claude", SESSION, result, { env: {}, home }));
+    assert.equal(out.source, "claude-result");
+    assert.equal(out.tokens.total, 15);
+    assert.match(out.partial ?? "", /tool calls unknown/);
+  });
+
+  test("merging keeps partial notes, so fallback totals stay marked incomplete", () => {
+    const fallback = stats(claudeFallback());
+    const full: AgentSessionStats = { ...fallback, source: "claude", toolCalls: 4, partial: undefined };
+    assert.match(mergeStats(fallback, fallback).partial ?? "", /^tool calls unknown \(no usable transcript\)$/);
+    assert.match(mergeStats(full, fallback).partial ?? "", /tool calls unknown/);
+    assert.equal(mergeStats(full, full).partial, undefined);
+    const twice = addSpawnUsage(addSpawnUsage(undefined, claudeFallback(), "claude"), claudeFallback(), "claude");
+    assert.match(twice.stats?.partial ?? "", /tool calls unknown/);
+  });
+
   test("addSpawnUsage sums measured runs and records gaps", () => {
     const a = addSpawnUsage(undefined, { unavailable: "rollout not found" });
     const b = addSpawnUsage(a, {
@@ -247,6 +277,54 @@ describe("report: agent usage", () => {
     const html = readFileSync(res.htmlPath, "utf8");
     assert.match(html, /<h2>6\. Agent Usage<\/h2>/);
     assert.match(html, /Usage: claude-code: 2\.3k tokens/);
+  });
+
+  test("reports after finalize reuse the stored usage, even once transcripts are gone", () => {
+    const home = mkTemp();
+    const transcript = writeClaudeSession(home);
+    const { runDir } = initRun({
+      stateRoot: mkTemp(),
+      mode: "dry-run",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 5,
+      now: new Date("2026-12-02T09:59:00Z"),
+      agents: { worker: { harness: "native", preflight: "native", host: { name: "claude-code", sessionFile: transcript } } },
+    });
+    generateReport({ runDir, finalize: true, now: new Date("2026-12-02T11:00:00Z") });
+    const stored = readRunMeta(runDir)?.usage;
+    assert.equal(stored?.host?.stats?.assistantMessages, 2);
+
+    unlinkSync(transcript);
+    const md = readFileSync(generateReport({ runDir, now: new Date("2026-12-03T11:00:00Z") }).mdPath, "utf8");
+    assert.match(md, /> \*\*Usage:\*\* claude-code: 2\.3k tokens/);
+    assert.doesNotMatch(md, /no longer exists/);
+    assert.deepEqual(readRunMeta(runDir)?.usage, stored);
+  });
+
+  test("without a native role the totals say the orchestrator is not measured", () => {
+    const { runDir } = initRun({
+      stateRoot: mkTemp(),
+      mode: "dry-run",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 5,
+      agents: { worker: { harness: "codex", preflight: "live" } },
+    });
+    upsertPrState(runDir, "acme/app", 5, {
+      phase: "dry-run-verified",
+      title: "chore(deps): bump x",
+      usage: {
+        worker: addSpawnUsage(undefined, {
+          stats: { source: "codex", sessions: 1, assistantMessages: 1, toolCalls: 1, tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 2 }, models: [] },
+        }, "codex"),
+      },
+    });
+    const res = generateReport({ runDir });
+    const md = readFileSync(res.mdPath, "utf8");
+    assert.match(md, /> \*\*Usage:\*\* worker via codex: 2 tokens .* · orchestrating agent's own session not counted \(no native role\)$/m);
+    assert.match(md, /^Note: the orchestrating agent's own session not counted \(no native role\)\.$/m);
+    assert.match(readFileSync(res.htmlPath, "utf8"), /Note: the orchestrating agent(&#39;|&#x27;|')s own session not counted/);
   });
 
   test("no usage recorded renders a short note", () => {
