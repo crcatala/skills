@@ -353,6 +353,55 @@ describe("cli.ts", () => {
     assert.equal(git(origin, "rev-parse", "renovate/bar"), renovateSha);
   });
 
+  test("config summary previews a run: mode source, scope, PR counts, agents, per-repo comments", () => {
+    const tmp = mkTemp();
+    const env = isolatedEnv(tmp);
+    const outside = join(tmp, "not-a-repo");
+    mkdirSync(outside);
+
+    // No config, no repo: built-in defaults and no scope.
+    const bare = runCli(["config", "summary"], env, outside);
+    assert.equal(bare.status, 0, bare.stderr);
+    assert.match(bare.stdout, /Mode: +dry-run \(built-in default\)/);
+    assert.match(bare.stdout, /Scope: +none: not inside a GitHub repo/);
+    assert.match(bare.stdout, /Verifier: +native \(this agent\); runs as a subagent/);
+    assert.match(bare.stdout, /Config: .*\(not found; built-in defaults\)/);
+
+    const cfgDir = join(tmp, "cfg", "renovate-update-dependencies");
+    mkdirSync(cfgDir, { recursive: true });
+    writeFileSync(
+      join(cfgDir, "config.json"),
+      JSON.stringify({
+        orchestration: { mode: "pr-only" },
+        agents: { roles: { verifier: { harness: "claude", model: "claude-opus-5-5" } } },
+        repos: { "acme/game": { github: { post_comments: "all", attach_screenshots: true } } },
+      }),
+    );
+    const bin = join(tmp, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "gh"), "#!/bin/sh\necho 4\n");
+    chmodSync(join(bin, "gh"), 0o755);
+    const ghEnv = { ...env, PATH: `${bin}:${process.env.PATH ?? ""}` };
+
+    const fromConfig = runCli(["config", "summary", "--repos", "acme/game,acme/api"], ghEnv, outside);
+    assert.equal(fromConfig.status, 0, fromConfig.stderr);
+    assert.match(fromConfig.stdout, /Mode: +pr-only \(from your config\)/);
+    assert.match(fromConfig.stdout, /acme\/game: 4 open Renovate PRs; acme\/api: 4 open Renovate PRs/);
+    assert.match(fromConfig.stdout, /Verifier: +claude \/ claude-opus-5-5; guarded/);
+    assert.match(
+      fromConfig.stdout,
+      /Comments: +acme\/game: all, screenshots attached; acme\/api: none \(github\.post_comments: never\)/,
+    );
+
+    const json = runCli(["config", "summary", "--owner", "acme", "--mode", "autonomous", "--json"], ghEnv, outside);
+    assert.equal(json.status, 0, json.stderr);
+    const parsed = JSON.parse(json.stdout) as { mode: string; modeSource: string; scope: { kind: string; owner?: string } };
+    assert.equal(parsed.mode, "autonomous");
+    assert.equal(parsed.modeSource, "from this invocation");
+    assert.equal(parsed.scope.kind, "owner");
+    assert.equal(parsed.scope.owner, "acme");
+  });
+
   test("rejects unknown flags and missing values with exit 2", () => {
     const env = isolatedEnv(mkTemp());
     const typo = runCli(["init-run", "--dry_run", "--repos", "acme/app"], env);

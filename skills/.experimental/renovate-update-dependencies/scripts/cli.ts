@@ -21,6 +21,7 @@ import { cliMonitor } from "./commands/monitor.ts";
 import { cliReport } from "./commands/report.ts";
 import { cliSafeMerge } from "./commands/safe-merge.ts";
 import { cliSpawn } from "./commands/spawn.ts";
+import { buildRunSummary, formatRunSummary } from "./commands/summary.ts";
 import { detectHostAgent } from "./lib/host.ts";
 import { preflightRunAgents } from "./lib/preflight.ts";
 import { cliWorkspace } from "./commands/workspace.ts";
@@ -207,7 +208,7 @@ function printRootHelp(): void {
       "Usage: node scripts/cli.ts <command> [options]",
       "",
       "Commands:",
-      "  config       Inspect or validate effective configuration",
+      "  config       Inspect or validate effective configuration; `config summary` previews a run",
       "  init-run     Initialize a new XDG run directory and events.ndjson log",
       "  discover     Discover & prioritize Renovate PRs with preflight gates",
       "  workspace    Manage bare-repo mirrors, ephemeral worktrees, diff-scope & push",
@@ -226,13 +227,18 @@ function printRootHelp(): void {
 
 async function cliConfig(argv: string[]): Promise<void> {
   const { positionals, flags } = parseArgs(argv, {
-    booleanFlags: ["help"],
-    valueFlags: ["repo", "config"],
+    booleanFlags: ["help", "all", "json", "plan-only", "dry-run"],
+    valueFlags: ["repo", "repos", "owner", "mode", "config"],
   });
   if (getBoolFlag(flags, "help")) {
     console.log(
       [
         "Usage: cli.ts config [show|path|validate] [--repo <owner/repo>] [--config <path>]",
+        "       cli.ts config summary [--repo <o/r> | --repos <a,b> | --owner <owner> | --all]",
+        "                             [--mode <mode> | --plan-only | --dry-run] [--json] [--config <path>]",
+        "",
+        "summary: one screen describing what a run would do with these settings (mode and where it",
+        "comes from, scope, open Renovate PRs, agents, verifier isolation, PR comments). Read-only.",
       ].join("\n"),
     );
     return;
@@ -243,6 +249,31 @@ async function cliConfig(argv: string[]): Promise<void> {
     return;
   }
   const detected = await detectRepoFromCwd(process.cwd());
+  if (sub === "summary") {
+    const repos = [
+      ...(getStringFlag(flags, "repo") ? [getStringFlag(flags, "repo") as string] : []),
+      ...(getStringFlag(flags, "repos") ?? "").split(",").map((r) => r.trim()).filter(Boolean),
+    ];
+    const mode = getBoolFlag(flags, "plan-only")
+      ? "plan-only"
+      : getBoolFlag(flags, "dry-run")
+        ? "dry-run"
+        : (getStringFlag(flags, "mode") as ExecutionMode | undefined);
+    const target = repos.length === 1 ? repos[0] : repos.length === 0 ? detected?.repo : undefined;
+    const summary = await buildRunSummary({
+      scope: {
+        repos,
+        owner: getStringFlag(flags, "owner"),
+        all: getBoolFlag(flags, "all") ?? false,
+        detectedRepo: detected?.repo,
+      },
+      mode,
+      configPath: getStringFlag(flags, "config"),
+      repoRoot: target ? repoRootForTarget(detected, target) : undefined,
+    });
+    console.log(getBoolFlag(flags, "json") ? JSON.stringify(summary, null, 2) : formatRunSummary(summary));
+    return;
+  }
   const repo = getStringFlag(flags, "repo") ?? detected?.repo;
   const resolved = loadConfig({
     configPath: getStringFlag(flags, "config"),
