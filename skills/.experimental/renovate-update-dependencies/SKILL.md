@@ -161,10 +161,14 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
 
 - **Across repositories**: process up to `orchestration.max_parallel_repos`
   (default `3`) repositories concurrently.
-- **Within each repository**: serialize mutating PRs (`1` active PR per repo)
-  in discovery priority order (`osv` → `stuck-automerge` → `runtime` → `major`
-  → `minor-0x` → `grouped` → `other`). Never mutate two PRs in the same repo
-  concurrently, or merges will cascade lockfile conflicts.
+- **Within each repository**: one PR at a time (`1` active PR per repo), in
+  discovery priority order (`osv` → `stuck-automerge` → `runtime` → `major`
+  → `minor-0x` → `grouped` → `other`). Finish a PR (verdict emitted, worktree
+  cleaned up) before you `workspace prepare` the next one in that repo. This
+  applies in every mode, including `dry-run`: never prepare, test, or push two
+  PRs of one repo together (for example in one shell loop), or merges will
+  cascade lockfile conflicts and each PR's proof stops matching the base it
+  will merge onto.
 
 ### Phase 3: Per-PR Execution Loop
 
@@ -217,8 +221,8 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
    - In `plan-only` mode, emit the research summary and clean up without editing
      or pushing: `emit --phase planning --track <track> --refactor-summary
      "<one-line verdict>"`, with `--track hold` for a would-hold. The report
-     lists these as Planned verdicts. Plan-only never records holds (even
-     `--phase held --record-hold`), so later runs still pick the PR up.
+     lists these as Planned verdicts. Plan-only and dry-run never persist holds
+     (even `--phase held --record-hold`), so later runs still pick the PR up.
    - Emit `researching` when each PR starts and its result as soon as that PR
      finishes. Don't batch emits at the end of the repo or run, or `monitor`
      shows nothing until everything is done.
