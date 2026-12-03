@@ -154,6 +154,30 @@ free layer and reports suspects as unconfirmed notes instead of probing.
 Subscription sign-ins (ChatGPT, claude.ai) spend a little plan quota per probe
 rather than API dollars.
 
+**Verifier sandbox.** A Codex verifier runs with `--sandbox read-only`, so it
+can read and run commands but not change files. On Linux the sandbox is
+bubblewrap, which needs unprivileged user namespaces. Preflight (`init-run`
+and `spawn --check`) runs `codex sandbox -- true` for a Codex verifier on every
+run, never cached, and fails with `setup needed` when the sandbox cannot start;
+without it the verifier could not run any command. To allow it:
+
+- **Ubuntu 24.04+ (or a host with AppArmor's restriction on)**:
+  `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`, persisted in
+  `/etc/sysctl.d/`. Older Debian kernels use
+  `kernel.unprivileged_userns_clone=1` instead.
+- **Inside a Docker container**: the host setting above applies (containers
+  share the host kernel), and the container must also allow creating
+  namespaces. Docker's default seccomp and `docker-default` AppArmor profiles
+  block it, so the container needs
+  `--security-opt seccomp=unconfined --security-opt apparmor=unconfined` (or
+  custom profiles that allow `unshare`/`clone` of a user namespace and
+  `mount` inside it). That loosens the container's own isolation: decide
+  whether the container is your outer sandbox before changing it.
+- Check with `unshare -Ur true` and then `codex sandbox -- true`.
+
+If you can't allow it, use another verifier harness (`claude` or `pi`); those
+run without an OS sandbox.
+
 Each run's `run.json` records the resolved `agents` (`harness`, `model`,
 `effort`, `cliPath`, `cliVersion`, `preflight` — `live`, `cached` (with
 `probedAt`), `offline`, `failed`, or `native` — and for Claude the

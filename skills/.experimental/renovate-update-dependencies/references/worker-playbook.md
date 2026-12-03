@@ -122,7 +122,10 @@ the changed dependency (auth, crypto, payments, ORM/schema migrations).
 ## 3. Responding to Verifier Feedback or CI Failures
 - **Blind Verifier `CHANGES_REQUESTED`**: Fix every blocking file/line finding
   cleanly, re-run tests and proof, amend or add a commit, and hand back for the
-  next verification round (up to `max_review_rounds`).
+  next verification round (up to `max_review_rounds` fix cycles; your last fix
+  is always reviewed). Prefer fixes that remove a class of edge cases (reuse a
+  parser's own source spans, keep the original API's semantics) over patching
+  each reported case.
 - **Red CI**: Inspect the compact failing log tails returned by `ci-wait`,
   reproduce locally when possible, fix root cause without shortcuts, and hand
   back (up to `max_ci_retries`).

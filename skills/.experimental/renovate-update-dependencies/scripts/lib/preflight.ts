@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getCacheRoot } from "./config.ts";
 import {
+  checkCodexSandbox,
   checkHarnessReadiness,
   getCliVersion,
   harnessSpecFromRoleConfig,
@@ -422,6 +423,10 @@ function resolveCheckTimeoutMs(env: NodeJS.ProcessEnv, override?: number): numbe
  * - `cached`: free checks, then a live probe unless a fresh cached pass exists
  *   and the free checks raised no suspects.
  * - `never`: free checks only; suspects are reported as unconfirmed notes.
+ *
+ * `readOnly` (the Blind Verifier, the only role spawned read-only) also checks
+ * that Codex's sandbox can start. That check costs no model call and is never
+ * cached: the host can change under a cached probe pass.
  */
 export async function checkAgentSpec(
   spec: HarnessSpec,
@@ -431,6 +436,7 @@ export async function checkAgentSpec(
     now?: Date;
     probeTimeoutMs?: number;
     checkTimeoutMs?: number;
+    readOnly?: boolean;
   },
 ): Promise<AgentCheckResult> {
   const env = options.env ?? process.env;
@@ -447,6 +453,21 @@ export async function checkAgentSpec(
 
   const cliVersion = await getCliVersion(spec.harness, readiness.cliPath, env, checkTimeoutMs);
   const base = { ...readiness, ...(cliVersion ? { cliVersion } : {}) };
+
+  if (options.readOnly && spec.harness === "codex") {
+    const failure = await checkCodexSandbox(readiness.cliPath, env, checkTimeoutMs);
+    if (failure) {
+      return {
+        ...base,
+        ready: false,
+        preflight: "failed",
+        problem:
+          `setup needed: Codex's read-only sandbox cannot start on this host (${failure}), ` +
+          "so the Blind Verifier could not run any command. Allow unprivileged user namespaces " +
+          "for this machine or container (see references/config-schema.md), or configure another verifier harness.",
+      };
+    }
+  }
 
   const offline = await offlineCheckHarness(spec, readiness.cliPath, env, checkTimeoutMs);
   if (offline.problems.length > 0) {
@@ -568,11 +589,11 @@ export async function preflightRunAgents(options: {
   results: Partial<Record<SpawnRole, AgentCheckResult>>;
 }> {
   const pending = new Map<string, Promise<AgentCheckResult>>();
-  const checkOnce = (spec: HarnessSpec): Promise<AgentCheckResult> => {
-    const key = JSON.stringify([spec.harness, spec.model ?? "", spec.effort ?? ""]);
+  const checkOnce = (spec: HarnessSpec, readOnly: boolean): Promise<AgentCheckResult> => {
+    const key = JSON.stringify([spec.harness, spec.model ?? "", spec.effort ?? "", readOnly]);
     let p = pending.get(key);
     if (!p) {
-      p = checkAgentSpec(spec, options);
+      p = checkAgentSpec(spec, { ...options, readOnly });
       pending.set(key, p);
     }
     return p;
@@ -587,7 +608,7 @@ export async function preflightRunAgents(options: {
       const roleCfg = options.agents.roles[role] ?? { harness: options.agents.default_harness };
       try {
         const spec = harnessSpecFromRoleConfig(roleCfg);
-        return { role, roleCfg, spec, result: await checkOnce(spec) };
+        return { role, roleCfg, spec, result: await checkOnce(spec, role === "verifier") };
       } catch (err) {
         // An unknown harness name is a failed role, not a crash (plan-only must still run).
         const result: AgentCheckResult = {

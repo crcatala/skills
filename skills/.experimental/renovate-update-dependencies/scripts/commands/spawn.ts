@@ -60,18 +60,19 @@ export async function runSpawnCheck(
 ): Promise<{ ok: boolean; results: Record<string, AgentCheckResult> }> {
   const env = options.env ?? process.env;
   const results: Record<string, AgentCheckResult> = {};
-  const check = (spec: HarnessSpec) =>
+  const check = (spec: HarnessSpec, role?: string) =>
     checkAgentSpec(spec, {
       live: options.probe ? "always" : "never",
       env,
       probeTimeoutMs: options.probeTimeoutMs,
       checkTimeoutMs: options.checkTimeoutMs,
+      readOnly: role === "verifier",
     });
 
   if (options.spec) {
     const parsed = parseHarnessSpec(options.spec);
     const key = options.role ?? options.spec;
-    results[key] = await check(parsed);
+    results[key] = await check(parsed, options.role);
   } else {
     const cfg = loadConfig({
       configPath: options.configPath,
@@ -87,7 +88,7 @@ export async function runSpawnCheck(
         const roleCfg = cfg.agents.roles[role] ?? {
           harness: cfg.agents.default_harness,
         };
-        return check(harnessSpecFromRoleConfig(roleCfg));
+        return check(harnessSpecFromRoleConfig(roleCfg), role);
       }),
     );
     roles.forEach((role, i) => {

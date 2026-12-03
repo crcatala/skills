@@ -66,6 +66,13 @@ if [ "$1" = "login" ]; then
   esac
   echo "Logged in using \${FAKE_CODEX_AUTH:-ChatGPT}"; exit 0
 fi
+if [ "$1" = "sandbox" ]; then
+  if [ "\${FAKE_CODEX_SANDBOX:-ok}" = "blocked" ]; then
+    echo "bwrap: No permissions to create a new namespace, likely because the kernel does not allow non-privileged user namespaces." >&2
+    exit 1
+  fi
+  exit 0
+fi
 if [ "$1" = "debug" ] && [ "$2" = "models" ]; then
   cat <<'JSON'
 {"models":[
@@ -497,6 +504,36 @@ describe("preflightRunAgents", () => {
     });
     assert.equal(again.agents.verifier?.preflight, "cached");
     assert.deepEqual(again.agents.verifier?.resolvedModels, ["claude-haiku-5-5"]);
+  });
+
+  test("a codex verifier whose sandbox cannot start fails preflight, even with a cached probe pass", async () => {
+    const { env } = setup();
+    const agents = {
+      default_harness: "native",
+      roles: { worker: { harness: "native" }, verifier: { harness: "codex", model: "m1" }, triage: { harness: "native" } },
+    };
+    const ok = await preflightRunAgents({ agents, live: "cached", enforce: true, env });
+    assert.equal(ok.ok, true, ok.results.verifier?.problem);
+    assert.equal(ok.agents.verifier?.preflight, "live");
+
+    const blocked = await preflightRunAgents({
+      agents,
+      live: "cached",
+      enforce: true,
+      env: { ...env, FAKE_CODEX_SANDBOX: "blocked" },
+    });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.agents.verifier?.preflight, "failed");
+    assert.match(blocked.agents.verifier?.problem ?? "", /^setup needed: Codex's read-only sandbox cannot start.*bwrap: No permissions/);
+
+    // A codex worker runs without the sandbox, so the check does not apply to it.
+    const worker = await preflightRunAgents({
+      agents: { ...agents, roles: { ...agents.roles, worker: { harness: "codex", model: "m1" }, verifier: { harness: "native" } } },
+      live: "cached",
+      enforce: true,
+      env: { ...env, FAKE_CODEX_SANDBOX: "blocked" },
+    });
+    assert.equal(worker.ok, true, worker.results.worker?.problem);
   });
 
   test("fails on any broken role when enforced, records without failing when not", async () => {

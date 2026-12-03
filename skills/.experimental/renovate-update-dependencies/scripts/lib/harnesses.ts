@@ -564,6 +564,33 @@ export async function getCliVersion(
   return first ? truncate(first, 100) : undefined;
 }
 
+/**
+ * Starts Codex's Linux sandbox (bubblewrap) on `true`, without calling a model.
+ * The Blind Verifier runs `--sandbox read-only`; when the sandbox cannot start
+ * (e.g. unprivileged user namespaces are blocked) every command it tries fails
+ * and it can only judge the evidence pasted into its prompt. The model probe
+ * never runs a command, so it cannot catch this. Returns the failure text, or
+ * null when the sandbox works (or the check does not apply off Linux).
+ */
+export async function checkCodexSandbox(
+  cliPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+  timeoutMs = 30_000,
+  platform: NodeJS.Platform = process.platform,
+): Promise<string | null> {
+  if (platform !== "linux") return null;
+  const res = await runProcessCapture(cliPath, ["sandbox", "--", "true"], {
+    env: buildScrubbedEnv(env, { mode: "harness" }),
+    timeoutMs,
+  });
+  if (res.exitCode === 0 && !res.timedOut) return null;
+  const first = stripAnsi(`${res.stderr}\n${res.stdout}`)
+    .split("\n")
+    .map((l) => l.trim())
+    .find((l) => l.length > 0);
+  return truncate(first ?? (res.timedOut ? "timed out" : `exit ${res.exitCode}`), 200);
+}
+
 export const PROBE_PROMPT =
   "This is an automated connectivity check. Reply with exactly the word OK and nothing else. Do not run any tools or commands.";
 
