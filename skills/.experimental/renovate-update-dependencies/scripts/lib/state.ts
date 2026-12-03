@@ -158,8 +158,10 @@ export function formatHoldMarker(headSha: string): string {
 }
 
 export function parseHoldMarker(text: string): string | null {
+  // A marker counts only on a line of its own, so one quoted inside other text
+  // (a code span, a sentence) is never read as a hold.
   const match = text.match(
-    /<!--\s*renovate-update-dependencies:hold\s+sha=([0-9a-fA-F]{7,40})\s*-->/,
+    /^[ \t]*<!--\s*renovate-update-dependencies:hold\s+sha=([0-9a-fA-F]{7,40})\s*-->[ \t]*\r?$/m,
   );
   return match ? match[1] : null;
 }

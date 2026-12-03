@@ -20,6 +20,7 @@ Reference playbooks (read before dispatching the corresponding role):
 - [references/supply-chain.md](references/supply-chain.md) — untrusted-input delimiting, cooldown & Action-age rules, `ignoreScripts`, secret scrubbing
 - [references/config-schema.md](references/config-schema.md) — config paths, security precedence, multi-harness role specs
 - [references/verifier-isolation.md](references/verifier-isolation.md) — why the Verifier runs guarded, when an OS sandbox applies, `policy.verifier_sandbox`
+- [references/pr-comments.md](references/pr-comments.md) — the scrubbed review comment: when it posts, what it never contains, `github.post_comments` / `attach_screenshots`
 
 ## Requirements
 
@@ -81,7 +82,10 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
    `verifier.json` + `verifier.md`, live target-branch baseline CI, merge-time
    Action age, non-fork PR status, exact `headSha`, and required checks.
 6. **Local-only GitHub trail by default**: Keep briefs, proofs, and holds in
-   the XDG state dir unless `github.post_comments` is explicitly enabled.
+   the XDG state dir unless `github.post_comments` is explicitly enabled. When
+   it is, the comment is built from run state and scrubbed by the scripts
+   (`references/pr-comments.md`). Never write or post a PR comment yourself
+   (`gh pr comment`, `gh api`).
 
 ## Orchestration Workflow
 
@@ -218,6 +222,14 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
        --hold-reason "<1-line risk>" --record-hold
      ```
 
+     then post the hold comment (it posts only in `pr-only`/`autonomous` and
+     when `github.post_comments` allows holds, and carries the hold marker so
+     other machines skip the PR too):
+
+     ```bash
+     node {baseDir}/scripts/cli.ts comment --run-dir <runDir> --repo <repo> --pr <num>
+     ```
+
      clean up the worktree, and advance to the next PR in the repo.
    - In `plan-only` mode, emit the research summary and clean up without editing
      or pushing: `emit --phase planning --track <track> --refactor-summary
@@ -310,8 +322,11 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
         ```bash
         node {baseDir}/scripts/cli.ts safe-merge \
           --run-dir <runDir> --repo <repo> --pr <num> \
-          --expected-sha <currentHeadSha> [--comment-file <path>] [--attach <proofPath>]
+          --expected-sha <currentHeadSha>
         ```
+
+        It posts the review comment itself when `github.post_comments` allows
+        the outcome (after the merge, or at the hand-off in `pr-only`).
 
 6. **Always clean up the ephemeral worktree** (even on hold or failure):
 

@@ -115,6 +115,8 @@ node {baseDir}/scripts/cli.ts emit \
 
 This atomically updates `holds.json` (lock-protected across parallel repos) so
 subsequent runs skip `(repo, pr, headSha)` as `already-held` until Renovate
-pushes a new commit or the user passes `--recheck`. Only post a GitHub PR
-comment (including the returned `holdMarker`) when `github.post_comments` is
-enabled for the repo (`holds-only`, `migrated-and-holds`, or `all`).
+pushes a new commit or the user passes `--recheck`. Then run
+`cli.ts comment --run-dir <runDir> --repo <owner/repo> --pr <num>`. It posts
+the scrubbed hold comment, with the hold marker, only when
+`github.post_comments` is `holds-only`, `migrated-and-holds` or `all`
+(`pr-comments.md`). Never post a hold comment by hand.
