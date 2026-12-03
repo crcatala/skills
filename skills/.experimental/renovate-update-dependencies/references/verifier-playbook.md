@@ -28,6 +28,11 @@ family or harness configured via `agents.roles.verifier`).
 Judge only from the code, the upstream breaking changes, the diff, and the
 verifiable test/proof evidence.
 
+You run in the Worker's worktree and may run its tests and read anything in
+it, but change nothing: if the worktree's commit, any of its files, or any
+proof file differs after your run, your verdict is discarded
+(`verifier-isolation.md`). You have no GitHub write credentials.
+
 ## 2. Adversarial Audit Checklist
 
 Verify every item below. A finding is **blocking** when it shows a plausible

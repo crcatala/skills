@@ -20,6 +20,7 @@ import {
 } from "../scripts/lib/harnesses.ts";
 import {
   initRun,
+  prDirPath,
   readPrState,
   readVerifierRecord,
   verifierMdPath,
@@ -219,7 +220,8 @@ describe("invokeHarness and runSpawn with fake CLIs", () => {
     writeExecutable(
       join(binDir, "codex"),
       `#!/usr/bin/env bash
-echo "GH=\${GH_TOKEN:-clean} NPM=\${NPM_TOKEN:-clean} IGNORE=\${npm_config_ignore_scripts:-unset}" >> "${envLog}"
+if [ "$1" = "sandbox" ]; then exit 0; fi
+echo "GH=\${GH_TOKEN:-clean} NPM=\${NPM_TOKEN:-clean} IGNORE=\${npm_config_ignore_scripts:-unset} SSH=\${GIT_SSH_COMMAND:-unset} GHCFG=\${GH_CONFIG_DIR:-unset}" >> "${envLog}"
 stdin_bytes="$(wc -c | tr -d ' ')"
 echo "codex:\${stdin_bytes}" >> "${stdinLog}"
 out=""
@@ -242,6 +244,8 @@ printf 'VERDICT: APPROVE\nHEAD_SHA: ${actualSha}\nSUMMARY: Codex verified all ca
       `#!/usr/bin/env bash
 if [ -n "\${CLAUDECODE:-}" ]; then echo "nested session leaked" >&2; exit 9; fi
 if [ "\${CLAUDE_CODE_OAUTH_TOKEN:-}" != "sk-ant-oat-allowed" ]; then echo "oauth token stripped" >&2; exit 8; fi
+if [ "\${GIT_SSH_COMMAND:-}" != "false" ] || [ ! -d "\${GH_CONFIG_DIR:-/nonexistent}" ]; then echo "write credentials not locked" >&2; exit 7; fi
+if [ -n "\${FAKE_TAMPER:-}" ]; then echo tampered > "$FAKE_TAMPER"; fi
 stdin_bytes="$(wc -c | tr -d ' ')"
 echo "claude:\${stdin_bytes}" >> "${stdinLog}"
 echo "claude working" >&2
@@ -351,6 +355,10 @@ JSON
     assert.equal(codexRes.ok, true, codexRes.error);
     assert.equal(codexRes.sessionId, "thr-codex-1");
     assert.equal(codexRes.verifier?.verdict, "APPROVE");
+    assert.equal(codexRes.isolation, "os-sandbox");
+    assert.equal(codexRes.verifier?.isolation, "os-sandbox");
+    assert.equal(claudeRes.isolation, "guarded");
+    assert.match(readFileSync(envLog, "utf8"), /SSH=false GHCFG=\/\S+nocreds/);
     assert.equal(readVerifierRecord(runDir, "acme/app", 1)?.headSha, actualSha);
     assert.equal(existsSync(verifierMdPath(runDir, "acme/app", 1)), true);
     assert.equal(readPrState(runDir, "acme/app", 1)?.verifierApprovedSha, actualSha);
@@ -427,6 +435,43 @@ JSON
     });
     assert.equal(wrongHeadRes.ok, false);
     assert.match(wrongHeadRes.error ?? "", /HEAD_SHA mismatch/);
+
+    // A verifier that changes what it reviews has its verdict discarded:
+    // a new file in the worktree, or an edited proof file.
+    const claudeSpec = parseHarnessSpec("claude:claude-opus-5-5");
+    const tamperedTree = await runSpawn({
+      role: "verifier", worktreeDir: worktree, prompt: "Audit", spec: claudeSpec,
+      runDir, repo: "acme/app", prNumber: 5, headSha: actualSha,
+      env: { ...testEnv, FAKE_TAMPER: join(worktree, "sneaky.txt") },
+    });
+    assert.equal(tamperedTree.ok, false);
+    assert.match(tamperedTree.error ?? "", /changed what it was reviewing \(files in the worktree changed\); verdict discarded/);
+    assert.equal(readVerifierRecord(runDir, "acme/app", 5), null);
+    rmSync(join(worktree, "sneaky.txt"));
+
+    const proofDir = join(prDirPath(runDir, "acme/app", 6), "proof");
+    mkdirSync(proofDir, { recursive: true });
+    writeFileSync(join(proofDir, "ci.txt"), "all green\n");
+    const tamperedProof = await runSpawn({
+      role: "verifier", worktreeDir: worktree, prompt: "Audit", spec: claudeSpec,
+      runDir, repo: "acme/app", prNumber: 6, headSha: actualSha,
+      env: { ...testEnv, FAKE_TAMPER: join(proofDir, "ci.txt") },
+    });
+    assert.equal(tamperedProof.ok, false);
+    assert.match(tamperedProof.error ?? "", /proof files changed \(ci\.txt\)/);
+
+    // policy.verifier_sandbox: "required" refuses a harness without an OS sandbox.
+    mkdirSync(join(tmp, "cfg", "renovate-update-dependencies"), { recursive: true });
+    writeFileSync(
+      join(tmp, "cfg", "renovate-update-dependencies", "config.json"),
+      JSON.stringify({ policy: { verifier_sandbox: "required" } }),
+    );
+    const required = await runSpawn({
+      role: "verifier", worktreeDir: worktree, prompt: "Audit", spec: claudeSpec,
+      runDir, repo: "acme/app", prNumber: 7, headSha: actualSha, env: testEnv,
+    });
+    assert.equal(required.ok, false);
+    assert.match(required.error ?? "", /^setup needed: policy\.verifier_sandbox is "required".*claude has no OS sandbox/);
   });
 
   test("rejects verifier output missing HEAD_SHA or when worktree HEAD does not match", async () => {

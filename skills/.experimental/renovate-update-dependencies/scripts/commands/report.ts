@@ -208,7 +208,7 @@ function verifierBadge(entry: ReportPrEntry): string {
 
 /**
  * One-line summary of the agent settings recorded in run.json, e.g.
- * `worker claude-code (native)/claude-opus-5-5 · high (v2.1.335) · verifier codex/gpt-6.2-sol · high (codex-cli 0.173.0; probe cached 2026-12-01)`.
+ * `worker claude-code (native)/claude-opus-5-5 · high (v2.1.335) · verifier codex/gpt-6.2-sol · high (codex-cli 0.173.0; probe cached 2026-12-01; OS sandbox)`.
  */
 export function formatRunAgents(meta: RunMeta | null): string | null {
   const agents = meta?.agents;
@@ -232,7 +232,9 @@ export function formatRunAgents(meta: RunMeta | null): string | null {
       a.host?.modelSource === "declared" || a.host?.effortSource === "declared"
         ? "self-reported"
         : undefined;
-    const detailParts = [a.cliVersion ?? hostVersion, preflight, selfReported].filter(Boolean);
+    const isolation =
+      a.isolation === "os-sandbox" ? "OS sandbox" : a.isolation === "guarded" ? "guarded, no OS sandbox" : undefined;
+    const detailParts = [a.cliVersion ?? hostVersion, preflight, selfReported, isolation].filter(Boolean);
     const version = detailParts.length > 0 ? ` (${detailParts.join("; ")})` : "";
     const served =
       a.resolvedModels && a.resolvedModels.length > 0 && !a.model

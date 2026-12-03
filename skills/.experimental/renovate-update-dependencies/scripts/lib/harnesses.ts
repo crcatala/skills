@@ -66,10 +66,18 @@ export interface SpawnHarnessOptions {
   ignoreScripts?: boolean;
   /**
    * Run the harness without write access where the CLI supports an OS-level
-   * sandbox (Codex: `--sandbox read-only`). Used for the Blind Verifier and
-   * preflight probes. Other harnesses have no equivalent flag and run as before.
+   * sandbox (Codex: `--sandbox read-only`). Used for the Blind Verifier when its
+   * sandbox works, and for preflight probes. Other harnesses have no equivalent
+   * flag and run as before.
    */
   readOnly?: boolean;
+  /**
+   * Take away GitHub write credentials, for any harness: an empty `gh` config
+   * dir, no global or system git config (so no credential helper), and an SSH
+   * command that always fails. Token variables are already scrubbed. Used for
+   * the Blind Verifier (see references/verifier-isolation.md).
+   */
+  lockWrites?: boolean;
   env?: NodeJS.ProcessEnv;
   checkTimeoutMs?: number;
 }
@@ -591,6 +599,25 @@ export async function checkCodexSandbox(
   return truncate(first ?? (res.timedOut ? "timed out" : `exit ${res.exitCode}`), 200);
 }
 
+/** Env overrides that leave a process no GitHub write credentials, plus cleanup. */
+export function createWriteLock(): { env: Record<string, string>; cleanup: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "renovate-deps-nocreds-"));
+  const ghDir = join(dir, "gh");
+  mkdirSync(ghDir);
+  const gitConfig = join(dir, "gitconfig");
+  writeFileSync(gitConfig, "");
+  return {
+    env: {
+      GH_CONFIG_DIR: ghDir,
+      GIT_CONFIG_GLOBAL: gitConfig,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_SSH_COMMAND: "false",
+      GIT_TERMINAL_PROMPT: "0",
+    },
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
 export const PROBE_PROMPT =
   "This is an automated connectivity check. Reply with exactly the word OK and nothing else. Do not run any tools or commands.";
 
@@ -751,6 +778,9 @@ export async function invokeHarness(
         ? { AGY_CLI_DISABLE_AUTO_UPDATE: "1" }
         : undefined,
   });
+
+  const writeLock = options.lockWrites ? createWriteLock() : null;
+  if (writeLock) Object.assign(scrubbedEnv, writeLock.env);
 
   const sessionId = randomUUID();
   const codexOutPath =
@@ -930,6 +960,7 @@ export async function invokeHarness(
       });
     });
   });
+  writeLock?.cleanup();
 
   const durationMs = Date.now() - startedAt;
 

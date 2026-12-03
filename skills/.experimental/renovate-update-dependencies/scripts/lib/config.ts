@@ -69,6 +69,7 @@ export function createDefaultConfig(): SkillConfig {
       require_verified_action_timestamp: false,
       min_action_age_days: 7,
       ignore_scripts: true,
+      verifier_sandbox: "if-available",
       merge_strategy: "squash",
       forbid_paths: [".github/workflows/**"],
       high_scrutiny_patterns: [
@@ -274,6 +275,14 @@ function mergeGlobalConfig(
     }
     if (p.min_action_age_days !== undefined) {
       cfg.policy.min_action_age_days = assertPositiveInt(p.min_action_age_days, "policy.min_action_age_days", true);
+    }
+    if (p.verifier_sandbox !== undefined) {
+      if (p.verifier_sandbox !== "if-available" && p.verifier_sandbox !== "required") {
+        throw new Error(
+          `Invalid policy.verifier_sandbox: ${String(p.verifier_sandbox)} (expected "if-available" or "required")`,
+        );
+      }
+      cfg.policy.verifier_sandbox = p.verifier_sandbox;
     }
     if (p.merge_strategy !== undefined) {
       if (

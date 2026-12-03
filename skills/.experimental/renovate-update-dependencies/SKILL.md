@@ -19,6 +19,7 @@ Reference playbooks (read before dispatching the corresponding role):
 - [references/hold-policy.md](references/hold-policy.md) — Do-Not-Hold vs. Hold boundaries and Decision Brief template (`assessment.md`)
 - [references/supply-chain.md](references/supply-chain.md) — untrusted-input delimiting, cooldown & Action-age rules, `ignoreScripts`, secret scrubbing
 - [references/config-schema.md](references/config-schema.md) — config paths, security precedence, multi-harness role specs
+- [references/verifier-isolation.md](references/verifier-isolation.md) — why the Verifier runs guarded, when an OS sandbox applies, `policy.verifier_sandbox`
 
 ## Requirements
 
@@ -246,9 +247,11 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
      `git diff <rebasedBaseSha>..HEAD`, upstream breaking-change inventory,
      test/proof outputs, and proof image paths—**excluding** the worker's
      narrative rationale. Don't tell the Verifier how to weigh its checklist
-     (for example that evidence it cannot re-run is fine). If it cannot run
-     commands, its sandbox is broken: `init-run` checks this, so stop and fix
-     the setup rather than working around it in the prompt.
+     (for example that evidence it cannot re-run is fine). `spawn` runs it
+     without GitHub write credentials and discards its verdict if it changes
+     the worktree or proof files (`references/verifier-isolation.md`). If it
+     reports that it cannot run commands, stop and fix the setup rather than
+     working around it in the prompt.
    - **External CLI verifier**:
 
      ```bash
