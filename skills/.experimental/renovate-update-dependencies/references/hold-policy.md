@@ -98,9 +98,11 @@ recommendation directly into the top section of `report.md` and `report.html`:
 
 ## 4. Recording a Hold
 
-Always record holds via `emit --phase held --record-hold`. In `plan-only` runs
-the same command records the phase but never writes `holds.json` (its output
-says `holdNotRecorded`): a plan-only hold is a preview, not a decision.
+Always record holds via `emit --phase held --record-hold`. In `plan-only` and
+`dry-run` runs the same command records the phase (the report still shows the
+Decision Brief) but never writes `holds.json` (its output says
+`holdNotRecorded`): those holds are rehearsals that never reach the PR, so the
+next real run must still pick the PR up.
 
 ```bash
 node {baseDir}/scripts/cli.ts emit \

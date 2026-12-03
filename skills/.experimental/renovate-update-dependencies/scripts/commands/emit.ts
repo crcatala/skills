@@ -280,15 +280,16 @@ export async function cliEmit(argv: string[]): Promise<void> {
   let holdNotRecorded: string | undefined;
   if (getBoolFlag(flags, "record-hold") || phase === "held") {
     const sha = headSha ?? updated.headSha;
-    // A plan-only "would hold" is a preview: persisting it would make every
-    // later run skip the PR as already-held before anyone acted on it. Without
-    // run.json (a run pruned while still in use) the mode is unknown, so the
-    // hold is not persisted either.
+    // Only runs that can post the hold to GitHub persist it. A plan-only or
+    // dry-run hold is a rehearsal nobody sees on the PR: persisting it would
+    // make every later run skip the PR as already-held before anyone acted on
+    // it. Without run.json (a run pruned while still in use) the mode is
+    // unknown, so the hold is not persisted either.
     const mode = sha ? readRunMeta(runDir)?.mode : undefined;
     if (sha && !mode) {
       holdNotRecorded = "run metadata missing (run.json); hold not persisted";
-    } else if (sha && mode === "plan-only") {
-      holdNotRecorded = "plan-only runs never persist holds";
+    } else if (sha && mode !== "pr-only" && mode !== "autonomous") {
+      holdNotRecorded = `${mode} runs never persist holds`;
     } else if (sha) {
       const stateRoot = getStringFlag(flags, "state-root") ?? getStateRoot();
       recordLocalHold(stateRoot, {

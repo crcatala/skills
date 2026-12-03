@@ -58,13 +58,13 @@ describe("cli.ts", () => {
     assert.equal(val.status, 0, val.stderr);
     assert.equal(JSON.parse(val.stdout).valid, true);
 
-    const init = runCli(["init-run", "--mode", "dry-run", "--repos", "acme/app"], env);
+    const init = runCli(["init-run", "--mode", "pr-only", "--repos", "acme/app"], env);
     assert.equal(init.status, 0, init.stderr);
     const { runDir, meta } = JSON.parse(init.stdout) as {
       runDir: string;
       meta: { mode: string; scope: { repos: string[] } };
     };
-    assert.equal(meta.mode, "dry-run");
+    assert.equal(meta.mode, "pr-only");
     assert.deepEqual(meta.scope.repos, ["acme/app"]);
 
     const emit = runCli(
@@ -97,26 +97,29 @@ describe("cli.ts", () => {
       emitted.holdMarker,
       "<!-- renovate-update-dependencies:hold sha=abcdef1234567890 -->",
     );
+    assert.equal(existsSync(join(tmp, "state", "renovate-update-dependencies", "holds.json")), true);
   });
 
-  test("plan-only never persists a hold, so later runs still pick the PR up", () => {
-    const tmp = mkTemp();
-    const env = isolatedEnv(tmp);
-    const init = runCli(["init-run", "--mode", "plan-only", "--repos", "acme/app"], env);
-    assert.equal(init.status, 0, init.stderr);
-    const { runDir } = JSON.parse(init.stdout) as { runDir: string };
-    const emit = runCli(
-      ["emit", "--run-dir", runDir, "--repo", "acme/app", "--pr", "19", "--phase", "held",
-        "--head-sha", "abcdef1234567890", "--hold-reason", "Would hold", "--record-hold"],
-      env,
-    );
-    assert.equal(emit.status, 0, emit.stderr);
-    const out = JSON.parse(emit.stdout) as { state: { phase: string }; holdMarker?: string; holdNotRecorded?: string };
-    assert.equal(out.state.phase, "held");
-    assert.equal(out.holdMarker, undefined);
-    assert.match(out.holdNotRecorded ?? "", /plan-only/);
-    assert.equal(existsSync(join(tmp, "state", "renovate-update-dependencies", "holds.json")), false);
-  });
+  for (const mode of ["plan-only", "dry-run"]) {
+    test(`${mode} never persists a hold, so later runs still pick the PR up`, () => {
+      const tmp = mkTemp();
+      const env = isolatedEnv(tmp);
+      const init = runCli(["init-run", "--mode", mode, "--repos", "acme/app"], env);
+      assert.equal(init.status, 0, init.stderr);
+      const { runDir } = JSON.parse(init.stdout) as { runDir: string };
+      const emit = runCli(
+        ["emit", "--run-dir", runDir, "--repo", "acme/app", "--pr", "19", "--phase", "held",
+          "--head-sha", "abcdef1234567890", "--hold-reason", "Would hold", "--record-hold"],
+        env,
+      );
+      assert.equal(emit.status, 0, emit.stderr);
+      const out = JSON.parse(emit.stdout) as { state: { phase: string }; holdMarker?: string; holdNotRecorded?: string };
+      assert.equal(out.state.phase, "held");
+      assert.equal(out.holdMarker, undefined);
+      assert.match(out.holdNotRecorded ?? "", new RegExp(mode));
+      assert.equal(existsSync(join(tmp, "state", "renovate-update-dependencies", "holds.json")), false);
+    });
+  }
 
   test("a run whose run.json is gone (pruned) never persists a hold", () => {
     const tmp = mkTemp();
