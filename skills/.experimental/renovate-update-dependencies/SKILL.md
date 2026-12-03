@@ -150,11 +150,12 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
    If `queue` is empty, jump straight to Phase 4 (`report --finalize`).
 
    Priorities come from Renovate's update table (versions per package, row
-   count for groups), with title and branch hints as fallback. A PR marked
-   `[body-unparsed]` (and a `Warning:` line) means Renovate's body format was
-   not recognized: read those PR bodies yourself and reorder them if the
-   fallback priority is wrong. The report repeats the warning so the parser
-   gets a new fixture.
+   count for groups), with title and branch hints as fallback. Before
+   scheduling, check `totals.unrecognizedBodies`: each `queue[]` entry with
+   `bodyFormat: "unrecognized"` has a Renovate body the parser did not
+   understand (`--human` marks it `[body-unparsed]` under a `Warning:` line).
+   Read those PR bodies yourself and reorder them if the fallback priority is
+   wrong. The report repeats the warning so the parser gets a new fixture.
 
 ### Phase 2: Scheduling & Concurrency
 

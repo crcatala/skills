@@ -238,20 +238,32 @@ function plainCell(cell: string): string {
     .trim();
 }
 
+/** Splits a table row on unescaped pipes: `^1.0.0 \|\| ^2.0.0` stays one cell. */
 function splitRow(line: string): string[] | null {
   const t = line.trim();
   if (!t.startsWith("|")) return null;
-  return t.replace(/^\|/, "").replace(/\|\s*$/, "").split("|");
+  return t
+    .replace(/^\|/, "")
+    .replace(/(?<!\\)\|\s*$/, "")
+    .split(/(?<!\\)\|/)
+    .map((c) => c.replace(/\\\|/g, "|"));
 }
+
+/** Where Renovate's release notes and other collapsed sections begin. */
+const UPDATE_TABLE_END = /^\s*(?:#{1,6}\s*release notes\b|<details\b)/i;
 
 /**
  * Parses Renovate's update table by column name, so column order, extra columns
  * (Age, Confidence, Type, Update) and the arrow style (`->` or `→`) do not
- * matter. Returns null when the body has no table with a `Change` column: the
- * caller treats that as a format Renovate changed, not as "no updates".
+ * matter. Only the part before the release notes is searched, so a table quoted
+ * in a changelog is never read as the update list. Returns null when that part
+ * has no table with a `Change` column: the caller treats that as a format
+ * Renovate changed, not as "no updates".
  */
 export function parseRenovateUpdateTable(body: string): RenovateUpdateRow[] | null {
-  const lines = body.split(/\r?\n/);
+  const all = body.split(/\r?\n/);
+  const end = all.findIndex((l) => UPDATE_TABLE_END.test(l));
+  const lines = end < 0 ? all : all.slice(0, end);
   for (let i = 0; i + 1 < lines.length; i++) {
     const header = splitRow(lines[i]);
     if (!header || !/^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1]) || !lines[i + 1].includes("-")) continue;
@@ -287,12 +299,25 @@ export function parseRenovateUpdateTable(body: string): RenovateUpdateRow[] | nu
   return null;
 }
 
-/** `[major, minor]` of a version or range like `^0.186.1`, `~> 4.2`, `v5`, `>=22.0.0`. */
+/**
+ * `[major, minor]` of a version or range like `^0.186.1`, `~> 4.2`, `v5`,
+ * `>=22.0.0`, `0.2.x`. For a widened range (`^1.0.0 || ^2.0.0`) the last
+ * alternative counts, since that is the one the update adds.
+ */
 export function versionCore(raw: string | undefined): [number, number | undefined] | null {
-  const m = /^[\s^~=<>!v]*(\d+)(?:\.(\d+))?(?:\.\d+)*(?:[-+][\w.-]*)?(?:\s.*)?$/i.exec(raw ?? "");
+  const last = (raw ?? "").split("||").at(-1) ?? "";
+  const m = /^[\s^~=<>!v]*(\d+)(?:\.(\d+|[x*]))?(?:\.(?:\d+|[x*]))*(?:[-+][\w.-]*)?(?:\s.*)?$/i.exec(last);
   if (!m) return null;
-  return [Number(m[1]), m[2] === undefined ? undefined : Number(m[2])];
+  return [Number(m[1]), m[2] === undefined || !/^\d+$/.test(m[2]) ? undefined : Number(m[2])];
 }
+
+/** A commit digest (`abc1234`, or all digits like `8765432`), not a version. */
+function isDigest(v: string | undefined): boolean {
+  return /^[0-9a-f]{7,64}$/i.test(v ?? "");
+}
+
+/** Update types whose `Change` cell holds no comparable versions. */
+const VERSIONLESS_UPDATE_TYPES = new Set(["digest", "pin", "pindigest", "lockfilemaintenance"]);
 
 /** Renovate version recorded in the hidden `<!--renovate-debug:…-->` comment. */
 export function renovateVersionFromBody(body: string): string | undefined {
@@ -301,7 +326,8 @@ export function renovateVersionFromBody(body: string): string | undefined {
   try {
     const meta = JSON.parse(Buffer.from(m[1], "base64").toString("utf8")) as Record<string, unknown>;
     const v = meta.updatedInVer ?? meta.createdInVer;
-    return typeof v === "string" && v ? v : undefined;
+    // Shown in terminal output and the Markdown report: accept only a plain version.
+    return typeof v === "string" && /^\d[\w.+-]{0,39}$/.test(v) ? v : undefined;
   } catch {
     return undefined;
   }
@@ -340,40 +366,56 @@ export function classifyPr(input: {
     /\*\*vulnerability alerts?\*\*/i.test(input.body);
 
   const updates = input.body.trim() ? parseRenovateUpdateTable(input.body) : null;
+  const rows = (updates ?? []).map((u) => {
+    const versionless =
+      VERSIONLESS_UPDATE_TYPES.has(u.updateType ?? "") || (isDigest(u.from) && isDigest(u.to));
+    const from = versionless ? null : versionCore(u.from);
+    const to = versionless ? null : versionCore(u.to);
+    return {
+      type: u.updateType,
+      from,
+      to,
+      // Understood: an explicit type, a digest, two readable versions, or a
+      // row with no version change at all (lock file maintenance).
+      resolved: Boolean(u.updateType) || versionless || (from && to) || (!u.from && !u.to),
+    };
+  });
+  // An empty table, or a row whose versions could not be read, is format drift
+  // too: flag it rather than rank the PR from a table we did not understand.
   const bodyFormat: PrBodyFormat = !input.body.trim()
     ? "empty"
-    : updates
+    : updates?.length && rows.every((r) => r.resolved)
       ? "table"
       : "unrecognized";
-  const cores = (updates ?? []).map((u) => ({
-    type: u.updateType,
-    from: versionCore(u.from),
-    to: versionCore(u.to),
-  }));
-  const tableMajor = cores.some(
-    (c) => c.type === "major" || (c.from && c.to && c.from[0] !== c.to[0]),
+  // An explicit Update type wins over comparing versions.
+  const tableMajor = rows.some((r) =>
+    r.type ? r.type === "major" : Boolean(r.from && r.to && r.from[0] !== r.to[0]),
   );
-  const tableZeroX = cores.some(
-    (c) =>
-      c.from &&
-      c.to &&
-      c.from[0] === 0 &&
-      c.to[0] === 0 &&
-      c.from[1] !== undefined &&
-      c.from[1] !== c.to[1],
+  const tableZeroX = rows.some(
+    (r) =>
+      (!r.type || r.type === "minor") &&
+      r.from &&
+      r.to &&
+      r.from[0] === 0 &&
+      r.to[0] === 0 &&
+      r.from[1] !== undefined &&
+      r.from[1] !== r.to[1],
   );
+  // Body-text patterns are only a fallback for bodies whose table we could not
+  // read; with a table they would contradict it (a 0.x patch in `->` format).
+  const bodyHints = bodyFormat !== "table";
 
   const isMajor =
     tableMajor ||
     /\(major\)/i.test(input.title) ||
     /\bto v?\d+(?:\s+\[security\])?\s*$/i.test(input.title.trim()) ||
     /major/i.test(lowerBranch) ||
-    /\|\s*`?major`?\s*\|/i.test(input.body);
+    (bodyHints && /\|\s*`?major`?\s*\|/i.test(input.body));
 
   const isZeroX =
     tableZeroX ||
     /to v?0\.\d+/i.test(input.title) ||
-    /`0\.\d+\.\d+`\s*->\s*`0\.\d+/i.test(input.body);
+    (bodyHints && /`0\.\d+\.\d+`\s*->\s*`0\.\d+/i.test(input.body));
 
   const runtimeNamePattern =
     "(?:(?:docker\\.io/)?library/)?(?:ruby|node\\.?js|node|python|golang|go|rust|typescript)";
@@ -1403,6 +1445,7 @@ export async function discoverRepoPrs(
     const labels = (node.labels?.nodes ?? []).map((l) => l.name);
     const autoMergeEnabled = Boolean(node.autoMergeRequest);
 
+    const renovateVersion = renovateVersionFromBody(node.body ?? "");
     const classified = classifyPr({
       title: node.title,
       body: node.body ?? "",
@@ -1495,9 +1538,7 @@ export async function discoverRepoPrs(
       mergeStateStatus: node.mergeStateStatus ?? "UNKNOWN",
       autoMergeEnabled,
       ...classified,
-      ...(renovateVersionFromBody(node.body ?? "")
-        ? { renovateVersion: renovateVersionFromBody(node.body ?? "") }
-        : {}),
+      ...(renovateVersion ? { renovateVersion } : {}),
       hasExternalCommits,
       checks: ciChecks,
       renovateGates,

@@ -169,7 +169,7 @@ fails a run:
 
 | Host | Identified by | Model | Effort | Version |
 |------|---------------|-------|--------|---------|
-| Claude Code | `CLAUDECODE=1` / `AI_AGENT` | latest assistant message in `<CLAUDE_CONFIG_DIR>/projects/*/<CLAUDE_CODE_SESSION_ID>.jsonl` | latest `perTurnEffort` in the same transcript, else `CLAUDE_EFFORT` | `AI_AGENT` |
+| Claude Code | `CLAUDECODE=1` / `AI_AGENT` | latest assistant message in `<CLAUDE_CONFIG_DIR>/projects/*/<CLAUDE_CODE_SESSION_ID>.jsonl` | latest `perTurnEffort` (else `effort`) in the same transcript, else `CLAUDE_EFFORT` | `AI_AGENT` |
 | Codex | `CODEX_THREAD_ID` | latest `turn_context` in the rollout under `$CODEX_HOME/sessions` | same | rollout `session_meta.cli_version` |
 | pi | `PI_CODING_AGENT` / `AI_AGENT=pi` | `PI_PROVIDER`/`PI_MODEL`, else `PI_SESSION_FILE` | `PI_REASONING_LEVEL`, else session file | — |
 | other | `AI_AGENT` | `--host-model` | `--host-effort` | `AI_AGENT` |

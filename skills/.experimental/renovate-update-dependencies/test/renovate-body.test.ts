@@ -55,6 +55,24 @@ describe("Renovate update table", () => {
     assert.deepEqual(rows, [{ package: "lockFileMaintenance" }]);
   });
 
+  test("ignores tables inside the release notes (format drift stays visible)", () => {
+    assert.equal(parseRenovateUpdateTable(fixture("release-notes-table")), null);
+    const c = classify("chore(deps): update dependency foo", "renovate/foo", fixture("release-notes-table"));
+    assert.equal(c.bodyFormat, "unrecognized");
+    assert.equal(c.isGrouped, false);
+    assert.equal(c.isZeroX, false);
+  });
+
+  test("keeps escaped pipes inside a cell (widened ranges)", () => {
+    const body = "| Package | Change |\n|---|---|\n| foo | `^1.0.0` → `^1.0.0 \\|\\| ^2.0.0` |\n";
+    assert.deepEqual(parseRenovateUpdateTable(body), [
+      { package: "foo", from: "^1.0.0", to: "^1.0.0 || ^2.0.0" },
+    ]);
+    const c = classify("chore(deps): update dependency foo", "renovate/foo", body);
+    assert.equal(c.bodyFormat, "table");
+    assert.equal(c.isMajor, true);
+  });
+
   test("returns null when there is no table with a Change column", () => {
     assert.equal(parseRenovateUpdateTable("Bumps foo from 1.0 to 2.0."), null);
     assert.equal(parseRenovateUpdateTable("| `node` | major |"), null);
@@ -66,6 +84,9 @@ describe("Renovate update table", () => {
     assert.deepEqual(versionCore("v5"), [5, undefined]);
     assert.deepEqual(versionCore(">= 22.0.0 < 27"), [22, 0]);
     assert.deepEqual(versionCore("5.20261125.1"), [5, 20261125]);
+    assert.deepEqual(versionCore("0.2.x"), [0, 2]);
+    assert.deepEqual(versionCore("1.x"), [1, undefined]);
+    assert.deepEqual(versionCore("^1.0.0 || ^2.0.0"), [2, 0]);
     assert.equal(versionCore("abc1234"), null);
     assert.equal(versionCore("1a2b3c4"), null);
     assert.equal(versionCore(undefined), null);
@@ -75,6 +96,8 @@ describe("Renovate update table", () => {
     assert.equal(renovateVersionFromBody(fixture("js-dependencies-zerox")), "45.12.0");
     assert.equal(renovateVersionFromBody("<!--renovate-debug:not-json-->"), undefined);
     assert.equal(renovateVersionFromBody("no comment"), undefined);
+    const junk = Buffer.from(JSON.stringify({ updatedInVer: "1.0\n**pwned**" })).toString("base64");
+    assert.equal(renovateVersionFromBody(`<!--renovate-debug:${junk}-->`), undefined);
   });
 });
 
@@ -106,6 +129,55 @@ describe("classifyPr with real Renovate bodies", () => {
     const c = classify("chore(deps): update dependency typescript to v7", "renovate/typescript-7.x", fixture("typescript-major"));
     assert.equal(c.isMajor, true);
     assert.equal(c.priority, "runtime");
+  });
+
+  test("an empty table or unreadable versions are flagged, not trusted", () => {
+    const empty = classify("chore(deps): update foo", "renovate/foo", "| Package | Change |\n|---|---|\n");
+    assert.equal(empty.bodyFormat, "unrecognized");
+    const odd = classify("chore(deps): update foo", "renovate/foo", "| Package | Change |\n|---|---|\n| foo | `latest` → `next` |\n");
+    assert.equal(odd.bodyFormat, "unrecognized");
+    const lock = classify("chore(deps): lock file maintenance", "renovate/lock-file-maintenance", fixture("lock-file-maintenance"));
+    assert.equal(lock.bodyFormat, "table");
+  });
+
+  test("x-ranges are read as versions (0.1.x → 0.2.x is a breaking 0.x bump)", () => {
+    const c = classify("chore(deps): update foo", "renovate/foo", "| Package | Change |\n|---|---|\n| foo | `0.1.x` → `0.2.x` |\n");
+    assert.equal(c.bodyFormat, "table");
+    assert.equal(c.priority, "minor-0x");
+  });
+
+  test("digests are never majors, with or without an Update column", () => {
+    const typed = classify(
+      "chore(deps): update foo digest",
+      "renovate/foo-digest",
+      "| Package | Update | Change |\n|---|---|---|\n| foo | digest | `8765432` → `1234567` |\n",
+    );
+    assert.equal(typed.bodyFormat, "table");
+    assert.equal(typed.isMajor, false);
+    const untyped = classify(
+      "chore(deps): update foo digest",
+      "renovate/foo-digest",
+      "| Package | Change |\n|---|---|\n| foo | `8765432` → `1234567` |\n",
+    );
+    assert.equal(untyped.bodyFormat, "table");
+    assert.equal(untyped.isMajor, false);
+  });
+
+  test("an explicit Update type beats the version comparison", () => {
+    const c = classify(
+      "chore(deps): roll back foo",
+      "renovate/foo-rollback",
+      "| Package | Update | Change |\n|---|---|---|\n| foo | rollback | `3.0.0` -> `2.9.0` |\n",
+    );
+    assert.equal(c.isMajor, false);
+  });
+
+  test("a parsed table silences the legacy body patterns (0.x patch in -> format)", () => {
+    const body = "| Package | Type | Update | Change |\n|---|---|---|---|\n| foo | dependencies | patch | `0.3.1` -> `0.3.2` |\n";
+    const c = classify("chore(deps): update dependency foo", "renovate/foo", body);
+    assert.equal(c.bodyFormat, "table");
+    assert.equal(c.isZeroX, false);
+    assert.equal(c.priority, "other");
   });
 
   test("an unrecognized body falls back to title/branch hints and says so", () => {

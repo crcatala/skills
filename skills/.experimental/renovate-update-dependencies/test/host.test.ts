@@ -82,6 +82,22 @@ describe("detectHostAgent", () => {
     assert.equal(info.model, "claude-opus-5-5");
   });
 
+  test("Claude Code: falls back to the transcript's effort field when perTurnEffort is absent", () => {
+    const home = mkTemp();
+    const dir = join(home, ".claude", "projects", "-work-repo");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, `${CLAUDE_SESSION}.jsonl`),
+      jsonl([
+        { type: "assistant", effort: "medium", message: { id: "a", model: "claude-opus-5-5" } },
+        { type: "system", subtype: "turn_duration" },
+      ]),
+    );
+    const info = detectHostAgent({ env: CLAUDE_ENV, home });
+    assert.equal(info.effort, "medium");
+    assert.equal(info.effortSource, "session");
+  });
+
   test("Claude Code: honors CLAUDE_CONFIG_DIR; a missing transcript leaves the model to --host-model", () => {
     const home = claudeHome();
     const viaConfigDir = detectHostAgent({
