@@ -106,7 +106,7 @@ export interface RepoOverride {
   merge_strategy?: MergeStrategy;
   github?: {
     post_comments?: CommentPolicy;
-    attach_proof?: boolean;
+    attach_screenshots?: boolean;
     hold_label?: string;
   };
   policy?: {
@@ -170,7 +170,8 @@ export interface SkillConfig {
   };
   github: {
     post_comments: CommentPolicy;
-    attach_proof: boolean;
+    /** Attach image proof to the PR comment. Only for repos whose screenshots show no real sessions or data. */
+    attach_screenshots: boolean;
     hold_label: string;
   };
   monitor: {
@@ -497,6 +498,8 @@ export interface PrStateRecord {
   refactorSummary?: string;
   diffStats?: string;
   proofFiles: string[];
+  /** URL of the review comment the skill posted on the PR (github.post_comments). */
+  reviewCommentUrl?: string;
   updatedAt: string;
 }
 

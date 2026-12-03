@@ -14,6 +14,7 @@ import { getConfigPath, getStateRoot, loadConfig } from "./lib/config.ts";
 import { detectRepoFromCwd, repoRootForTarget } from "./lib/git.ts";
 import { initRun } from "./lib/state.ts";
 import { cliCiWait } from "./commands/ci-wait.ts";
+import { cliComment } from "./commands/comment.ts";
 import { cliDiscover } from "./commands/discover.ts";
 import { cliEmit } from "./commands/emit.ts";
 import { cliMonitor } from "./commands/monitor.ts";
@@ -214,6 +215,7 @@ function printRootHelp(): void {
       "  emit         Update per-PR state.json, persist verifier verdicts, record holds",
       "  ci-wait      Deterministically poll SHA-pinned CI checks with log tails",
       "  safe-merge   Verify state-backed invariants (SHA, verifier, Action age, CI) and merge",
+      "  comment      Post or preview the scrubbed review comment for a held/merged PR",
       "  report       Render executive report.md and offline self-contained report.html",
       "  monitor      Live ANSI TUI or localhost (--web) SSE dashboard for runs",
       "",
@@ -437,6 +439,9 @@ async function main(): Promise<void> {
       return;
     case "safe-merge":
       await cliSafeMerge(rest);
+      return;
+    case "comment":
+      await cliComment(rest);
       return;
     case "report":
       await cliReport(rest);

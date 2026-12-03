@@ -1930,21 +1930,6 @@ export async function fetchFailingLogTails(
   return out;
 }
 
-export async function postPrComment(
-  repo: string,
-  prNumber: number,
-  body: string,
-  attachments: string[] = [],
-  runner: CommandRunner = defaultCommandRunner,
-): Promise<void> {
-  const args = ["pr", "comment", String(prNumber), "--repo", repo, "--body", body];
-  for (const file of attachments) {
-    args.push("--attach", file);
-  }
-  const res = await runner("gh", args);
-  assertCommandOk("gh", args, res);
-}
-
 export async function mergePrWithShaPin(
   repo: string,
   prNumber: number,

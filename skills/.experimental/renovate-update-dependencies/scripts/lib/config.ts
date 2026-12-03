@@ -32,6 +32,10 @@ const VALID_COMMENT_POLICIES = new Set<CommentPolicy>([
   "migrated-and-holds",
   "all",
 ]);
+const ATTACH_PROOF_RENAMED = (where: string): string =>
+  `${where}.attach_proof was renamed to attach_screenshots (default false). Text proof is never attached; ` +
+  "enable screenshots only for repos whose screenshots show no real sessions or data.";
+
 const VALID_AUTO_LAUNCH = new Set<MonitorAutoLaunch>(["none", "web"]);
 
 export function createDefaultConfig(): SkillConfig {
@@ -82,7 +86,7 @@ export function createDefaultConfig(): SkillConfig {
     },
     github: {
       post_comments: "never",
-      attach_proof: true,
+      attach_screenshots: false,
       hold_label: "",
     },
     monitor: {
@@ -317,10 +321,13 @@ function mergeGlobalConfig(
       cfg.github.post_comments = g.post_comments as CommentPolicy;
     }
     if (g.attach_proof !== undefined) {
-      if (typeof g.attach_proof !== "boolean") {
-        throw new Error("Config field github.attach_proof must be a boolean");
+      throw new Error(ATTACH_PROOF_RENAMED("github"));
+    }
+    if (g.attach_screenshots !== undefined) {
+      if (typeof g.attach_screenshots !== "boolean") {
+        throw new Error("Config field github.attach_screenshots must be a boolean");
       }
-      cfg.github.attach_proof = g.attach_proof;
+      cfg.github.attach_screenshots = g.attach_screenshots;
     }
     if (g.hold_label !== undefined) {
       if (typeof g.hold_label !== "string") {
@@ -390,10 +397,13 @@ function validateRepoOverride(
       out.github.post_comments = raw.github.post_comments as CommentPolicy;
     }
     if (raw.github.attach_proof !== undefined) {
-      if (typeof raw.github.attach_proof !== "boolean") {
-        throw new Error(`${prefix}.github.attach_proof must be a boolean`);
+      throw new Error(ATTACH_PROOF_RENAMED(`${prefix}.github`));
+    }
+    if (raw.github.attach_screenshots !== undefined) {
+      if (typeof raw.github.attach_screenshots !== "boolean") {
+        throw new Error(`${prefix}.github.attach_screenshots must be a boolean`);
       }
-      out.github.attach_proof = raw.github.attach_proof;
+      out.github.attach_screenshots = raw.github.attach_screenshots;
     }
     if (raw.github.hold_label !== undefined) {
       if (typeof raw.github.hold_label !== "string") {
@@ -483,8 +493,12 @@ function applyRepoOverride(
     if (override.github.post_comments !== undefined) {
       resolved.github.post_comments = override.github.post_comments;
     }
-    if (override.github.attach_proof !== undefined) {
-      resolved.github.attach_proof = override.github.attach_proof;
+    if (override.github.attach_screenshots !== undefined) {
+      // A repo's own config can turn screenshots off, never on: posting images
+      // publicly is the operator's call (global config).
+      if (!tightenOnly || !override.github.attach_screenshots) {
+        resolved.github.attach_screenshots = override.github.attach_screenshots;
+      }
     }
     if (override.github.hold_label !== undefined) {
       resolved.github.hold_label = override.github.hold_label;

@@ -157,7 +157,7 @@ const baseOptions = {
   requireBlindVerifierOnEdits: true,
   respectStabilityDays: true,
   postComments: "never" as const,
-  attachProof: true,
+  attachScreenshots: false,
 };
 
 /** Runner that serves a PR status payload, empty changed files, and records merges. */
@@ -373,7 +373,6 @@ describe("runSafeMerge", () => {
       mode: "dry-run",
       edited: false, // hydrated as true from state.json
       postComments: "all",
-      commentBody: "Would post if live",
       runDir,
       runner,
     });
@@ -427,17 +426,17 @@ describe("runSafeMerge", () => {
     const res = await runSafeMerge({
       ...baseOptions,
       edited: true,
-      commentBody: "Summary",
       runDir,
       runner,
     });
 
     assert.equal(res.action, "ready-for-human-merge");
     assert.equal(res.commentPosted, false);
+    assert.equal(calls.some((c) => c.includes("pr comment")), false);
     assert.equal(calls.some((c) => c.includes("pr merge")), false);
   });
 
-  test("posts proof-attached comment when configured and squash-merges with --match-head-commit", async () => {
+  test("posts the scrubbed review comment after a squash merge with --match-head-commit", async () => {
     const stateRoot = mkTemp();
     const { runDir } = initRun({
       stateRoot,
@@ -447,6 +446,13 @@ describe("runSafeMerge", () => {
       keepRuns: 5,
     });
     seedVerifierApproval(runDir, "acme/app", 5, SHA);
+    const proofDir = join(prDirPath(runDir, "acme/app", 5), "proof");
+    mkdirSync(proofDir, { recursive: true });
+    writeFileSync(join(proofDir, "board.png"), "png");
+    upsertPrState(runDir, "acme/app", 5, {
+      refactorSummary: `Ported config; thanks @someone, see #12 and ${["", "home", "dev"].join("/")}/app/x.ts`,
+      proofFiles: [join(proofDir, "board.png")],
+    });
 
     const calls: string[][] = [];
     const runner: CommandRunner = async (cmd, args) => {
@@ -457,6 +463,9 @@ describe("runSafeMerge", () => {
       if (args[0] === "api" && args[1]?.endsWith("/files")) {
         return { stdout: "[]", stderr: "", exitCode: 0 };
       }
+      if (args[0] === "pr" && args[1] === "comment") {
+        return { stdout: "https://github.com/acme/app/pull/5#issuecomment-99\n", stderr: "", exitCode: 0 };
+      }
       return { stdout: "", stderr: "", exitCode: 0 };
     };
 
@@ -464,8 +473,6 @@ describe("runSafeMerge", () => {
       ...baseOptions,
       edited: true,
       postComments: "migrated-and-holds",
-      commentBody: "Migrated cleanly.",
-      attachments: ["/tmp/proof.png"],
       runDir,
       runner,
     });
@@ -473,11 +480,19 @@ describe("runSafeMerge", () => {
     assert.equal(res.action, "merged");
     assert.equal(res.outcome, "migrated-merged");
     assert.equal(res.commentPosted, true);
+    assert.equal(res.commentUrl, "https://github.com/acme/app/pull/5#issuecomment-99");
+    assert.equal(readPrState(runDir, "acme/app", 5)?.reviewCommentUrl, res.commentUrl);
 
-    const commentCall = calls.find((c) => c[1] === "pr" && c[2] === "comment");
-    assert.ok(commentCall);
-    assert.ok(commentCall.includes("--attach"));
-    assert.ok(commentCall.includes("/tmp/proof.png"));
+    const commentIdx = calls.findIndex((c) => c[1] === "pr" && c[2] === "comment");
+    const mergeIdx = calls.findIndex((c) => c[1] === "pr" && c[2] === "merge");
+    assert.ok(commentIdx > mergeIdx && mergeIdx >= 0, "comment is posted after the merge");
+    const commentCall = calls[commentIdx];
+    const body = commentCall[commentCall.indexOf("--body") + 1];
+    assert.match(body, /Dependency upgrade review: merged \(migrated and verified\)/);
+    assert.match(body, /thanks `@someone`, see `#12`/);
+    assert.doesNotMatch(body, /\/home\//);
+    // Screenshots stay off unless github.attach_screenshots is on.
+    assert.equal(commentCall.includes("--attach"), false);
 
     const mergeCall = calls.find((c) => c[1] === "pr" && c[2] === "merge");
     assert.ok(mergeCall);
@@ -486,6 +501,24 @@ describe("runSafeMerge", () => {
     assert.ok(mergeCall.includes(SHA));
 
     assert.equal(readPrState(runDir, "acme/app", 5)?.phase, "migrated-merged");
+  });
+
+  test("a comment that cannot be posted never blocks the merge", async () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({ stateRoot, mode: "autonomous", repos: ["acme/app"], configSources: [], keepRuns: 5 });
+    seedVerifierApproval(runDir, "acme/app", 5, SHA);
+    const calls: string[][] = [];
+    const runner: CommandRunner = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (args[0] === "api" && args[1] === "graphql") return { stdout: makePrStatus(), stderr: "", exitCode: 0 };
+      if (args[0] === "api" && args[1]?.endsWith("/files")) return { stdout: "[]", stderr: "", exitCode: 0 };
+      if (args[0] === "pr" && args[1] === "comment") return { stdout: "", stderr: "HTTP 502", exitCode: 1 };
+      return { stdout: "", stderr: "", exitCode: 0 };
+    };
+    const res = await runSafeMerge({ ...baseOptions, edited: true, postComments: "all", runDir, runner });
+    assert.equal(res.action, "merged");
+    assert.equal(res.commentPosted, false);
+    assert.match(res.commentNote ?? "", /comment not posted: gh pr comment failed/);
   });
 
   test("subtracts live failing checks on the target branch automatically from GitHub", async () => {

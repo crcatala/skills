@@ -132,13 +132,13 @@ export function formatDuration(startedAt: string, endedAt: string): string {
   return secs > 0 && mins < 10 ? `${mins}m ${secs}s` : `${mins}m`;
 }
 
-interface ParsedAssessment {
+export interface ParsedAssessment {
   risk?: string;
   recommendation?: string;
   options: string[];
 }
 
-function extractAssessmentHighlights(markdown: string): ParsedAssessment {
+export function extractAssessmentHighlights(markdown: string): ParsedAssessment {
   const options: string[] = [];
   let risk: string | undefined;
   let recommendation: string | undefined;

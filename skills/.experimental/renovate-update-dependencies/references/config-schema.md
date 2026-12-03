@@ -74,7 +74,7 @@ node {baseDir}/scripts/cli.ts config validate
   },
   "github": {
     "post_comments": "never",
-    "attach_proof": true,
+    "attach_screenshots": false,
     "hold_label": ""
   },
   "monitor": {
@@ -165,6 +165,14 @@ for a Codex verifier on every run (never cached) and records `isolation`
 can't get an OS sandbox fails preflight with `setup needed`. Rationale, the
 host and Docker settings an OS sandbox needs, and the accepted risk:
 `verifier-isolation.md`.
+
+**PR comments.** `github.post_comments` (`never`, the default, `holds-only`,
+`migrated-and-holds` or `all`) decides which outcomes get a review comment;
+`github.attach_screenshots` (default `false`) attaches image proof to it. The
+comment is built from run state and scrubbed: no logs, local paths, secrets,
+`@mentions`, links or HTML. Enable screenshots only for repos whose screenshots
+show no real sessions or data; a repo's own config can turn them off, never
+on. `attach_proof` was renamed and is rejected. Details: `pr-comments.md`.
 
 Each run's `run.json` records the resolved `agents` (`harness`, `model`,
 `effort`, `cliPath`, `cliVersion`, `preflight` — `live`, `cached` (with

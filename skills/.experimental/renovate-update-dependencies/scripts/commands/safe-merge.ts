@@ -1,7 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import {
   getBoolFlag,
-  getListFlag,
   getNumberFlag,
   getStringFlag,
   parseArgs,
@@ -15,9 +14,9 @@ import {
   fetchPrLiveStatus,
   mergePrWithShaPin,
   missingRequiredChecks,
-  postPrComment,
   verifyPinnedActionAges,
 } from "../lib/github.ts";
+import { publishReviewComment } from "../lib/pr-comment.ts";
 import { isFullCommitSha, parseVerifierOutput } from "../lib/security.ts";
 import {
   readDiscoveryResult,
@@ -52,9 +51,8 @@ export interface SafeMergeOptions {
   /** Allow merging when the head commit reports no checks at all. */
   allowNoChecks?: boolean;
   postComments: CommentPolicy;
-  attachProof: boolean;
-  commentBody?: string;
-  attachments?: string[];
+  /** Attach image proof to the review comment (`github.attach_screenshots`). */
+  attachScreenshots: boolean;
   runDir?: string;
   runner?: CommandRunner;
   now?: Date;
@@ -74,6 +72,9 @@ export interface SafeMergeResult {
   expectedHeadSha: string;
   observedHeadSha?: string;
   commentPosted: boolean;
+  /** Why the review comment was not posted, or why posting failed (the merge still proceeds). */
+  commentNote?: string;
+  commentUrl?: string;
   mergeStrategy: MergeStrategy;
   /** Effective mode after applying the run's recorded mode. */
   mode: ExecutionMode;
@@ -478,21 +479,44 @@ export async function runSafeMerge(
         ? "migrated-merged"
         : "merged-clean";
 
-  let commentPosted = false;
-  if (
-    options.commentBody &&
-    shouldPostCommentForOutcome(options.postComments, targetOutcome)
-  ) {
-    const attachments = options.attachProof ? options.attachments ?? [] : [];
-    await postPrComment(
-      options.repo,
-      options.prNumber,
-      options.commentBody,
-      attachments,
-      runner,
-    );
-    commentPosted = true;
-  }
+  // The review comment is built from recorded state (never free-form) and
+  // scrubbed. It is posted after the state is final (and after the merge), so
+  // it never claims more than happened; a comment problem never blocks a merge.
+  const postReviewComment = async (): Promise<{
+    commentPosted: boolean;
+    commentNote?: string;
+    commentUrl?: string;
+  }> => {
+    if (!shouldPostCommentForOutcome(options.postComments, targetOutcome)) {
+      return { commentPosted: false };
+    }
+    if (!options.runDir) {
+      return { commentPosted: false, commentNote: "no run directory, so no recorded state to build the comment from" };
+    }
+    try {
+      const posted = await publishReviewComment({
+        runDir: options.runDir,
+        repo: options.repo,
+        prNumber: options.prNumber,
+        outcome: targetOutcome,
+        headSha: options.expectedHeadSha,
+        policy: options.postComments,
+        attachScreenshots: options.attachScreenshots,
+        mode: options.mode,
+        runner,
+      });
+      return {
+        commentPosted: posted.posted,
+        ...(posted.skipped ? { commentNote: posted.skipped } : {}),
+        ...(posted.commentUrl ? { commentUrl: posted.commentUrl } : {}),
+      };
+    } catch (err) {
+      return {
+        commentPosted: false,
+        commentNote: `comment not posted: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  };
 
   if (blockedByHumanPolicy) {
     if (options.runDir) {
@@ -516,7 +540,7 @@ export async function runSafeMerge(
           ? "Execution mode is pr-only."
           : `Blocked by branch protection (mergeStateStatus=${live.mergeStateStatus}).`,
       observedHeadSha: live.headSha,
-      commentPosted,
+      ...(await postReviewComment()),
     };
   }
 
@@ -543,7 +567,7 @@ export async function runSafeMerge(
     action: "merged",
     outcome: targetOutcome,
     observedHeadSha: live.headSha,
-    commentPosted,
+    ...(await postReviewComment()),
   };
 }
 
@@ -557,7 +581,6 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
       "allow-no-checks",
       "help",
     ],
-    multiFlags: ["attach"],
     valueFlags: [
       "repo",
       "pr",
@@ -565,7 +588,6 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
       "mode",
       "merge-strategy",
       "post-comments",
-      "comment-file",
       "run-dir",
       "config",
     ],
@@ -588,8 +610,8 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
         "  --edited                        Tighten-only flag forcing blind Verifier check",
         "  --merge-strategy <squash|merge|rebase|auto>",
         "  --post-comments <never|holds-only|migrated-and-holds|all>",
-        "  --comment-file <path>           Markdown summary file for optional PR comment",
-        "  --attach <path>                 Proof file to attach via gh pr comment --attach (repeatable)",
+        "                                  The review comment is built from run state and scrubbed;",
+        "                                  see references/pr-comments.md. Preview with cli.ts comment --print.",
         "  --allow-no-checks               Allow merging when the head commit reports no checks",
         "  --ignore-cooldown               Bypass renovate/stability-days and Action-age checks",
         "  --config <path>                 Explicit config JSON path",
@@ -642,15 +664,6 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
     ? mostRestrictiveMode(meta.mode, modeFlag)
     : meta.mode;
 
-  const commentFile = getStringFlag(flags, "comment-file");
-  let commentBody: string | undefined;
-  if (commentFile) {
-    if (!existsSync(commentFile)) {
-      throw new Error(`Comment file does not exist: ${commentFile}`);
-    }
-    commentBody = readFileSync(commentFile, "utf8");
-  }
-
   const result = await runSafeMerge({
     repo,
     prNumber,
@@ -665,9 +678,7 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
     minActionAgeDays: cfg.policy.min_action_age_days,
     allowNoChecks: getBoolFlag(flags, "allow-no-checks") ?? false,
     postComments: cfg.github.post_comments,
-    attachProof: cfg.github.attach_proof,
-    commentBody,
-    attachments: getListFlag(flags, "attach"),
+    attachScreenshots: cfg.github.attach_screenshots,
     runDir,
   });
 

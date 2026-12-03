@@ -65,6 +65,7 @@ describe("loadConfig", () => {
     assert.equal(cfg.policy.ignore_scripts, true);
     assert.equal(cfg.policy.verifier_sandbox, "if-available");
     assert.equal(cfg.github.post_comments, "never");
+    assert.equal(cfg.github.attach_screenshots, false);
     assert.equal(cfg.monitor.auto_launch, "none");
     assert.deepEqual(cfg.config_sources, ["built-in defaults"]);
   });
@@ -101,6 +102,35 @@ describe("loadConfig", () => {
     assert.equal(cfg.monitor.auto_launch, "web");
     assert.equal(cfg.runtime_constraints.production_node, "22.x");
     assert.deepEqual(cfg.verify.commands, ["pnpm test"]);
+  });
+
+  test("attach_proof is rejected with a pointer to attach_screenshots", () => {
+    const dir = mkTemp();
+    const cfgPath = join(dir, "config.json");
+    writeFileSync(cfgPath, JSON.stringify({ github: { attach_proof: true } }));
+    assert.throws(() => loadConfig({ configPath: cfgPath }), /github\.attach_proof was renamed to attach_screenshots/);
+    writeFileSync(cfgPath, JSON.stringify({ repos: { "acme/web": { github: { attach_proof: false } } } }));
+    assert.throws(() => loadConfig({ configPath: cfgPath }), /attach_proof was renamed/);
+  });
+
+  test("screenshots can be enabled per repo globally, but a repo's own config can only turn them off", () => {
+    const dir = mkTemp();
+    const cfgPath = join(dir, "config.json");
+    writeFileSync(cfgPath, JSON.stringify({ repos: { "acme/game": { github: { attach_screenshots: true } } } }));
+    assert.equal(loadConfig({ configPath: cfgPath, repo: "acme/game" }).github.attach_screenshots, true);
+    assert.equal(loadConfig({ configPath: cfgPath, repo: "acme/other" }).github.attach_screenshots, false);
+
+    const repoRoot = mkTemp();
+    writeFileSync(join(repoRoot, REPO_CONFIG_FILENAME), JSON.stringify({ github: { attach_screenshots: true } }));
+    assert.equal(
+      loadConfig({ env: { XDG_CONFIG_HOME: mkTemp() }, repo: "acme/app", repoRoot }).github.attach_screenshots,
+      false,
+    );
+    writeFileSync(join(repoRoot, REPO_CONFIG_FILENAME), JSON.stringify({ github: { attach_screenshots: false } }));
+    assert.equal(
+      loadConfig({ configPath: cfgPath, repo: "acme/game", repoRoot }).github.attach_screenshots,
+      false,
+    );
   });
 
   test("repo-local config can tighten security guards but never weaken them", () => {
