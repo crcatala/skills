@@ -242,7 +242,7 @@ describe("cli.ts", () => {
     // gh reports the PR's commits with their GitHub-verified authors.
     const bin = join(tmp, "bin");
     mkdirSync(bin);
-    writeFileSync(join(bin, "gh"), `#!/bin/sh\nprintf '%s\\trenovate[bot]\\n%s\\tcrcatala-vps\\n' ${renovateSha} ${priorSha}\n`);
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\nprintf '%s\\trenovate[bot]\\n%s\\tsome-human\\n' ${renovateSha} ${priorSha}\n`);
     chmodSync(join(bin, "gh"), 0o755);
     const ghEnv = { ...env, PATH: `${bin}:${process.env.PATH ?? ""}` };
 
