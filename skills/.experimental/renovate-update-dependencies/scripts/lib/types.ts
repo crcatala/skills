@@ -328,6 +328,61 @@ export interface RunMeta {
   configSources: string[];
   /** Agent role settings in effect for this run (absent on runs created before this field existed). */
   agents?: Partial<Record<SpawnRole, RunAgentRecord>>;
+  /** Session stats, written by `report --finalize`. */
+  usage?: RunUsageRecord;
+}
+
+export interface TokenTotals {
+  /** Uncached input. */
+  input: number;
+  /** Output, including reasoning/thinking. */
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  /** Reasoning/thinking tokens where the harness splits them out (part of `output`). */
+  reasoning: number;
+  /** input + output + cacheRead + cacheWrite. */
+  total: number;
+}
+
+export interface AgentSessionStats {
+  /** Which reader produced the numbers (`mixed` once different readers are summed). */
+  source: "claude" | "claude-result" | "codex" | "codex-events" | "pi" | "antigravity" | "mixed";
+  /** Sessions summed into these numbers. */
+  sessions: number;
+  /** Model responses (assistant messages). */
+  assistantMessages: number;
+  toolCalls: number;
+  tokens: TokenTotals;
+  models: string[];
+  /** Subagent sessions with activity (Claude Code). */
+  subagents?: number;
+  /** Cost the harness itself reported (API-equivalent; subscription plans are not billed this). */
+  costUsd?: number;
+  /** First to last transcript timestamp (summed across sessions). */
+  durationMs?: number;
+  /** Why some numbers are missing (fallback reader). */
+  partial?: string;
+}
+
+export interface AgentUsageRecord {
+  /** Harness runs recorded. */
+  spawns: number;
+  /** Harnesses those runs used (a spawn can override the configured one). */
+  harnesses?: string[];
+  /** Runs whose session stats were found. */
+  measured: number;
+  stats?: AgentSessionStats;
+  /** Why stats were missing for the other runs. */
+  gaps?: string[];
+}
+
+export interface RunUsageRecord {
+  computedAt: string;
+  /** The host agent's session over the run window (native roles and their subagents). */
+  host?: { name: string; stats?: AgentSessionStats; unavailable?: string };
+  /** External harness spawns summed per role across all PRs. */
+  spawns?: Partial<Record<SpawnRole, AgentUsageRecord>>;
 }
 
 export interface DiffScopeRecord {
@@ -386,6 +441,8 @@ export interface PrStateRecord {
   verifierHarness?: string;
   verifierModel?: string;
   verifierEffort?: string;
+  /** Session stats of external harness spawns for this PR, summed per role. */
+  usage?: Partial<Record<SpawnRole, AgentUsageRecord>>;
   harness?: string;
   model?: string;
   effort?: string;

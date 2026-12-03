@@ -190,6 +190,32 @@ Antigravity have no OS-level sandbox flag and run unsandboxed in every role.
 Claude Code does offer tool restrictions (`--disallowedTools`,
 `--permission-mode`), which the skill does not yet apply to its Verifier.
 
+### Session stats
+
+Reports end with **6. Agent Usage**: model responses, tool calls, tokens
+(uncached input, output, cache read, cache write) and models, read from each
+harness's own transcript. Nothing extra is sent to any model.
+
+- **External spawns** (`cli.ts spawn`): after every run, pass or fail, the
+  session the spawn recorded is read and summed into the PR's
+  `state.json` `usage.<role>` (`spawns`, `measured`, `stats`, `gaps`).
+  Claude reads `<CLAUDE_CONFIG_DIR>/projects/*/<session>.jsonl` and takes cost
+  from the `-p` result. Codex reads the thread's rollout. pi reads
+  `~/.pi/agent/sessions/*/*_<session>.jsonl`. Antigravity reads
+  `brain/<conversation>/.system_generated/logs/transcript_full.jsonl`.
+- **Native roles**: `report` reads the host session found by `init-run`
+  (`agents.<role>.host.sessionFile`) between the run's start and finish,
+  including Claude Code subagents. Native work is counted per run, not per
+  PR, and includes anything else done in that session during the run.
+- `report --finalize` stores the totals in `run.json` `usage`; earlier
+  reports compute them fresh.
+
+Formats change between releases, so readers skip lines they don't recognize.
+A missing or unreadable transcript is recorded as a gap and never fails a
+run. Fallbacks: the Claude `-p` result JSON (no tool-call count) and
+`codex exec --json` events, both marked `partial`. A reported cost
+(Claude `-p`, pi) is API-equivalent; subscription plans are not billed it.
+
 ## Live Monitor & Demo Mode
 
 Watch a real run in the terminal or browser (binds strictly to `127.0.0.1`):

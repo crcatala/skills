@@ -629,6 +629,18 @@
         return a && a.effort ? `${base} · ${a.effort}` : base;
       }
 
+      // Mirrors formatTokenCount / formatStatsLine in scripts/commands/report.ts.
+      function formatTokens(n) {
+        if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M`;
+        if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k`;
+        return String(n || 0);
+      }
+
+      function usageText(stats) {
+        if (!stats || !stats.tokens) return "";
+        return `${formatTokens(stats.tokens.total)} tok · ${stats.toolCalls} tools · ${stats.assistantMessages} msgs`;
+      }
+
       function formatElapsed(startedAt, finishedAt) {
         if (!startedAt) return "0s";
         const start = Date.parse(startedAt);
@@ -894,7 +906,11 @@
             return `${role}: ${agentLabel(a)}${version ? ` (${version})` : ""}`;
           })
           .join(" · ");
-        scopeLabel.textContent = [scopeText, agentText].filter(Boolean).join(" · ");
+        const hostUsage = detail.meta?.usage?.host?.stats;
+        const usageLabel = hostUsage
+          ? `usage: ${detail.meta.usage.host.name} ${usageText(hostUsage)}`
+          : "";
+        scopeLabel.textContent = [scopeText, agentText, usageLabel].filter(Boolean).join(" · ");
 
         const filtered = detail.prs.filter(matchesFilter);
         $("pr-count").textContent = `${filtered.length} / ${detail.prs.length}`;
@@ -981,6 +997,15 @@
               ),
               el("td", null, [
                 el("div", { textContent: harnessParts.join(" ") || "—" }),
+                ...["worker", "verifier"]
+                  .filter((role) => s.usage && s.usage[role] && s.usage[role].stats)
+                  .map((role) =>
+                    el("div", {
+                      className: "muted",
+                      style: "font-size:11px",
+                      textContent: `${role}: ${usageText(s.usage[role].stats)}`,
+                    })
+                  ),
                 verifierLabel
                   ? el("span", {
                       className: `badge ${verifierLabel.startsWith("APPROVE") ? "badge-ok" : "badge-warn"}`,

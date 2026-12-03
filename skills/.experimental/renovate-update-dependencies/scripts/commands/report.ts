@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative } from "node:path";
 import { getBoolFlag, getStringFlag, parseArgs, UsageError } from "../lib/args.ts";
 import { formatAgentLabel } from "../lib/harnesses.ts";
+import { collectHostStats, mergeStats } from "../lib/session-stats.ts";
 import {
   finishRun,
   listPrStates,
@@ -9,11 +10,16 @@ import {
   readDiscoveryResult,
   readRunMeta,
   readVerifierRecord,
+  setRunUsage,
 } from "../lib/state.ts";
 import type {
+  AgentSessionStats,
+  AgentUsageRecord,
   DiscoverResult,
   PrStateRecord,
   RunMeta,
+  RunUsageRecord,
+  SpawnRole,
   VerifierRecord,
 } from "../lib/types.ts";
 
@@ -236,6 +242,172 @@ export function formatRunAgents(meta: RunMeta | null): string | null {
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
+// ── Agent usage ──────────────────────────────────────────────────────────────
+
+const USAGE_ROLES: SpawnRole[] = ["worker", "verifier", "triage"];
+
+/**
+ * Session stats for the run: the host agent's own session over the run window
+ * (native roles and their subagents), plus external spawns summed per role.
+ */
+export function computeRunUsage(
+  meta: RunMeta,
+  states: PrStateRecord[],
+  now: Date,
+): RunUsageRecord {
+  const usage: RunUsageRecord = { computedAt: now.toISOString() };
+  const host = USAGE_ROLES.map((r) => meta.agents?.[r]).find((a) => a?.harness === "native")?.host;
+  if (host) {
+    const since = Date.parse(meta.startedAt);
+    const until = Date.parse(meta.finishedAt ?? now.toISOString());
+    const outcome = collectHostStats(host, {
+      ...(Number.isFinite(since) ? { since } : {}),
+      ...(Number.isFinite(until) ? { until } : {}),
+    });
+    usage.host = { name: host.name, ...("stats" in outcome ? { stats: outcome.stats } : { unavailable: outcome.unavailable }) };
+  }
+  const spawns: Partial<Record<SpawnRole, AgentUsageRecord>> = {};
+  for (const s of states) {
+    for (const role of USAGE_ROLES) {
+      const u = s.usage?.[role];
+      if (!u) continue;
+      const prev = spawns[role] ?? { spawns: 0, measured: 0 };
+      spawns[role] = {
+        spawns: prev.spawns + u.spawns,
+        measured: prev.measured + u.measured,
+        ...(prev.stats || u.stats
+          ? { stats: prev.stats && u.stats ? mergeStats(prev.stats, u.stats) : (prev.stats ?? u.stats) }
+          : {}),
+        ...(prev.gaps || u.gaps ? { gaps: [...new Set([...(prev.gaps ?? []), ...(u.gaps ?? [])])].slice(0, 5) } : {}),
+        ...(prev.harnesses || u.harnesses
+          ? { harnesses: [...new Set([...(prev.harnesses ?? []), ...(u.harnesses ?? [])])] }
+          : {}),
+      };
+    }
+  }
+  if (Object.keys(spawns).length > 0) usage.spawns = spawns;
+  return usage;
+}
+
+export function formatTokenCount(n: number): string {
+  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k`;
+  return String(n);
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** `1.2M tokens · 340 tool calls · 85 responses`. */
+export function formatStatsLine(stats: AgentSessionStats): string {
+  return `${formatTokenCount(stats.tokens.total)} tokens · ${plural(stats.toolCalls, "tool call")} · ${plural(stats.assistantMessages, "response")}`;
+}
+
+interface UsageRow {
+  agent: string;
+  sessions: string;
+  stats?: AgentSessionStats;
+  note: string;
+}
+
+function usageRows(meta: RunMeta | null): UsageRow[] {
+  const usage = meta?.usage;
+  if (!usage) return [];
+  const rows: UsageRow[] = [];
+  if (usage.host) {
+    const roles = USAGE_ROLES.filter((r) => meta?.agents?.[r]?.harness === "native");
+    const sub = usage.host.stats?.subagents;
+    rows.push({
+      agent: `${usage.host.name} (native: ${roles.join(", ")})`,
+      sessions: usage.host.stats ? `1${sub ? ` + ${sub} subagent${sub === 1 ? "" : "s"}` : ""}` : "—",
+      stats: usage.host.stats,
+      note: usage.host.unavailable ?? "host session during the run window",
+    });
+  }
+  for (const role of USAGE_ROLES) {
+    const u = usage.spawns?.[role];
+    if (!u) continue;
+    const harness = u.harnesses?.join("+") ?? meta?.agents?.[role]?.harness ?? "external";
+    const notes = [
+      u.measured < u.spawns ? `${u.spawns - u.measured} run(s) without stats: ${(u.gaps ?? []).join("; ")}` : "",
+      u.stats?.partial ?? "",
+    ].filter(Boolean);
+    rows.push({
+      agent: `${role} via ${harness}`,
+      sessions: `${u.measured}/${u.spawns}`,
+      stats: u.stats,
+      note: notes.join(" · ") || "—",
+    });
+  }
+  return rows;
+}
+
+function costNote(stats?: AgentSessionStats): string {
+  return stats?.costUsd !== undefined ? ` · reported cost $${stats.costUsd.toFixed(2)}` : "";
+}
+
+/** One-line summary for the report header, or null when nothing was measured. */
+export function formatRunUsageSummary(meta: RunMeta | null): string | null {
+  const rows = usageRows(meta).filter((r) => r.stats);
+  if (rows.length === 0) return null;
+  return rows
+    .map((r) => `${r.agent.replace(/ \(native.*\)$/, "")}: ${formatStatsLine(r.stats!)}`)
+    .join(" · ");
+}
+
+function renderUsageMarkdown(meta: RunMeta | null, entries: ReportPrEntry[]): string[] {
+  const rows = usageRows(meta);
+  const lines: string[] = ["## 6. Agent Usage", ""];
+  if (rows.length === 0) {
+    lines.push("No session stats recorded.", "");
+    return lines;
+  }
+  lines.push("| Agent | Sessions | Responses | Tool calls | Input | Output | Cache read | Cache write | Models | Notes |");
+  lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+  for (const r of rows) {
+    const s = r.stats;
+    lines.push(
+      `| ${escapeMdCell(r.agent)} | ${r.sessions} | ${s ? s.assistantMessages : "—"} | ${s ? s.toolCalls : "—"} | ${s ? formatTokenCount(s.tokens.input) : "—"} | ${s ? formatTokenCount(s.tokens.output) : "—"} | ${s ? formatTokenCount(s.tokens.cacheRead) : "—"} | ${s ? formatTokenCount(s.tokens.cacheWrite) : "—"} | ${escapeMdCell(s?.models.join(", ") || "—")} | ${escapeMdCell(r.note + costNote(s))} |`,
+    );
+  }
+  lines.push("");
+  const perPr = entries.filter((e) => e.state.usage && Object.keys(e.state.usage).length > 0);
+  if (perPr.length > 0) {
+    lines.push("| PR | Worker | Verifier |", "| --- | --- | --- |");
+    for (const e of perPr) {
+      const cell = (u?: AgentUsageRecord) =>
+        !u ? "—" : u.stats ? `${formatStatsLine(u.stats)} (${u.measured}/${u.spawns} runs)` : `no stats (${u.gaps?.[0] ?? "unknown"})`;
+      lines.push(`| ${formatPrLinkMd(e.state)} | ${escapeMdCell(cell(e.state.usage?.worker))} | ${escapeMdCell(cell(e.state.usage?.verifier))} |`);
+    }
+    lines.push("");
+  }
+  return lines;
+}
+
+function renderUsageHtml(meta: RunMeta | null, entries: ReportPrEntry[]): string {
+  const rows = usageRows(meta);
+  if (rows.length === 0) {
+    return '<section><h2>6. Agent Usage</h2><p class="muted">No session stats recorded.</p></section>';
+  }
+  const dash = '<span class="muted">—</span>';
+  const n = (s: AgentSessionStats | undefined, f: (s: AgentSessionStats) => string) => (s ? escapeHtml(f(s)) : dash);
+  const body = rows
+    .map(
+      (r) =>
+        `<tr><td>${escapeHtml(r.agent)}</td><td>${escapeHtml(r.sessions)}</td><td>${n(r.stats, (s) => String(s.assistantMessages))}</td><td>${n(r.stats, (s) => String(s.toolCalls))}</td><td>${n(r.stats, (s) => formatTokenCount(s.tokens.input))}</td><td>${n(r.stats, (s) => formatTokenCount(s.tokens.output))}</td><td>${n(r.stats, (s) => formatTokenCount(s.tokens.cacheRead))}</td><td>${n(r.stats, (s) => formatTokenCount(s.tokens.cacheWrite))}</td><td>${n(r.stats, (s) => s.models.join(", ") || "—")}</td><td>${escapeHtml(r.note + costNote(r.stats))}</td></tr>`,
+    )
+    .join("");
+  const perPr = entries.filter((e) => e.state.usage && Object.keys(e.state.usage).length > 0);
+  const cell = (u?: AgentUsageRecord) =>
+    !u ? dash : escapeHtml(u.stats ? `${formatStatsLine(u.stats)} (${u.measured}/${u.spawns} runs)` : `no stats (${u.gaps?.[0] ?? "unknown"})`);
+  const perPrHtml =
+    perPr.length === 0
+      ? ""
+      : `<table><thead><tr><th>PR</th><th>Worker</th><th>Verifier</th></tr></thead><tbody>${perPr
+          .map((e) => `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${cell(e.state.usage?.worker)}</td><td>${cell(e.state.usage?.verifier)}</td></tr>`)
+          .join("")}</tbody></table>`;
+  return `<section><h2>6. Agent Usage</h2><table><thead><tr><th>Agent</th><th>Sessions</th><th>Responses</th><th>Tool calls</th><th>Input</th><th>Output</th><th>Cache read</th><th>Cache write</th><th>Models</th><th>Notes</th></tr></thead><tbody>${body}</tbody></table>${perPrHtml}</section>`;
+}
+
 function collectPrEntries(runDir: string): ReportPrEntry[] {
   const states = listPrStates(runDir);
   return states.map((state) => {
@@ -430,6 +602,11 @@ export function renderReportMarkdown(
   if (agentsLine) {
     lines.push(">");
     lines.push(`> **Agents:** ${agentsLine}`);
+  }
+  const usageLine = formatRunUsageSummary(meta);
+  if (usageLine) {
+    lines.push(">");
+    lines.push(`> **Usage:** ${usageLine}`);
   }
   lines.push("");
 
@@ -681,6 +858,8 @@ export function renderReportMarkdown(
     lines.push("None.");
     lines.push("");
   }
+
+  lines.push(...renderUsageMarkdown(meta, entries));
 
   return `${lines.join("\n").trimEnd()}\n`;
 }
@@ -1030,6 +1209,7 @@ export function renderReportHtml(
     <h1>${escapeHtml(title)}</h1>
     <div class="meta">Mode: <code>${escapeHtml(meta?.mode ?? "unknown")}</code> · ${escapeHtml(scoreboard)}</div>
     ${formatRunAgents(meta) ? `<div class="meta">Agents: ${escapeHtml(formatRunAgents(meta) ?? "")}</div>` : ""}
+    ${formatRunUsageSummary(meta) ? `<div class="meta">Usage: ${escapeHtml(formatRunUsageSummary(meta) ?? "")}</div>` : ""}
     <section class="scoreboard" aria-label="Run scoreboard">
       <div class="stat"><span class="val">${counts.mergedTotal}</span><span class="lbl">Merged (${counts.mergedClean} clean, ${counts.migratedMerged} migrated)</span></div>
       ${counts.dryRunVerified > 0 ? `<div class="stat"><span class="val">${counts.dryRunVerified}</span><span class="lbl">Dry-Run Verified</span></div>` : ""}
@@ -1070,6 +1250,8 @@ export function renderReportHtml(
       <h2>5. Skipped, Red Base Branches &amp; Failed</h2>
       ${redBaseHtml}${scanErrHtml}${skippedHtml}${failedHtml}${inProgressHtml}${section5Empty}
     </section>
+
+    ${renderUsageHtml(meta, entries)}
   </main>
 </body>
 </html>
@@ -1094,6 +1276,9 @@ export function generateReport(options: {
 
   const discovery = readDiscoveryResult(options.runDir);
   const entries = collectPrEntries(options.runDir);
+  // Fresh on every report; persisted to run.json once the run is final.
+  const usage = computeRunUsage(meta, entries.map((e) => e.state), now);
+  meta = options.finalize ? (setRunUsage(options.runDir, usage) ?? { ...meta, usage }) : { ...meta, usage };
   const { counts, scoreboard } = computeCounts(entries, meta, now);
 
   const mdPath = options.outMd ?? join(options.runDir, "report.md");

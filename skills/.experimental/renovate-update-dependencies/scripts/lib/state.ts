@@ -23,6 +23,7 @@ import {
   type PrStateRecord,
   type RunEvent,
   type RunMeta,
+  type RunUsageRecord,
   type VerifierRecord,
 } from "./types.ts";
 
@@ -280,6 +281,18 @@ export function finishRun(runDir: string, now: Date = new Date()): RunMeta | nul
       runId: existing.runId,
       message: `Finished ${existing.mode} run`,
     });
+    return next;
+  });
+}
+
+/** Stores session stats in run.json (written by `report --finalize`). */
+export function setRunUsage(runDir: string, usage: RunUsageRecord): RunMeta | null {
+  const metaPath = join(runDir, "run.json");
+  return withFileLock(`${metaPath}.lock`, () => {
+    const existing = readRunMeta(runDir);
+    if (!existing) return null;
+    const next: RunMeta = { ...existing, usage };
+    writeJsonAtomic(metaPath, next);
     return next;
   });
 }

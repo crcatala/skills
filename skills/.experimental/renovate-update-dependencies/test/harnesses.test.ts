@@ -228,6 +228,9 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 echo '{"type":"thread.started","thread_id":"thr-codex-1"}'
+echo '{"type":"item.completed","item":{"type":"command_execution"}}'
+echo '{"type":"item.completed","item":{"type":"agent_message"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":800,"output_tokens":50}}'
 echo "streaming codex progress" >&2
 printf 'VERDICT: APPROVE\nHEAD_SHA: ${actualSha}\nSUMMARY: Codex verified all call sites.\n' > "$out"
 `,
@@ -243,7 +246,7 @@ stdin_bytes="$(wc -c | tr -d ' ')"
 echo "claude:\${stdin_bytes}" >> "${stdinLog}"
 echo "claude working" >&2
 cat <<'JSON'
-{"is_error":false,"result":"VERDICT: CHANGES_REQUESTED\\nHEAD_SHA: ${actualSha}\\nSUMMARY: Missing call site.\\n- [blocking] src/index.ts:12 — Unmigrated option\\n"}
+{"is_error":false,"num_turns":3,"total_cost_usd":0.25,"usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":300,"cache_creation_input_tokens":40},"result":"VERDICT: CHANGES_REQUESTED\\nHEAD_SHA: ${actualSha}\\nSUMMARY: Missing call site.\\n- [blocking] src/index.ts:12 — Unmigrated option\\n"}
 JSON
 `,
     );
@@ -254,6 +257,17 @@ JSON
       `#!/usr/bin/env bash
 stdin_bytes="$(wc -c | tr -d ' ')"
 echo "pi:\${stdin_bytes}" >> "${stdinLog}"
+sid=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--session-id" ]; then sid="$2"; shift 2; continue; fi
+  shift
+done
+dir="$HOME/.pi/agent/sessions/--wt--"
+mkdir -p "$dir"
+cat > "$dir/2026-12-02T00-00-00-000Z_\${sid}.jsonl" <<'JSONL'
+{"type":"session","version":3,"id":"s"}
+{"type":"message","timestamp":"2026-12-02T00:00:01.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-5-5","content":[{"type":"toolCall","id":"t1"}],"usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.01}}}}
+JSONL
 printf 'Worker finished migration via pi.\n'
 `,
     );
@@ -346,6 +360,21 @@ JSON
     assert.match(stdinText, /claude:163857/);
     assert.match(stdinText, /codex:163857/);
 
+    // Session stats: pi from its session file, claude from its result JSON
+    // (no transcript), codex from exec events (no rollout); summed per role.
+    const usage = readPrState(runDir, "acme/app", 1)?.usage;
+    assert.equal(piRes.usage && "stats" in piRes.usage ? piRes.usage.stats.source : undefined, "pi");
+    assert.equal(usage?.worker?.measured, 1);
+    assert.equal(usage?.worker?.stats?.toolCalls, 1);
+    assert.deepEqual(usage?.worker?.stats?.models, ["anthropic/claude-sonnet-5-5"]);
+    assert.equal(usage?.verifier?.spawns, 2);
+    assert.equal(usage?.verifier?.measured, 2);
+    assert.equal(usage?.verifier?.stats?.source, "mixed");
+    // claude 10+20+300+40 = 370; codex (1000-800)+50+800 = 1050
+    assert.equal(usage?.verifier?.stats?.tokens.total, 1420);
+    assert.equal(usage?.verifier?.stats?.toolCalls, 1);
+    assert.equal(usage?.verifier?.stats?.costUsd, 0.25);
+
     // Verifier on antigravity -> APPROVE
     const agyRes = await runSpawn({
       role: "verifier",
@@ -361,6 +390,13 @@ JSON
     assert.equal(agyRes.ok, true, agyRes.error);
     assert.equal(agyRes.sessionId, "conv-agy-1");
     assert.equal(agyRes.verifier?.verdict, "APPROVE");
+    // No transcript on disk: the run still succeeds, with the gap recorded.
+    assert.deepEqual(readPrState(runDir, "acme/app", 2)?.usage?.verifier, {
+      spawns: 1,
+      harnesses: ["antigravity"],
+      measured: 0,
+      gaps: ["Antigravity transcript not found"],
+    });
 
     // Oversized arg on antigravity returns ok: false cleanly instead of throwing E2BIG
     const agyBig = await runSpawn({

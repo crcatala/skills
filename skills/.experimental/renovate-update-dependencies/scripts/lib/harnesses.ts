@@ -89,6 +89,8 @@ export interface SpawnHarnessResult {
   /** Configured settings the CLI accepted but silently ignored (e.g. unknown effort). */
   warnings?: string[];
   outputText: string;
+  /** Raw stdout, kept for session-stats fallbacks (Claude result JSON, Codex exec events). */
+  stdout?: string;
   logFile: string;
   outputFile?: string;
   error?: string;
@@ -1024,6 +1026,7 @@ export async function invokeHarness(
     ...(resolvedModels ? { resolvedModels } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
     outputText,
+    stdout: execRes.stdout,
     logFile: options.logFile,
     ...(options.outputFile ? { outputFile: options.outputFile } : {}),
     ...(error ? { error } : {}),

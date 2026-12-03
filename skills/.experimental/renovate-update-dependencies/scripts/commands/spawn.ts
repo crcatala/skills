@@ -19,6 +19,7 @@ import {
 } from "../lib/harnesses.ts";
 import { checkAgentSpec, type AgentCheckResult } from "../lib/preflight.ts";
 import { isFullCommitSha, parseVerifierOutput } from "../lib/security.ts";
+import { addSpawnUsage, collectSpawnStats, type StatsOutcome } from "../lib/session-stats.ts";
 import {
   prDirPath,
   readPrState,
@@ -117,6 +118,31 @@ export interface RunSpawnOptions {
   checkTimeoutMs?: number;
 }
 
+/**
+ * Reads the spawn's session stats and adds them to the PR's `usage[role]`.
+ * Never throws: stats are informational.
+ */
+function recordSpawnUsage(
+  options: RunSpawnOptions,
+  harness: string,
+  sessionId: string | undefined,
+  stdout: string | undefined,
+  env: NodeJS.ProcessEnv,
+): StatsOutcome {
+  const outcome = collectSpawnStats(harness, sessionId, stdout, { env });
+  if (options.runDir && options.repo && options.prNumber !== undefined) {
+    try {
+      const prev = readPrState(options.runDir, options.repo, options.prNumber)?.usage ?? {};
+      upsertPrState(options.runDir, options.repo, options.prNumber, {
+        usage: { ...prev, [options.role]: addSpawnUsage(prev[options.role], outcome, harness) },
+      });
+    } catch {
+      // A state write failure here must not fail the spawn.
+    }
+  }
+  return outcome;
+}
+
 export async function runSpawn(options: RunSpawnOptions): Promise<{
   ok: boolean;
   role: SpawnRole;
@@ -129,6 +155,8 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
   sessionId?: string;
   resolvedModels?: string[];
   warnings?: string[];
+  /** This run's session stats, or why they are missing. */
+  usage?: StatsOutcome;
   logFile: string;
   outputFile?: string;
   verifier?: VerifierRecord;
@@ -210,6 +238,9 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
     checkTimeoutMs: options.checkTimeoutMs,
   });
 
+  // Session stats count even when the run failed: the tokens were spent.
+  const usage = recordSpawnUsage(options, spec.harness, res.sessionId, res.stdout, env);
+
   if (!res.ok) {
     return {
       ok: false,
@@ -223,6 +254,7 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
       sessionId: res.sessionId,
       ...(res.resolvedModels ? { resolvedModels: res.resolvedModels } : {}),
       ...(res.warnings ? { warnings: res.warnings } : {}),
+      usage,
       logFile: res.logFile,
       outputFile: res.outputFile,
       error: res.error,
@@ -248,6 +280,7 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
       timedOut: false,
       durationMs: res.durationMs,
       sessionId: res.sessionId,
+      usage,
       logFile: res.logFile,
       outputFile: res.outputFile,
       error,
@@ -344,6 +377,7 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
     sessionId: res.sessionId,
     ...(res.resolvedModels ? { resolvedModels: res.resolvedModels } : {}),
     ...(res.warnings ? { warnings: res.warnings } : {}),
+    usage,
     logFile: res.logFile,
     outputFile: res.outputFile,
     ...(verifier ? { verifier } : {}),
