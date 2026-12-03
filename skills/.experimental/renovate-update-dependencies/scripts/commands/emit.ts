@@ -15,19 +15,26 @@ import {
   isValidPrPhase,
   prDirPath,
   recordLocalHold,
+  readPrState,
+  readRunMeta,
   upsertPrState,
   verifierMdPath,
   writeVerifierRecord,
 } from "../lib/state.ts";
 import {
   VALID_PR_PHASES,
+  type PrPhase,
   type PrPriority,
   type PrStateRecord,
   type PrTrack,
+  type RunMeta,
   type SkipReason,
   type VerifierRecord,
   type VerifierVerdict,
 } from "../lib/types.ts";
+
+/** Phases a PR can reach before any worker runs; they don't name a model. */
+const PRE_WORKER_PHASES: ReadonlySet<PrPhase> = new Set<PrPhase>(["queued", "preflight", "skipped"]);
 
 export async function cliEmit(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
@@ -129,12 +136,44 @@ export async function cliEmit(argv: string[]): Promise<void> {
   if (edited !== undefined) patch.edited = edited;
   const ciState = getStringFlag(flags, "ci-state") as PrStateRecord["ciState"];
   if (ciState !== undefined) patch.ciState = ciState;
+  // A native role without explicit settings inherits the host agent's model and
+  // effort recorded in run.json, so per-PR labels name the model actually used.
+  // run.json is read lazily and never fails a heartbeat.
+  let runAgentsCache: RunMeta["agents"] | null | undefined;
+  const runAgents = (): RunMeta["agents"] | undefined => {
+    if (runAgentsCache === undefined) {
+      try {
+        runAgentsCache = readRunMeta(runDir)?.agents ?? null;
+      } catch {
+        runAgentsCache = null;
+      }
+    }
+    return runAgentsCache ?? undefined;
+  };
   const harness = getStringFlag(flags, "harness");
   if (harness !== undefined) patch.harness = harness;
   const model = getStringFlag(flags, "model");
   if (model !== undefined) patch.model = model;
   const effort = getStringFlag(flags, "effort");
   if (effort !== undefined) patch.effort = effort;
+  if ((model === undefined || effort === undefined) && (harness ?? "native") === "native") {
+    // Inherit only into fields the PR does not have yet, so a model or effort
+    // set by an earlier emit is never replaced by the run default. The native
+    // worker dispatch emits without --harness, so an unset harness counts as
+    // native when the run's worker is native, once a worker has started.
+    const existing = readPrState(runDir, repo, prNumber);
+    const recordedHarness = harness ?? existing?.harness;
+    const workerStarted = recordedHarness !== undefined || !PRE_WORKER_PHASES.has(phase);
+    const worker = runAgents()?.worker;
+    if (
+      workerStarted &&
+      (recordedHarness ?? "native") === "native" &&
+      worker?.harness === "native"
+    ) {
+      if (model === undefined && !existing?.model && worker.model) patch.model = worker.model;
+      if (effort === undefined && !existing?.effort && worker.effort) patch.effort = worker.effort;
+    }
+  }
   const message = getStringFlag(flags, "message");
   if (message !== undefined) patch.message = message;
   const holdReason = getStringFlag(flags, "hold-reason");
@@ -209,8 +248,10 @@ export async function cliEmit(argv: string[]): Promise<void> {
     }
 
     const verifierHarness = getStringFlag(flags, "verifier-harness") ?? "native";
-    const verifierModel = getStringFlag(flags, "verifier-model");
-    const verifierEffort = getStringFlag(flags, "verifier-effort");
+    const runVerifier = verifierHarness === "native" ? runAgents()?.verifier : undefined;
+    const nativeVerifier = runVerifier?.harness === "native" ? runVerifier : undefined;
+    const verifierModel = getStringFlag(flags, "verifier-model") ?? nativeVerifier?.model;
+    const verifierEffort = getStringFlag(flags, "verifier-effort") ?? nativeVerifier?.effort;
 
     verifierRecord = {
       verdict: parsed.verdict,

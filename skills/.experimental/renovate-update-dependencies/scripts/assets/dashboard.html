@@ -622,7 +622,10 @@
       function agentLabel(a) {
         const harness = (a && a.harness) || "native";
         const model = a && a.model ? a.model : harness === "native" ? "" : "cli default";
-        const base = model ? `${harness}/${model}` : harness;
+        const hostName = a && a.host && a.host.name;
+        const shown =
+          harness === "native" && hostName && hostName !== "unknown" ? `${hostName} (native)` : harness;
+        const base = model ? `${shown}/${model}` : shown;
         return a && a.effort ? `${base} · ${a.effort}` : base;
       }
 
@@ -885,7 +888,11 @@
         const agents = detail.meta?.agents || {};
         const agentText = ["worker", "verifier"]
           .filter((role) => agents[role])
-          .map((role) => `${role}: ${agentLabel(agents[role])}`)
+          .map((role) => {
+            const a = agents[role];
+            const version = a.cliVersion || (a.host && a.host.version ? `v${a.host.version}` : "");
+            return `${role}: ${agentLabel(a)}${version ? ` (${version})` : ""}`;
+          })
           .join(" · ");
         scopeLabel.textContent = [scopeText, agentText].filter(Boolean).join(" · ");
 

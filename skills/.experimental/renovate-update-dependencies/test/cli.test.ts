@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { NO_HOST_ENV } from "./host-env.ts";
 
 const cliPath = fileURLToPath(new URL("../scripts/cli.ts", import.meta.url));
 
@@ -18,10 +19,11 @@ after(() => {
   for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
 });
 
+
 function runCli(args: string[], env: Record<string, string> = {}, cwd?: string) {
   return spawnSync(process.execPath, [cliPath, ...args], {
     encoding: "utf8",
-    env: { ...process.env, ...env },
+    env: { ...process.env, ...NO_HOST_ENV, ...env },
     cwd,
   });
 }

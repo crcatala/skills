@@ -29,6 +29,7 @@ import {
   probeCachePath,
 } from "../scripts/lib/preflight.ts";
 import { initRun, readPrState, readVerifierRecord } from "../scripts/lib/state.ts";
+import { NO_HOST_ENV } from "./host-env.ts";
 
 const cliPath = fileURLToPath(new URL("../scripts/cli.ts", import.meta.url));
 
@@ -546,11 +547,12 @@ describe("preflightRunAgents", () => {
   });
 });
 
+
 describe("init-run agent preflight (CLI)", () => {
   function runCli(args: string[], env: NodeJS.ProcessEnv) {
     return spawnSync(process.execPath, [cliPath, ...args], {
       encoding: "utf8",
-      env: { ...process.env, ...env, GIT_CONFIG_GLOBAL: "/dev/null" },
+      env: { ...process.env, ...NO_HOST_ENV, ...env, GIT_CONFIG_GLOBAL: "/dev/null" },
       cwd: tmpdir(),
     });
   }

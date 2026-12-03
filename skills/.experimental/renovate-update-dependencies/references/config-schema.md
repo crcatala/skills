@@ -160,9 +160,29 @@ Each run's `run.json` records the resolved `agents` (`harness`, `model`,
 `resolvedModels` that actually served the probe). Per-PR `state.json` records
 `harness`/`model`/`effort` and `verifierHarness`/`verifierModel`/`verifierEffort`;
 `verifier.json` records the Verifier's `harness`, `model`, `effort`, and
-`resolvedModels`. Native roles record a model or effort only when the
-orchestrator passes them to `emit` (`--model`/`--effort`,
-`--verifier-model`/`--verifier-effort`).
+`resolvedModels`.
+
+Native roles record the host agent in `agents.<role>.host` (`name`, `version`,
+`sessionId`, `sessionFile`, and where `model`/`effort` came from:
+`config`, `env`, `session`, or `declared`). Detection is best-effort and never
+fails a run:
+
+| Host | Identified by | Model | Effort | Version |
+|------|---------------|-------|--------|---------|
+| Claude Code | `CLAUDECODE=1` / `AI_AGENT` | latest assistant message in `<CLAUDE_CONFIG_DIR>/projects/*/<CLAUDE_CODE_SESSION_ID>.jsonl` | `CLAUDE_EFFORT` | `AI_AGENT` |
+| Codex | `CODEX_THREAD_ID` | latest `turn_context` in the rollout under `$CODEX_HOME/sessions` | same | rollout `session_meta.cli_version` |
+| pi | `PI_CODING_AGENT` / `AI_AGENT=pi` | `PI_PROVIDER`/`PI_MODEL`, else `PI_SESSION_FILE` | `PI_REASONING_LEVEL`, else session file | — |
+| other | `AI_AGENT` | `--host-model` | `--host-effort` | `AI_AGENT` |
+
+A model or effort pinned in the role config wins; `--host-model` /
+`--host-effort` on `init-run` fill only what detection missed (shown as
+"self-reported" in reports). When the run's worker is native, an `emit` for a
+native PR (`--harness native`, or no harness recorded once a worker has
+started) without `--model`/`--effort` fills in the run's worker model and
+effort, but only where the PR has none yet, so an explicit `--model` from an
+earlier emit is kept. A native `--verifier-verdict` likewise inherits the
+run's verifier settings. Per-PR labels therefore name the model too; the TUI
+and web dashboard headers name the host agent and its version.
 
 A `codex` Verifier (and every probe) runs with `--sandbox read-only`; Codex
 workers keep full access so they can edit and run installs. Claude, pi, and

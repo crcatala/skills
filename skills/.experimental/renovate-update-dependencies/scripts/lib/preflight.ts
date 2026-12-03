@@ -13,7 +13,14 @@ import {
 } from "./harnesses.ts";
 import { buildScrubbedEnv } from "./security.ts";
 import { withFileLock, writeJsonAtomic } from "./state.ts";
-import type { AgentRoleConfig, HarnessName, RunAgentRecord, SpawnRole } from "./types.ts";
+import type { HostAgentInfo } from "./host.ts";
+import type {
+  AgentRoleConfig,
+  HarnessName,
+  RunAgentRecord,
+  RunHostRecord,
+  SpawnRole,
+} from "./types.ts";
 
 /**
  * Agent preflight in two layers:
@@ -521,6 +528,24 @@ export async function checkAgentSpec(
 
 const ALL_ROLES: SpawnRole[] = ["worker", "verifier", "triage"];
 
+/** The `host` provenance recorded on a native role in run.json. */
+function hostRecord(
+  host: HostAgentInfo,
+  configModel: string | undefined,
+  configEffort: string | undefined,
+): RunHostRecord {
+  const modelSource = configModel ? "config" : host.model ? host.modelSource : undefined;
+  const effortSource = configEffort ? "config" : host.effort ? host.effortSource : undefined;
+  return {
+    name: host.name,
+    ...(host.version ? { version: host.version } : {}),
+    ...(host.sessionId ? { sessionId: host.sessionId } : {}),
+    ...(host.sessionFile ? { sessionFile: host.sessionFile } : {}),
+    ...(modelSource ? { modelSource } : {}),
+    ...(effortSource ? { effortSource } : {}),
+  };
+}
+
 /**
  * Resolves every agent role for a new run and returns the provenance records
  * `init-run` stores in `run.json`. Roles with identical specs share one check.
@@ -535,6 +560,8 @@ export async function preflightRunAgents(options: {
   now?: Date;
   probeTimeoutMs?: number;
   checkTimeoutMs?: number;
+  /** The host agent, recorded on `native` roles (see `scripts/lib/host.ts`). */
+  host?: HostAgentInfo;
 }): Promise<{
   ok: boolean;
   agents: Partial<Record<SpawnRole, RunAgentRecord>>;
@@ -577,10 +604,14 @@ export async function preflightRunAgents(options: {
   for (const { role, roleCfg, spec, result: r } of resolved) {
     results[role] = r;
     if (options.enforce && !r.ready) ok = false;
-    const model = spec?.model ?? roleCfg.model;
-    const effort = spec?.effort ?? roleCfg.effort;
+    const configModel = spec?.model ?? roleCfg.model;
+    const configEffort = spec?.effort ?? roleCfg.effort;
+    const harness = spec?.harness ?? roleCfg.harness;
+    const host = harness === "native" ? options.host : undefined;
+    const model = configModel ?? host?.model;
+    const effort = configEffort ?? host?.effort;
     agents[role] = {
-      harness: spec?.harness ?? roleCfg.harness,
+      harness,
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
       ...(r.cliPath ? { cliPath: r.cliPath } : {}),
@@ -589,6 +620,7 @@ export async function preflightRunAgents(options: {
       ...(r.probedAt ? { probedAt: r.probedAt } : {}),
       ...(r.problem && !r.ready ? { problem: r.problem } : {}),
       ...(r.resolvedModels ? { resolvedModels: r.resolvedModels } : {}),
+      ...(host ? { host: hostRecord(host, configModel, configEffort) } : {}),
     };
   }
   return { ok, agents, results };

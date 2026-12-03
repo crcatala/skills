@@ -105,8 +105,14 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
    URL if `monitor.auto_launch: "web"` started one):
 
    ```bash
-   node {baseDir}/scripts/cli.ts init-run --mode <plan-only|dry-run|pr-only|autonomous> [--repos <a,b> | --owner <owner>]
+   node {baseDir}/scripts/cli.ts init-run --mode <plan-only|dry-run|pr-only|autonomous> [--repos <a,b> | --owner <owner>] \
+     [--host-model <your model id>] [--host-effort <your effort level>]
    ```
+
+   Pass `--host-model` / `--host-effort` with your own model and reasoning
+   effort when you know them. `init-run` reads the host agent (Claude Code,
+   Codex, pi) from its environment and session file, and your values fill only
+   what it could not find.
 
    `init-run` preflights external agent roles: free checks every run (CLI,
    sign-in, model/effort where the CLI can list them), plus one tiny live

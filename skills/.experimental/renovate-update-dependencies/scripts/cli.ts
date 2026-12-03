@@ -20,6 +20,7 @@ import { cliMonitor } from "./commands/monitor.ts";
 import { cliReport } from "./commands/report.ts";
 import { cliSafeMerge } from "./commands/safe-merge.ts";
 import { cliSpawn } from "./commands/spawn.ts";
+import { detectHostAgent } from "./lib/host.ts";
 import { preflightRunAgents } from "./lib/preflight.ts";
 import { cliWorkspace } from "./commands/workspace.ts";
 import type { ExecutionMode } from "./lib/types.ts";
@@ -267,12 +268,12 @@ async function cliInitRun(argv: string[]): Promise<void> {
       "help",
     ],
     multiFlags: ["repos"],
-    valueFlags: ["owner", "mode", "config", "state-root"],
+    valueFlags: ["owner", "mode", "config", "state-root", "host-model", "host-effort"],
   });
   if (getBoolFlag(flags, "help")) {
     console.log(
       [
-        "Usage: cli.ts init-run [--repos <a,b>] [--owner <owner>] [--mode <plan-only|dry-run|pr-only|autonomous>] [--config <path>] [--state-root <path>] [--no-auto-launch] [--skip-preflight | --fresh-preflight]",
+        "Usage: cli.ts init-run [--repos <a,b>] [--owner <owner>] [--mode <plan-only|dry-run|pr-only|autonomous>] [--config <path>] [--state-root <path>] [--no-auto-launch] [--skip-preflight | --fresh-preflight] [--host-model <id>] [--host-effort <level>]",
         "",
         "Agent preflight (external harnesses only): free checks every run (CLI installed,",
         "signed in, model/effort valid where the CLI can list them), plus one tiny live",
@@ -280,6 +281,11 @@ async function cliInitRun(argv: string[]): Promise<void> {
         "version passed a live request in the last 7 days. Outside plan-only, no run is",
         "created if any check fails. --fresh-preflight ignores the cache;",
         "--skip-preflight runs only the free checks. Settings go to run.json `agents`.",
+        "",
+        "Native roles record the host agent (Claude Code, Codex, pi, ...) with its",
+        "version, model and effort, read from its environment and session file.",
+        "--host-model / --host-effort state your own model and effort; they fill",
+        "only what detection could not find.",
       ].join("\n"),
     );
     return;
@@ -314,6 +320,12 @@ async function cliInitRun(argv: string[]): Promise<void> {
     agents: cfg.agents,
     live: planOnly || skipLive ? "never" : freshLive ? "always" : "cached",
     enforce: !planOnly,
+    host: detectHostAgent({
+      declared: {
+        model: getStringFlag(flags, "host-model"),
+        effort: getStringFlag(flags, "host-effort"),
+      },
+    }),
   });
   if (!preflight.ok) {
     console.log(
