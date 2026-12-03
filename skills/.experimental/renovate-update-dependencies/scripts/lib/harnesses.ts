@@ -84,11 +84,19 @@ export interface SpawnHarnessResult {
   timedOut: boolean;
   durationMs: number;
   sessionId?: string;
+  /**
+   * True once a harness process was started (even if it then failed or timed
+   * out); false for `native`, setup problems and spawn errors. Only launched
+   * runs spend tokens, so only they are counted in session stats.
+   */
+  launched: boolean;
   /** Models the CLI reported actually serving the run (Claude only today). */
   resolvedModels?: string[];
   /** Configured settings the CLI accepted but silently ignored (e.g. unknown effort). */
   warnings?: string[];
   outputText: string;
+  /** Raw stdout, kept for session-stats fallbacks (Claude result JSON, Codex exec events). */
+  stdout?: string;
   logFile: string;
   outputFile?: string;
   error?: string;
@@ -628,6 +636,28 @@ export async function probeHarness(
 }
 
 /**
+ * The session id a run can be found by, from what is known before launch
+ * (the `--session-id` given to Claude and pi) or from stdout (Codex
+ * `thread.started`). Antigravity reports its id only in the final result.
+ */
+function knownSessionId(harness: HarnessName, launchId: string, stdout: string): string | undefined {
+  if (harness === "claude") return launchId;
+  if (harness === "pi") return `renovate-deps-${launchId}`;
+  if (harness !== "codex") return undefined;
+  for (const line of stdout.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      const evt = JSON.parse(trimmed) as { type?: string; thread_id?: string };
+      if (evt.type === "thread.started" && evt.thread_id) return evt.thread_id;
+    } catch {
+      // Ignore non-JSON log lines.
+    }
+  }
+  return undefined;
+}
+
+/**
  * Invokes an external headless CLI harness (`codex`, `claude`, `pi`, `antigravity`),
  * streaming stdout/stderr live into `logFile`, enforcing `timeoutMs`, scrubbing
  * repo/registry credentials and Claude nested-session markers, and extracting
@@ -652,6 +682,7 @@ export async function invokeHarness(
       outputText: "",
       logFile: options.logFile,
       outputFile: options.outputFile,
+      launched: false,
       error:
         "Harness is configured as 'native'. Dispatch via the host agent's native subagent/delegation tool instead of `cli.ts spawn`.",
     };
@@ -674,6 +705,7 @@ export async function invokeHarness(
       outputText: "",
       logFile: options.logFile,
       outputFile: options.outputFile,
+      launched: false,
       error: `setup needed: ${readiness.problem ?? `${spec.harness} CLI unavailable`}`,
     };
   }
@@ -887,11 +919,15 @@ export async function invokeHarness(
       outputText: "",
       logFile: options.logFile,
       outputFile: options.outputFile,
+      launched: false,
       error: `Failed to spawn ${spec.harness}: ${execRes.spawnError} (see ${options.logFile})`,
     };
   }
 
   if (execRes.timedOut) {
+    // The session id and stdout let session stats count the tokens a run
+    // spent before it was stopped.
+    const timedOutSessionId = knownSessionId(spec.harness, sessionId, execRes.stdout);
     return {
       ok: false,
       harness: spec.harness,
@@ -901,7 +937,10 @@ export async function invokeHarness(
       exitCode: 124,
       timedOut: true,
       durationMs,
+      ...(timedOutSessionId ? { sessionId: timedOutSessionId } : {}),
+      launched: true,
       outputText: "",
+      stdout: execRes.stdout,
       logFile: options.logFile,
       outputFile: options.outputFile,
       error: `${spec.harness} timed out after ${Math.round(timeoutMs / 1000)}s (see ${options.logFile})`,
@@ -916,19 +955,7 @@ export async function invokeHarness(
   const warnings = detectIgnoredSettings(spec.harness, execRes.stderr);
 
   if (spec.harness === "codex") {
-    for (const line of execRes.stdout.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith("{")) continue;
-      try {
-        const evt = JSON.parse(trimmed) as { type?: string; thread_id?: string };
-        if (evt.type === "thread.started" && evt.thread_id) {
-          resolvedSessionId = evt.thread_id;
-          break;
-        }
-      } catch {
-        // Ignore non-JSON log lines.
-      }
-    }
+    resolvedSessionId = knownSessionId("codex", sessionId, execRes.stdout);
     if (codexOutPath && existsSync(codexOutPath)) {
       outputText = readFileSync(codexOutPath, "utf8");
     }
@@ -938,7 +965,7 @@ export async function invokeHarness(
       error = `codex exited ${execRes.exitCode}${detail ? `: ${detail}` : ""} (see ${options.logFile})`;
     }
   } else if (spec.harness === "claude") {
-    resolvedSessionId = sessionId;
+    resolvedSessionId = knownSessionId("claude", sessionId, execRes.stdout);
     let parsed:
       | {
           is_error?: boolean;
@@ -968,7 +995,7 @@ export async function invokeHarness(
       outputText = parsed.result ?? "";
     }
   } else if (spec.harness === "pi") {
-    resolvedSessionId = `renovate-deps-${sessionId}`;
+    resolvedSessionId = knownSessionId("pi", sessionId, execRes.stdout);
     outputText = execRes.stdout;
     if (execRes.exitCode !== 0) {
       const detail = lastMeaningfulLine(execRes.stderr) ?? lastMeaningfulLine(execRes.stdout);
@@ -1021,9 +1048,11 @@ export async function invokeHarness(
     timedOut: false,
     durationMs,
     ...(resolvedSessionId ? { sessionId: resolvedSessionId } : {}),
+    launched: true,
     ...(resolvedModels ? { resolvedModels } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
     outputText,
+    stdout: execRes.stdout,
     logFile: options.logFile,
     ...(options.outputFile ? { outputFile: options.outputFile } : {}),
     ...(error ? { error } : {}),
