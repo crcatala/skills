@@ -390,8 +390,37 @@ describe("cli.ts", () => {
     assert.match(fromConfig.stdout, /Verifier: +claude \/ claude-opus-5-5; guarded/);
     assert.match(
       fromConfig.stdout,
-      /Comments: +acme\/game: all, screenshots attached; acme\/api: none \(github\.post_comments: never\)/,
+      /Comments: +acme\/game: all, screenshots attached; acme\/api: never\n/,
     );
+
+    // Repeated --repos accumulate, like init-run; settings that agree collapse to one line.
+    writeFileSync(
+      join(cfgDir, "config.json"),
+      JSON.stringify({
+        github: { post_comments: "all" },
+        scope: { include_repos: ["game*"] },
+        repos: { "acme/api": { merge_strategy: "rebase" } },
+      }),
+    );
+    const repeated = runCli(["config", "summary", "--repos", "acme/game", "--repos", "acme/api"], ghEnv, outside);
+    assert.equal(repeated.status, 0, repeated.stderr);
+    assert.match(repeated.stdout, /Scope: +acme\/game, acme\/api/);
+    // dry-run (the default here) never posts, whatever post_comments says.
+    assert.match(repeated.stdout, /Comments: +none: dry-run never posts \(post_comments: all, no screenshots\)/);
+    // Per-repo overrides show per repo.
+    assert.match(
+      repeated.stdout,
+      /Merge: +acme\/game: squash; agent never edits \.github\/workflows\/\*\*; acme\/api: rebase;/,
+    );
+    const owner = runCli(["config", "summary", "--owner", "acme"], ghEnv, outside);
+    assert.match(owner.stdout, /every repo of acme with open Renovate PRs \(only game\*\)/);
+
+    // A required sandbox the verifier can't have blocks a real run, but not plan-only.
+    writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ policy: { verifier_sandbox: "required" } }));
+    const blocked = runCli(["config", "summary", "--repo", "acme/api", "--json"], ghEnv, outside);
+    assert.match((JSON.parse(blocked.stdout) as { verifierIsolation: string }).verifierIsolation, /preflight will fail/);
+    const planned = runCli(["config", "summary", "--repo", "acme/api", "--plan-only", "--json"], ghEnv, outside);
+    assert.match((JSON.parse(planned.stdout) as { verifierIsolation: string }).verifierIsolation, /plan-only runs no Verifier/);
 
     const json = runCli(["config", "summary", "--owner", "acme", "--mode", "autonomous", "--json"], ghEnv, outside);
     assert.equal(json.status, 0, json.stderr);

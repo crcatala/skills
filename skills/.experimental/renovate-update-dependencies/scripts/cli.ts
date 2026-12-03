@@ -228,7 +228,8 @@ function printRootHelp(): void {
 async function cliConfig(argv: string[]): Promise<void> {
   const { positionals, flags } = parseArgs(argv, {
     booleanFlags: ["help", "all", "json", "plan-only", "dry-run"],
-    valueFlags: ["repo", "repos", "owner", "mode", "config"],
+    multiFlags: ["repos"],
+    valueFlags: ["repo", "owner", "mode", "config"],
   });
   if (getBoolFlag(flags, "help")) {
     console.log(
@@ -250,16 +251,15 @@ async function cliConfig(argv: string[]): Promise<void> {
   }
   const detected = await detectRepoFromCwd(process.cwd());
   if (sub === "summary") {
-    const repos = [
-      ...(getStringFlag(flags, "repo") ? [getStringFlag(flags, "repo") as string] : []),
-      ...(getStringFlag(flags, "repos") ?? "").split(",").map((r) => r.trim()).filter(Boolean),
-    ];
+    // Parsed like init-run: repeatable, comma-separated.
+    const repos = Array.from(
+      new Set([...(getStringFlag(flags, "repo") ? [getStringFlag(flags, "repo") as string] : []), ...getListFlag(flags, "repos")]),
+    );
     const mode = getBoolFlag(flags, "plan-only")
       ? "plan-only"
       : getBoolFlag(flags, "dry-run")
         ? "dry-run"
         : (getStringFlag(flags, "mode") as ExecutionMode | undefined);
-    const target = repos.length === 1 ? repos[0] : repos.length === 0 ? detected?.repo : undefined;
     const summary = await buildRunSummary({
       scope: {
         repos,
@@ -269,7 +269,7 @@ async function cliConfig(argv: string[]): Promise<void> {
       },
       mode,
       configPath: getStringFlag(flags, "config"),
-      repoRoot: target ? repoRootForTarget(detected, target) : undefined,
+      repoRootFor: (repo) => repoRootForTarget(detected, repo),
     });
     console.log(getBoolFlag(flags, "json") ? JSON.stringify(summary, null, 2) : formatRunSummary(summary));
     return;

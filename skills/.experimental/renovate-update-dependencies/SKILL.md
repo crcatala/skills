@@ -52,7 +52,11 @@ Decide from the invocation text before anything else:
   question tool if it has one: **start as shown**, or switch to another mode
   (list the other three, each with its one-line effect from the summary), or
   change the scope (free text). If the summary's scope is `none`, ask for the
-  scope instead. Start only after the answer, applying it as invocation flags.
+  scope instead. If the answer changes the mode or scope, run `config summary`
+  again with those flags (for example `--mode pr-only --repo owner/repo`),
+  show it, and ask once more, since another repo can have other settings.
+  Start only when the user has seen the summary for exactly the run you will
+  start, applying the answer as invocation flags.
 - **Anything else** (a mode, a scope flag, `--recheck`, or notes): start
   straight away as described below. Don't ask for confirmation.
 
