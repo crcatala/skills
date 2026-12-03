@@ -1344,6 +1344,33 @@ function hasNonRenovateCommit(
   });
 }
 
+/**
+ * How many commits at the tip of the PR are not Renovate's: the PR's commits
+ * after the leading run of Renovate-authored ones, by GitHub-verified login.
+ * Returns the count and the PR head GitHub reports.
+ */
+export async function countPriorNonRenovateCommits(
+  repo: string,
+  prNumber: number,
+  runner: CommandRunner = defaultCommandRunner,
+): Promise<{ priorCommits: number; headSha: string }> {
+  const args = ["api", `repos/${repo}/pulls/${prNumber}/commits`, "--paginate", "--jq", '.[] | [.sha, (.author.login // "")] | @tsv'];
+  const res = await runner("gh", args);
+  assertCommandOk("gh", args, res);
+  const commits = res.stdout
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      const [sha, login = ""] = l.split("\t");
+      return { sha, login: login.toLowerCase() };
+    });
+  if (commits.length === 0) throw new Error(`No commits listed for ${repo}#${prNumber}`);
+  let leading = 0;
+  while (leading < commits.length && RENOVATE_AUTHORS.has(commits[leading].login)) leading += 1;
+  return { priorCommits: commits.length - leading, headSha: commits[commits.length - 1].sha };
+}
+
 export async function discoverRepoPrs(
   repo: string,
   options: {

@@ -364,6 +364,26 @@ export async function runSafeMerge(
     );
   }
 
+  // Renovate (or anyone) can re-push the branch after this skill pushed the
+  // commit its proof ran on. Merge a different commit only if it has exactly
+  // the same files; otherwise the proof does not cover what would merge.
+  if (state?.pushedSha && state.pushedTreeSha && state.pushedSha.toLowerCase() !== options.expectedHeadSha.toLowerCase()) {
+    const treeArgs = ["api", `repos/${options.repo}/commits/${options.expectedHeadSha}`, "--jq", ".commit.tree.sha"];
+    const treeRes = await runner("gh", treeArgs);
+    const tree = treeRes.exitCode === 0 ? treeRes.stdout.trim() : "";
+    if (tree !== state.pushedTreeSha) {
+      return reject(
+        `The PR head ${options.expectedHeadSha.slice(0, 7)} is not the commit this run pushed and tested (${state.pushedSha.slice(0, 7)}), ` +
+          `and its files differ${tree ? "" : " (could not read its tree)"}. Re-run the PR so the proof covers what merges.`,
+      );
+    }
+    if (options.runDir) {
+      upsertPrState(options.runDir, options.repo, options.prNumber, {
+        message: `Head moved to ${options.expectedHeadSha.slice(0, 7)} with the same files as the tested ${state.pushedSha.slice(0, 7)}`,
+      });
+    }
+  }
+
   // Authoritative edited check: combine persisted state with live GitHub commit authors.
   const edited = localEdited || live.hasExternalCommits;
   if (edited) {

@@ -154,7 +154,12 @@ export async function cliEmit(argv: string[]): Promise<void> {
   const headSha = getStringFlag(flags, "head-sha");
   if (headSha !== undefined) patch.headSha = headSha;
   const track = getStringFlag(flags, "track") as PrTrack | undefined;
-  if (track !== undefined) patch.track = track;
+  if (track !== undefined) {
+    // A PR with recorded edits (this run's or an earlier run's) is a migration,
+    // even when this run's Worker changed nothing.
+    patch.track =
+      track === "fast-path" && readPrState(runDir, repo, prNumber)?.edited ? "migrate" : track;
+  }
   const priority = getStringFlag(flags, "priority") as PrPriority | undefined;
   if (priority !== undefined) patch.priority = priority;
   const skipReason = getStringFlag(flags, "skip-reason") as SkipReason | undefined;

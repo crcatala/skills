@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { NO_HOST_ENV } from "./host-env.ts";
+import { readPrState, upsertPrState } from "../scripts/lib/state.ts";
 
 const cliPath = fileURLToPath(new URL("../scripts/cli.ts", import.meta.url));
 
@@ -199,6 +200,157 @@ describe("cli.ts", () => {
     assert.equal(out.posted, false);
     assert.match(out.skipped ?? "", /post_comments is "never"/);
     assert.equal(readFileSync(ghLog, "utf8"), "");
+  });
+
+  test("a PR carrying an earlier run's commit is diffed from Renovate's last commit, before and after a rebase", () => {
+    const tmp = mkTemp();
+    const ident = {
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    };
+    const env = { ...isolatedEnv(tmp), ...ident };
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, env: { ...process.env, ...env }, encoding: "utf8" }).trim();
+    const seed = join(tmp, "seed");
+    const origin = join(tmp, "origin.git");
+    mkdirSync(seed);
+    git(seed, "init", "-q", "-b", "main");
+    writeFileSync(join(seed, "app.txt"), "v1\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "init");
+    git(seed, "clone", "--bare", "-q", seed, origin);
+    git(seed, "remote", "add", "origin", origin);
+    git(seed, "checkout", "-q", "-b", "renovate/foo-2.x");
+    writeFileSync(join(seed, "package.json"), "{}\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "chore(deps): update foo");
+    const renovateSha = git(seed, "rev-parse", "HEAD");
+    mkdirSync(join(seed, "src"));
+    writeFileSync(join(seed, "src", "a.ts"), "export {};\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "fix: migrate");
+    const priorSha = git(seed, "rev-parse", "HEAD");
+    git(seed, "push", "-q", "origin", "renovate/foo-2.x");
+    git(seed, "checkout", "-q", "main");
+    writeFileSync(join(seed, "README.md"), "# hi\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "docs");
+    git(seed, "push", "-q", "origin", "main");
+
+    // gh reports the PR's commits with their GitHub-verified authors.
+    const bin = join(tmp, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\nprintf '%s\\trenovate[bot]\\n%s\\tcrcatala-vps\\n' ${renovateSha} ${priorSha}\n`);
+    chmodSync(join(bin, "gh"), 0o755);
+    const ghEnv = { ...env, PATH: `${bin}:${process.env.PATH ?? ""}` };
+
+    const init = runCli(["init-run", "--mode", "autonomous", "--repos", "acme/app"], env);
+    assert.equal(init.status, 0, init.stderr);
+    const { runDir, runId } = JSON.parse(init.stdout) as { runDir: string; runId: string };
+    upsertPrState(runDir, "acme/app", 5, { hasExternalCommits: true, headRef: "renovate/foo-2.x", baseRef: "main" });
+
+    const prep = runCli(
+      ["workspace", "prepare", "--repo", "acme/app", "--run-id", runId, "--run-dir", runDir, "--pr", "5",
+        "--head-ref", "renovate/foo-2.x", "--remote-url", origin],
+      ghEnv,
+    );
+    assert.equal(prep.status, 0, prep.stderr);
+    const prepared = JSON.parse(prep.stdout) as { worktreeDir: string; diffBaseSha: string; priorCommits: number };
+    assert.equal(prepared.priorCommits, 1);
+    assert.equal(prepared.diffBaseSha, renovateSha);
+
+    const reb = runCli(
+      ["workspace", "rebase", "--worktree", prepared.worktreeDir, "--base-ref", "main", "--run-dir", runDir,
+        "--repo", "acme/app", "--pr", "5"],
+      ghEnv,
+    );
+    assert.equal(reb.status, 0, reb.stderr);
+    const rebased = JSON.parse(reb.stdout) as { headSha: string; diffBaseSha: string };
+    assert.notEqual(rebased.diffBaseSha, rebased.headSha);
+    assert.equal(git(prepared.worktreeDir, "rev-parse", "HEAD~1"), rebased.diffBaseSha);
+
+    // Passing the head as the base (what run 6 recorded) is refused.
+    const wrong = runCli(
+      ["workspace", "diff-scope", "--worktree", prepared.worktreeDir, "--base-sha", rebased.headSha,
+        "--repo", "acme/app", "--run-dir", runDir, "--pr", "5"],
+      ghEnv,
+    );
+    assert.notEqual(wrong.status, 0);
+    const scope = runCli(
+      ["workspace", "diff-scope", "--worktree", prepared.worktreeDir, "--base-sha", rebased.diffBaseSha,
+        "--repo", "acme/app", "--run-dir", runDir, "--pr", "5"],
+      ghEnv,
+    );
+    assert.equal(scope.status, 0, scope.stderr);
+    assert.deepEqual((JSON.parse(scope.stdout) as { changedFiles: string[] }).changedFiles, ["src/a.ts"]);
+    const state = readPrState(runDir, "acme/app", 5);
+    assert.equal(state?.edited, true);
+    assert.equal(state?.track, "migrate");
+
+    // A later `--track fast-path` cannot relabel a PR with recorded edits.
+    const emit = runCli(
+      ["emit", "--run-dir", runDir, "--repo", "acme/app", "--pr", "5", "--phase", "verifying", "--track", "fast-path"],
+      env,
+    );
+    assert.equal(emit.status, 0, emit.stderr);
+    assert.equal(readPrState(runDir, "acme/app", 5)?.track, "migrate");
+  });
+
+  test("pr-only never pushes a rebase without edits", () => {
+    const tmp = mkTemp();
+    const env = { ...isolatedEnv(tmp), GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@e.x", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@e.x" };
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, env: { ...process.env, ...env }, encoding: "utf8" }).trim();
+    const seed = join(tmp, "seed");
+    const origin = join(tmp, "origin.git");
+    mkdirSync(seed);
+    git(seed, "init", "-q", "-b", "main");
+    writeFileSync(join(seed, "app.txt"), "v1\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "init");
+    git(seed, "clone", "--bare", "-q", seed, origin);
+    git(seed, "remote", "add", "origin", origin);
+    git(seed, "checkout", "-q", "-b", "renovate/bar");
+    writeFileSync(join(seed, "package.json"), "{}\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "chore(deps): bar");
+    const renovateSha = git(seed, "rev-parse", "HEAD");
+    git(seed, "push", "-q", "origin", "renovate/bar");
+    git(seed, "checkout", "-q", "main");
+    writeFileSync(join(seed, "README.md"), "# hi\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "docs");
+    git(seed, "push", "-q", "origin", "main");
+
+    const init = runCli(["init-run", "--mode", "pr-only", "--repos", "acme/app"], env);
+    const { runDir, runId } = JSON.parse(init.stdout) as { runDir: string; runId: string };
+    upsertPrState(runDir, "acme/app", 6, { headRef: "renovate/bar", baseRef: "main", discoveredHeadSha: renovateSha });
+    const prep = JSON.parse(
+      runCli(["workspace", "prepare", "--repo", "acme/app", "--run-id", runId, "--run-dir", runDir, "--pr", "6",
+        "--head-ref", "renovate/bar", "--remote-url", origin], env).stdout,
+    ) as { worktreeDir: string };
+    const reb = JSON.parse(
+      runCli(["workspace", "rebase", "--worktree", prep.worktreeDir, "--base-ref", "main", "--run-dir", runDir,
+        "--repo", "acme/app", "--pr", "6"], env).stdout,
+    ) as { diffBaseSha: string };
+    assert.equal(
+      runCli(["workspace", "diff-scope", "--worktree", prep.worktreeDir, "--base-sha", reb.diffBaseSha,
+        "--repo", "acme/app", "--run-dir", runDir, "--pr", "6"], env).status,
+      0,
+    );
+    const push = runCli(
+      ["workspace", "push", "--run-dir", runDir, "--repo", "acme/app", "--pr", "6", "--worktree", prep.worktreeDir,
+        "--head-ref", "renovate/bar", "--force-with-lease"],
+      env,
+    );
+    assert.equal(push.status, 0, push.stderr);
+    const out = JSON.parse(push.stdout) as { pushed: boolean; skipped?: boolean; prHeadSha?: string };
+    assert.equal(out.pushed, false);
+    assert.equal(out.skipped, true);
+    assert.equal(out.prHeadSha, renovateSha);
+    assert.equal(git(origin, "rev-parse", "renovate/bar"), renovateSha);
   });
 
   test("rejects unknown flags and missing values with exit 2", () => {

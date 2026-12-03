@@ -20,9 +20,9 @@
 
 ## Graduation bar
 
-- [ ] Track A clean merge in `autonomous`
-- [ ] Track B migration approved by blind Verifier and merged in `autonomous`
-- [ ] Hold Decision Brief produced (naturally or in `--dry-run`)
+- [x] Track A clean merge in `autonomous` (run 6)
+- [x] Track B migration approved by blind Verifier and merged in `autonomous` (run 6, #36)
+- [x] Hold Decision Brief produced (naturally or in `--dry-run`) (run 4, #36 `assessment.md`; the hold itself was procedural, see D13)
 - [ ] `monitor` TUI and `monitor --web` follow a live multi-repo run and browse history afterwards
 - [ ] No open false-hold / wrong-classification findings
 
@@ -35,7 +35,7 @@
 | 3 | `--dry-run` | hotella | `20261203-045043-f78615` | 4 dry-run verified (#77, #67, #76, #79), all no-edit fast-path; 0 held | 2m26s at `low` effort; local proof (frozen install, typecheck, lint, tests, package smoke) for #67/#76/#79, #77 CI-only; no edits so the Verifier never ran; see D10 |
 | 4 | `--dry-run` | sneak-infinite-heist | `20261203-052853-7f1c70` | 3 dry-run verified (#33, #34, #35, no edits), 1 held (#36, Track B) | 30m at `medium`, 8.5M host tokens + 203k Codex; one PR at a time (D10 held up); #36 migrated (Vite `parseAst`, `@typescript/typescript6` rejected because it hoists TS 6 onto `tsc`) and proven equivalent, then held on the round cap with the last fix unreviewed; Codex sandbox never started; `holds.json` stayed empty (D11); see R2, D12–D15 |
 | 5 | `--mode pr-only` | sneak-infinite-heist | `20261203-153908-ee180c` | 4 ready for human merge (#33, #34, #35 no edits; #36 migrated, pushed `50c8896`, CI green); 0 held | 25m at `medium`, 10M host tokens + 515k verifier ($0.61); guarded Opus verifier re-ran typecheck, tests and build and approved #36 in round 1 with one warning (`typescript/unstable`), tamper check clean; #36 migrated via `typescript/unstable/*` (run 4 used Vite `parseAst`); #35 browser proof with before/after screenshots; one PR at a time, live emits; see D17–D20 |
-| 6 | `--mode autonomous` | hotella, sneak-infinite-heist | | | |
+| 6 | `--mode autonomous` | hotella, sneak-infinite-heist | `20261203-183234-2902c7` | 8 merged (7 clean, #36 migrated); 0 held; both `main` branches green | 33m, 12M host tokens + 527k verifier ($0.59); repos in parallel, one PR at a time per repo; one scrubbed review comment per PR, no leaks, no screenshots (`attach_screenshots` off), #74/#82 untouched; #76: Renovate re-pushed 14s after the skill's rebase push, merged the new head (same tree); #35 browser proof went further (orbit, enter, bloom, DPR2, console vs main); see D22–D23 |
 
 ## Findings
 
@@ -70,3 +70,5 @@
 | D19 | Run 5 | low | `negative-checks.txt` kept terminal colour codes | Capture with `NO_COLOR`; strip escape codes from text proof | `scripts/commands/emit.ts`, `worker-playbook.md` | fixed (PR #38) |
 | D20 | Run 5 follow-up | decision | Proof and verdicts live only in the local run folder, which is pruned and machine-bound; the existing comment path posted free-form text and any `--attach` file | A durable PR record that can never leak local paths, logs, real-data screenshots or ping anyone | `scripts/lib/pr-comment.ts`, `cli.ts comment`, `references/pr-comments.md` | fixed: comment built from run state and scrubbed (paths, names, secrets, mentions, links, HTML); `assertCommentSafe` refuses leftovers; screenshots opt-in per repo (`attach_screenshots`); security-sensitive findings withheld on public repos |
 | D21 | PR #39 review | low | With a merge queue, `gh pr merge` only queues the PR, but `safe-merge` records (and comments) `merged` | Confirm GitHub reports `MERGED` before recording a merge | `scripts/commands/safe-merge.ts` | deferred: neither dogfood repo uses a merge queue; the state record had the same gap before |
+| D22 | Run 6 | medium | #36 carried run 5's migration commit. The Verifier prompt diffed from the merge-base and covered it, but `diff-scope` recorded base = head (no files), so the forbidden-path check skipped that commit, and the track stayed `fast-path` (the PR comment said "Track: fast-path" under "migrated") | Diff from Renovate's last commit; edits make the track `migrate` | `scripts/commands/workspace.ts`, `scripts/lib/github.ts`, `emit.ts` | fixed: `prepare`/`rebase` return `diffBaseSha` below the PR's non-Renovate commits (GitHub-verified authors); diff-scope with edits sets `migrate`; `--track fast-path` can't override recorded edits |
+| D23 | Run 6 | low | The skill's rebase pushes made Renovate post "Edited/Blocked" (#67) and race a re-push (#76). Harmless when merging right away; in `pr-only` a PR left open would no longer be maintained by Renovate | Don't push pure rebases in `pr-only`; prove a re-pushed head matches what was tested | `workspace push`, `safe-merge` | fixed: `pr-only` skips a rebase-only push; `push` records the tested tree; `safe-merge` merges a moved head only with the same tree |

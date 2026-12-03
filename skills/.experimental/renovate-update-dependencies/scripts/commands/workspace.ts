@@ -17,6 +17,7 @@ import {
   rebaseWorktreeOntoBase,
   repoRootForTarget,
 } from "../lib/git.ts";
+import { countPriorNonRenovateCommits } from "../lib/github.ts";
 import { readPrState, readRunMeta, upsertPrState } from "../lib/state.ts";
 import type { ExecutionMode } from "../lib/types.ts";
 import { mostRestrictiveMode } from "./safe-merge.ts";
@@ -90,15 +91,31 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
         headRef,
         remoteUrl: getStringFlag(flags, "remote-url"),
       });
+      let diffBaseSha = result.headSha;
+      let priorCommits = 0;
       if (runDir) {
         const existing = readPrState(runDir, repo, prNumber);
+        // A PR that already carries non-Renovate commits (an earlier run's
+        // migration, or a human's) is diffed from Renovate's last commit, so
+        // diff-scope, the forbidden-path check and the Verifier cover them.
+        if (existing?.hasExternalCommits) {
+          const prior = await countPriorNonRenovateCommits(repo, prNumber);
+          if (prior.headSha !== result.headSha) {
+            throw new Error(
+              `PR head on GitHub (${prior.headSha}) differs from the prepared worktree (${result.headSha}); re-run workspace prepare.`,
+            );
+          }
+          priorCommits = prior.priorCommits;
+          if (priorCommits > 0) diffBaseSha = await revParse(result.worktreeDir, `HEAD~${priorCommits}`);
+        }
         upsertPrState(runDir, repo, prNumber, {
           headRef: existing?.headRef ?? headRef,
-          worktreeBaseSha: result.headSha,
+          worktreeBaseSha: diffBaseSha,
           headSha: result.headSha,
+          priorCommits,
         });
       }
-      console.log(JSON.stringify(result, null, 2));
+      console.log(JSON.stringify({ ...result, diffBaseSha, priorCommits }, null, 2));
       return;
     }
 
@@ -115,18 +132,23 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
       const result = await rebaseWorktreeOntoBase(worktreeDir, baseRef, {
         abortOnConflict,
       });
+      let diffBaseSha: string | undefined;
       if (
         result.status === "clean" &&
         runDir &&
         repo &&
         prNumber !== undefined
       ) {
+        // Earlier non-Renovate commits are replayed on top, so the diff base
+        // stays just below them.
+        const prior = readPrState(runDir, repo, prNumber)?.priorCommits ?? 0;
+        diffBaseSha = prior > 0 ? await revParse(worktreeDir, `HEAD~${prior}`) : result.headSha;
         upsertPrState(runDir, repo, prNumber, {
-          worktreeBaseSha: result.headSha,
+          worktreeBaseSha: diffBaseSha,
           headSha: result.headSha,
         });
       }
-      console.log(JSON.stringify(result, null, 2));
+      console.log(JSON.stringify({ ...result, ...(diffBaseSha ? { diffBaseSha } : {}) }, null, 2));
       return;
     }
 
@@ -220,6 +242,26 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
           `Refusing to push: forbidden path(s) modified: ${state.diffScope.forbiddenTouches.join(", ")}`,
         );
       }
+      // A pushed rebase makes Renovate stop maintaining the branch ("Edited/
+      // Blocked"). pr-only leaves the PR open for a human, so it pushes only
+      // real edits; autonomous pushes the rebase so CI runs on what merges.
+      if (effectiveMode === "pr-only" && !state.diffScope.hasEdits) {
+        console.log(
+          JSON.stringify(
+            {
+              pushed: false,
+              skipped: true,
+              mode: effectiveMode,
+              reason:
+                "pr-only never pushes a rebase without edits: Renovate keeps maintaining the branch. Wait for CI on the PR's current head.",
+              prHeadSha: state.discoveredHeadSha,
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
 
       const pushed = await pushWorktreeBranch(worktreeDir, headRef, {
         forceWithLease: getBoolFlag(flags, "force-with-lease") ?? false,
@@ -227,6 +269,8 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
 
       upsertPrState(runDir, repo, prNumber, {
         headSha: pushed.headSha,
+        pushedSha: pushed.headSha,
+        pushedTreeSha: await revParse(worktreeDir, `${pushed.headSha}^{tree}`),
         message: `Pushed ${pushed.headSha.slice(0, 7)} to ${headRef}`,
       });
 
@@ -296,6 +340,8 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
           headSha: result.headSha,
           worktreeBaseSha: existing?.worktreeBaseSha ?? baseSha,
           edited: monotonicEdited,
+          // Code edits (this run's, or an earlier run's on the PR) are a migration.
+          ...(monotonicEdited && existing?.track !== "hold" ? { track: "migrate" as const } : {}),
           diffScope: {
             baseSha,
             headSha: result.headSha,
@@ -314,4 +360,10 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
     default:
       throw new UsageError(`Unknown workspace subcommand: ${action}`);
   }
+}
+
+async function revParse(worktreeDir: string, rev: string): Promise<string> {
+  const args = ["rev-parse", "--verify", rev];
+  const res = await defaultCommandRunner("git", args, { cwd: worktreeDir });
+  return assertCommandOk("git", args, res).trim();
 }
