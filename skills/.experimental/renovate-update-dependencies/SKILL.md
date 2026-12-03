@@ -3,7 +3,7 @@ name: renovate-update-dependencies
 description: "Triage, migrate, verify, and safely merge open Renovate dependency pull requests across the current repository or a GitHub owner's fleet. Enforces release-age cooldowns, server-verified SHA-pinned Action age checks, base-branch CI subtraction, isolated bare-mirror worktrees, a blind independent verifier on all code/config/test edits, SHA-pinned safe merges, and executive reports."
 compatibility: "Requires Node.js 22.18+ (native TypeScript execution), git, and the gh CLI (authenticated) with network access to GitHub."
 disable-model-invocation: true
-argument-hint: "[--plan-only | --dry-run | --mode pr-only|autonomous] [--repo owner/repo | --owner owner | --all] [--recheck] [notes]"
+argument-hint: "help | [--plan-only | --dry-run | --mode pr-only|autonomous] [--repo owner/repo | --owner owner | --all] [--recheck] [notes]"
 ---
 
 # Renovate Update Dependencies
@@ -20,6 +20,7 @@ Reference playbooks (read before dispatching the corresponding role):
 - [references/supply-chain.md](references/supply-chain.md) — untrusted-input delimiting, cooldown & Action-age rules, `ignoreScripts`, secret scrubbing
 - [references/config-schema.md](references/config-schema.md) — config paths, security precedence, multi-harness role specs
 - [references/verifier-isolation.md](references/verifier-isolation.md) — why the Verifier runs guarded, when an OS sandbox applies, `policy.verifier_sandbox`
+- [references/usage.md](references/usage.md) — the user-facing guide shown for `help`: modes, scope, flags, common settings
 - [references/pr-comments.md](references/pr-comments.md) — the scrubbed review comment: when it posts, what it never contains, `github.post_comments` / `attach_screenshots`
 
 ## Requirements
@@ -33,6 +34,31 @@ node --version && git --version && gh auth status
 Node.js **22.18+** is required to execute `.ts` scripts directly without a build
 step. If any requirement is missing or `gh` is not authenticated, report it and
 stop; do not install system packages.
+
+## Starting a Run: help and no-argument invocations
+
+Decide from the invocation text before anything else:
+
+- **`help`** (or `--help`, `-h`, "how do I use this"): show
+  `references/usage.md` (with `{baseDir}` filled in), offer to show their own
+  settings with `config summary`, and stop. Don't start a run.
+- **No arguments** (nothing, or only whitespace): don't start a run yet. Run
+
+  ```bash
+  node {baseDir}/scripts/cli.ts config summary
+  ```
+
+  and show its output as is. Then ask one question, with your host's
+  question tool if it has one: **start as shown**, or switch to another mode
+  (list the other three, each with its one-line effect from the summary), or
+  change the scope (free text). If the summary's scope is `none`, ask for the
+  scope instead. If the answer changes the mode or scope, run `config summary`
+  again with those flags (for example `--mode pr-only --repo owner/repo`),
+  show it, and ask once more, since another repo can have other settings.
+  Start only when the user has seen the summary for exactly the run you will
+  start, applying the answer as invocation flags.
+- **Anything else** (a mode, a scope flag, `--recheck`, or notes): start
+  straight away as described below. Don't ask for confirmation.
 
 ## Scope & Execution Modes
 
@@ -70,8 +96,11 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
    run with repo/registry/SSH **environment variables** scrubbed (this is
    environment cleanup, not OS/filesystem sandboxing—host files under `HOME`
    such as `~/.config/gh` or `~/.ssh` remain readable unless run inside a
-   container/VM). Workers never push or merge directly. A `codex` Verifier
-   runs in Codex's `--sandbox read-only`; other harnesses have no equivalent.
+   container/VM). Workers never push or merge directly. Every spawned
+   Verifier runs without GitHub write credentials, and its verdict is
+   discarded if it changes the code or proof it reviews; a `codex` Verifier
+   also runs in Codex's read-only OS sandbox where that can start
+   (`references/verifier-isolation.md`).
 4. **State-backed Blind Verifier**: Whenever source, config, or test files are
    modified (or GitHub shows non-Renovate commits on the PR), a fresh-context
    Blind Verifier must review `git diff`, breaking changes, and proof—without
@@ -366,5 +395,5 @@ line.
 
 Any additional text supplied when this skill was invoked (a trailing
 `ARGUMENTS:` line, or a user message following these instructions) is extra
-context or instructions for this task; apply it as described in Scope &
-Execution Modes.
+context or instructions for this task; apply it as described in Starting a
+Run and Scope & Execution Modes.
