@@ -690,4 +690,34 @@ describe("runSafeMerge", () => {
     assert.match(res.reason ?? "", /Renovate artifact update failed/);
     assert.equal(merged(), false);
   });
+
+  test("merges a re-pushed head only when its files match the commit this run pushed and tested", async () => {
+    for (const [tree, expectMerged] of [["t1", true], ["t2", false]] as const) {
+      const stateRoot = mkTemp();
+      const { runDir } = initRun({ stateRoot, mode: "autonomous", repos: ["acme/app"], configSources: [], keepRuns: 5 });
+      upsertPrState(runDir, "acme/app", 5, {
+        phase: "ci-wait",
+        headSha: SHA,
+        edited: false,
+        pushedSha: "d".repeat(40),
+        pushedTreeSha: "t1",
+      });
+      const calls: string[][] = [];
+      const runner: CommandRunner = async (_cmd, args) => {
+        calls.push(args);
+        if (args[0] === "api" && args[1] === "graphql") return { stdout: makePrStatus(), stderr: "", exitCode: 0 };
+        if (args[0] === "api" && args[1]?.endsWith("/files")) return { stdout: "[]", stderr: "", exitCode: 0 };
+        if (args[0] === "api" && args[1] === `repos/acme/app/commits/${SHA}`) return { stdout: `${tree}\n`, stderr: "", exitCode: 0 };
+        return { stdout: "", stderr: "", exitCode: 0 };
+      };
+      const res = await runSafeMerge({ ...baseOptions, runDir, runner });
+      if (expectMerged) {
+        assert.equal(res.action, "merged", res.reason);
+      } else {
+        assert.equal(res.action, "rejected");
+        assert.match(res.reason ?? "", /files differ/);
+        assert.equal(calls.some((c) => c[0] === "pr" && c[1] === "merge"), false);
+      }
+    }
+  });
 });

@@ -189,8 +189,11 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
      --run-dir <runDir> --repo <repo> --pr <num>
    ```
 
-   Record the post-rebase `rebasedBaseSha` (or `prepare`'s `headSha` if no
-   rebase was needed). If `rebase` returns `status: "conflict"`, hand the
+   Record `diffBaseSha` from `rebase` (or from `prepare` if no rebase was
+   needed) as `rebasedBaseSha`. It is the PR head, unless the PR already
+   carries non-Renovate commits (an earlier run's migration, or a human's):
+   then it is Renovate's last commit, so the diff, `diff-scope` and the
+   Verifier cover those commits too (`priorCommits` says how many). If `rebase` returns `status: "conflict"`, hand the
    conflict file list to the Worker—do not hold solely for a resolvable rebase
    conflict.
 
@@ -298,7 +301,10 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
      state-backed gates with zero GitHub mutations), emit summary, and skip
      push/CI.
    - In `pr-only` or `autonomous` mode:
-     1. If local commits were created or rebased, push via:
+     1. If local commits were created or rebased, push via (in `pr-only`,
+        a rebase without edits is not pushed: `push` returns `skipped` and the
+        PR's current head (`prHeadSha`), since a pushed rebase makes Renovate
+        stop maintaining the branch; wait for CI on that head instead):
 
         ```bash
         node {baseDir}/scripts/cli.ts workspace push \
@@ -316,7 +322,10 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
         On `status: "failed"`, feed `failingLogs` back to the Worker, re-run
         `diff-scope` + Blind Verifier + push + `ci-wait` (up to
         `orchestration.max_ci_retries`, default `3`). Escalate to `held` on
-        retry exhaustion or `sha-mismatch` / `timeout`.
+        retry exhaustion or `sha-mismatch` / `timeout`. If Renovate re-pushes
+        the branch after your push, wait for CI on its new head: `safe-merge`
+        merges it only when its files match what you pushed and tested, and
+        otherwise refuses so you re-run the PR.
      3. Execute state-backed safe merge:
 
         ```bash

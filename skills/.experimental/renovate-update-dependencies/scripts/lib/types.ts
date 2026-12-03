@@ -472,6 +472,15 @@ export interface PrStateRecord {
   discoveredHeadSha?: string;
   /** Recorded base SHA of the ephemeral worktree (from prepare or rebase) used to anchor diff-scope. */
   worktreeBaseSha?: string;
+  /**
+   * Non-Renovate commits already on the PR when it was prepared (an earlier
+   * run's migration, or a human's). The diff base sits below them, so
+   * diff-scope, the forbidden-path check and the Verifier cover them.
+   */
+  priorCommits?: number;
+  /** Last commit this skill pushed, and its git tree (what the proof tested). */
+  pushedSha?: string;
+  pushedTreeSha?: string;
   phase: PrPhase;
   track?: PrTrack;
   priority?: PrPriority;
