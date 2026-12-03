@@ -187,10 +187,11 @@ export function findCodexRollout(
       .sort()
       .reverse();
   let days = 0;
-  for (const y of desc(sessions)) {
+  scan: for (const y of desc(sessions)) {
     for (const mo of desc(join(sessions, y))) {
       for (const d of desc(join(sessions, y, mo))) {
-        if (++days > maxDays) return undefined;
+        // Past the day limit, fall through to the archive rather than give up.
+        if (++days > maxDays) break scan;
         const dir = join(sessions, y, mo, d);
         const hit = listDir(dir).find((n) => n.startsWith("rollout-") && n.endsWith(suffix));
         if (hit) return join(dir, hit);

@@ -528,12 +528,7 @@ export async function checkAgentSpec(
 
 const ALL_ROLES: SpawnRole[] = ["worker", "verifier", "triage"];
 
-/**
- * Resolves every agent role for a new run and returns the provenance records
- * `init-run` stores in `run.json`. Roles with identical specs share one check.
- * With `enforce`, any failing role makes `ok` false; without it (plan-only,
- * which never spawns workers or verifiers) problems are recorded only.
- */
+/** The `host` provenance recorded on a native role in run.json. */
 function hostRecord(
   host: HostAgentInfo,
   configModel: string | undefined,
@@ -551,6 +546,12 @@ function hostRecord(
   };
 }
 
+/**
+ * Resolves every agent role for a new run and returns the provenance records
+ * `init-run` stores in `run.json`. Roles with identical specs share one check.
+ * With `enforce`, any failing role makes `ok` false; without it (plan-only,
+ * which never spawns workers or verifiers) problems are recorded only.
+ */
 export async function preflightRunAgents(options: {
   agents: { default_harness: string; roles: Partial<Record<SpawnRole, AgentRoleConfig>> };
   live: LiveProbePolicy;

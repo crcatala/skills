@@ -34,6 +34,7 @@ import {
   writeDiscoveryResult,
   writeVerifierRecord,
 } from "../scripts/lib/state.ts";
+import { NO_HOST_ENV } from "./host-env.ts";
 
 const cliPath = fileURLToPath(new URL("../scripts/cli.ts", import.meta.url));
 const dashboardPath = fileURLToPath(
@@ -921,6 +922,7 @@ describe("init-run monitor commands and opt-in auto_launch", () => {
         encoding: "utf8",
         env: {
           ...process.env,
+          ...NO_HOST_ENV,
           XDG_CONFIG_HOME: join(tmp, "cfg"),
           XDG_STATE_HOME: stateRoot,
           GIT_CONFIG_GLOBAL: "/dev/null",
@@ -971,6 +973,7 @@ describe("init-run monitor commands and opt-in auto_launch", () => {
         encoding: "utf8",
         env: {
           ...process.env,
+          ...NO_HOST_ENV,
           GIT_CONFIG_GLOBAL: "/dev/null",
         },
       },
@@ -1014,6 +1017,7 @@ describe("init-run monitor commands and opt-in auto_launch", () => {
           encoding: "utf8",
           env: {
             ...process.env,
+            ...NO_HOST_ENV,
             GIT_CONFIG_GLOBAL: "/dev/null",
           },
         },
@@ -1045,6 +1049,7 @@ describe("init-run monitor commands and opt-in auto_launch", () => {
           encoding: "utf8",
           env: {
             ...process.env,
+            ...NO_HOST_ENV,
             GIT_CONFIG_GLOBAL: "/dev/null",
           },
         },
@@ -1103,7 +1108,7 @@ describe("init-run monitor commands and opt-in auto_launch", () => {
         ],
         {
           encoding: "utf8",
-          env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" },
+          env: { ...process.env, ...NO_HOST_ENV, GIT_CONFIG_GLOBAL: "/dev/null" },
         },
       );
       assert.equal(res.status, 0, res.stderr);

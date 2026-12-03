@@ -6,8 +6,10 @@ import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { formatRunAgents } from "../scripts/commands/report.ts";
-import { detectHostAgent } from "../scripts/lib/host.ts";
+import { buildRunDetail, renderTuiFrame } from "../scripts/commands/monitor.ts";
+import { detectHostAgent, findCodexRollout } from "../scripts/lib/host.ts";
 import { preflightRunAgents } from "../scripts/lib/preflight.ts";
+import { NO_HOST_ENV } from "./host-env.ts";
 
 const cliPath = fileURLToPath(new URL("../scripts/cli.ts", import.meta.url));
 const tempDirs: string[] = [];
@@ -108,6 +110,19 @@ describe("detectHostAgent", () => {
     assert.deepEqual(notFound, { name: "codex", sessionId: "other-thread" });
   });
 
+  test("Codex: past the day limit, the rollout search still checks archived_sessions", () => {
+    const home = mkTemp();
+    const thread = "01a238e7-0000-7a00-9acd-ef6193c8f84d";
+    for (const d of ["01", "02", "03"]) {
+      mkdirSync(join(home, ".codex", "sessions", "2026", "12", d), { recursive: true });
+    }
+    const archived = join(home, ".codex", "archived_sessions");
+    mkdirSync(archived, { recursive: true });
+    const file = join(archived, `rollout-2026-10-01T09-00-00-${thread}.jsonl`);
+    writeFileSync(file, jsonl([{ type: "turn_context", payload: { model: "gpt-6.2" } }]));
+    assert.equal(findCodexRollout(thread, {}, home, 2), file);
+  });
+
   test("pi: env settings first, else the session file", () => {
     const fromEnv = detectHostAgent({
       env: { PI_CODING_AGENT: "true", AI_AGENT: "pi", PI_PROVIDER: "anthropic", PI_MODEL: "claude-sonnet-5-5", PI_REASONING_LEVEL: "medium" },
@@ -182,11 +197,9 @@ describe("native roles in run.json", () => {
     const tmp = mkTemp();
     const env = {
       ...process.env,
+      ...NO_HOST_ENV,
       ...CLAUDE_ENV,
       HOME: home,
-      CLAUDE_CONFIG_DIR: "",
-      CODEX_THREAD_ID: "",
-      PI_CODING_AGENT: "",
       XDG_CONFIG_HOME: join(tmp, "cfg"),
       XDG_STATE_HOME: join(tmp, "state"),
       XDG_CACHE_HOME: join(tmp, "cache"),
@@ -210,9 +223,40 @@ describe("native roles in run.json", () => {
     assert.equal(state.model, "claude-opus-5-5");
     assert.equal(state.effort, "high");
 
-    const explicit = run(["emit", "--run-dir", runDir, "--repo", "acme/app", "--pr", "8", "--phase", "researching", "--harness", "native", "--model", "claude-sonnet-5-5"]);
-    assert.equal(explicit.status, 0, explicit.stderr);
-    const state8 = JSON.parse(readFileSync(join(runDir, "prs", "acme__app__8", "state.json"), "utf8"));
-    assert.equal(state8.model, "claude-sonnet-5-5");
+    const prState = (pr: number) =>
+      JSON.parse(readFileSync(join(runDir, "prs", `acme__app__${pr}`, "state.json"), "utf8"));
+    const emitOk = (args: string[]) => {
+      const res = run(["emit", "--run-dir", runDir, "--repo", "acme/app", ...args]);
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+    };
+
+    // An explicit model survives later native heartbeats that name none.
+    emitOk(["--pr", "8", "--phase", "researching", "--harness", "native", "--model", "claude-sonnet-5-5"]);
+    emitOk(["--pr", "8", "--phase", "verifying", "--harness", "native"]);
+    assert.equal(prState(8).model, "claude-sonnet-5-5");
+    assert.equal(prState(8).effort, "high");
+
+    // SKILL.md's native worker dispatch emits without --harness; it still inherits.
+    emitOk(["--pr", "9", "--phase", "researching"]);
+    assert.equal(prState(9).model, "claude-opus-5-5");
+    assert.equal(prState(9).effort, "high");
+
+    // A PR skipped before any worker ran is not labeled with a model.
+    emitOk(["--pr", "12", "--phase", "skipped", "--skip-reason", "cooldown"]);
+    assert.equal(prState(12).model, undefined);
+
+    // An external harness on the PR never inherits the host's settings.
+    emitOk(["--pr", "10", "--phase", "researching", "--harness", "codex"]);
+    emitOk(["--pr", "10", "--phase", "verifying"]);
+    assert.equal(prState(10).model, undefined);
+
+    // The TUI header names the host agent, which the narrow per-PR column cannot.
+    const detail = buildRunDetail(runDir, meta.runId);
+    assert.match(renderTuiFrame(detail, { columns: 160 }), /Agents: worker claude-code \(native\)\/claude-opus-5-5 · high \(v2\.1\.335/);
+
+    // A corrupt run.json no longer breaks heartbeats.
+    writeFileSync(join(runDir, "run.json"), "{ torn");
+    emitOk(["--pr", "11", "--phase", "researching"]);
+    assert.equal(prState(11).phase, "researching");
   });
 });

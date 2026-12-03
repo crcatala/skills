@@ -888,7 +888,11 @@
         const agents = detail.meta?.agents || {};
         const agentText = ["worker", "verifier"]
           .filter((role) => agents[role])
-          .map((role) => `${role}: ${agentLabel(agents[role])}`)
+          .map((role) => {
+            const a = agents[role];
+            const version = a.cliVersion || (a.host && a.host.version ? `v${a.host.version}` : "");
+            return `${role}: ${agentLabel(a)}${version ? ` (${version})` : ""}`;
+          })
           .join(" · ");
         scopeLabel.textContent = [scopeText, agentText].filter(Boolean).join(" · ");
 

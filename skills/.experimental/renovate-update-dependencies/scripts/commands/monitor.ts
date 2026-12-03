@@ -35,6 +35,7 @@ import {
 } from "../lib/args.ts";
 import { getStateRoot, loadConfig } from "../lib/config.ts";
 import { formatAgentLabel } from "../lib/harnesses.ts";
+import { formatRunAgents } from "./report.ts";
 import { seedDemoState, startDemoSimulation } from "../lib/demo-fixture.ts";
 import { prKey, runsDir } from "../lib/state.ts";
 import type {
@@ -1066,9 +1067,22 @@ export function renderTuiFrame(
     truncateCell("Latest Heartbeat", wHeartbeat),
   ].join("  ");
 
+  // Names the host agent, version, model and effort behind native roles; the
+  // per-PR Harness/Model column is too narrow for them.
+  let agentsText: string | null = null;
+  try {
+    agentsText = formatRunAgents(detail.meta);
+  } catch {
+    // A malformed run.json must not break the live view.
+  }
+  const agentsLine = agentsText
+    ? style(ansi, "2", truncateCell(`Agents: ${agentsText}`, cols).trimEnd())
+    : undefined;
+
   const lines: string[] = [
     headerLine,
     scoreboardLine,
+    ...(agentsLine ? [agentsLine] : []),
     divider,
     style(ansi, "1", tableHeader),
     divider,
