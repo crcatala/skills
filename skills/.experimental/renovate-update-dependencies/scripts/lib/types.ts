@@ -157,6 +157,13 @@ export interface SkillConfig {
     require_verified_action_timestamp: boolean;
     min_action_age_days: number;
     ignore_scripts: boolean;
+    /**
+     * `if-available`: run the Blind Verifier in the harness's OS sandbox when
+     * it works (Codex read-only), else without one; either way under the
+     * script's guards. `required`: refuse to verify without an OS sandbox.
+     * See references/verifier-isolation.md.
+     */
+    verifier_sandbox: VerifierSandboxPolicy;
     merge_strategy: MergeStrategy;
     forbid_paths: string[];
     high_scrutiny_patterns: string[];
@@ -299,6 +306,14 @@ export interface DiscoverResult {
 }
 
 /** Resolved agent role settings captured at `init-run` for run provenance. */
+export type VerifierSandboxPolicy = "if-available" | "required";
+
+/**
+ * How the Blind Verifier was isolated: `os-sandbox` (the harness's read-only
+ * OS sandbox, plus the guards) or `guarded` (the guards only).
+ */
+export type VerifierIsolation = "os-sandbox" | "guarded";
+
 export interface RunAgentRecord {
   harness: string;
   /** Configured model; absent means the harness CLI's own default. */
@@ -321,6 +336,8 @@ export interface RunAgentRecord {
   problem?: string;
   /** Models the CLI reported serving the probe, when it reports them (Claude). */
   resolvedModels?: string[];
+  /** External verifier only: how it will be isolated (see `VerifierIsolation`). */
+  isolation?: VerifierIsolation;
   /**
    * For `native` roles: the host agent running the skill. `model`/`effort`
    * above come from the role config, else from the host (see `modelSource`).
@@ -437,6 +454,8 @@ export interface VerifierRecord {
   reviewedAt: string;
   summary?: string;
   findings: VerifierFinding[];
+  /** How the verifier ran (absent for native/emitted verdicts). */
+  isolation?: VerifierIsolation;
 }
 
 export interface PrStateRecord {

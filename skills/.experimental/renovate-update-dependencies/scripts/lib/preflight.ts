@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getCacheRoot } from "./config.ts";
 import {
+  checkCodexSandbox,
   checkHarnessReadiness,
   getCliVersion,
   harnessSpecFromRoleConfig,
@@ -20,6 +21,8 @@ import type {
   RunAgentRecord,
   RunHostRecord,
   SpawnRole,
+  VerifierIsolation,
+  VerifierSandboxPolicy,
 } from "./types.ts";
 
 /**
@@ -63,6 +66,8 @@ export interface AgentCheckResult extends HarnessReadiness {
   notes?: string[];
   /** Models the CLI reported serving the live probe (Claude), from this or a cached probe. */
   resolvedModels?: string[];
+  /** Verifier only: how `spawn` will isolate it (see references/verifier-isolation.md). */
+  isolation?: VerifierIsolation;
 }
 
 export interface OfflineCheck {
@@ -422,6 +427,11 @@ function resolveCheckTimeoutMs(env: NodeJS.ProcessEnv, override?: number): numbe
  * - `cached`: free checks, then a live probe unless a fresh cached pass exists
  *   and the free checks raised no suspects.
  * - `never`: free checks only; suspects are reported as unconfirmed notes.
+ *
+ * `verifierSandbox` (set only for the Blind Verifier) also decides how the
+ * verifier will be isolated: Codex's read-only OS sandbox when it starts here,
+ * else guards only, or a failure under `required`. The sandbox check costs no
+ * model call and is never cached: the host can change under a cached probe pass.
  */
 export async function checkAgentSpec(
   spec: HarnessSpec,
@@ -431,6 +441,7 @@ export async function checkAgentSpec(
     now?: Date;
     probeTimeoutMs?: number;
     checkTimeoutMs?: number;
+    verifierSandbox?: VerifierSandboxPolicy;
   },
 ): Promise<AgentCheckResult> {
   const env = options.env ?? process.env;
@@ -448,6 +459,39 @@ export async function checkAgentSpec(
   const cliVersion = await getCliVersion(spec.harness, readiness.cliPath, env, checkTimeoutMs);
   const base = { ...readiness, ...(cliVersion ? { cliVersion } : {}) };
 
+  let isolation: VerifierIsolation | undefined;
+  const isolationNotes: string[] = [];
+  if (options.verifierSandbox) {
+    const unavailable =
+      spec.harness === "codex"
+        ? await checkCodexSandbox(readiness.cliPath, env, checkTimeoutMs)
+        : `${spec.harness} has no OS sandbox this skill can drive`;
+    if (unavailable && options.verifierSandbox === "required") {
+      return {
+        ...base,
+        ready: false,
+        preflight: "failed",
+        problem:
+          `setup needed: policy.verifier_sandbox is "required", but the Blind Verifier cannot run in an OS sandbox ` +
+          `(${unavailable}). See references/verifier-isolation.md.`,
+      };
+    }
+    isolation = unavailable ? "guarded" : "os-sandbox";
+    if (unavailable && spec.harness === "codex") {
+      isolationNotes.push(
+        `Codex's OS sandbox cannot start here (${unavailable}); the verifier runs guarded, without it.`,
+      );
+    }
+  }
+  const withIsolation = <T extends AgentCheckResult>(r: T): T =>
+    isolation
+      ? {
+          ...r,
+          isolation,
+          ...(isolationNotes.length > 0 ? { notes: [...isolationNotes, ...(r.notes ?? [])] } : {}),
+        }
+      : r;
+
   const offline = await offlineCheckHarness(spec, readiness.cliPath, env, checkTimeoutMs);
   if (offline.problems.length > 0) {
     return {
@@ -464,7 +508,7 @@ export async function checkAgentSpec(
       ...offline.suspects.map((s) => `Unconfirmed (live probe skipped): ${s}`),
       ...offline.notes,
     ];
-    return { ...base, ...(notes.length > 0 ? { notes } : {}), preflight: "offline" };
+    return withIsolation({ ...base, ...(notes.length > 0 ? { notes } : {}), preflight: "offline" });
   }
 
   // Without a version we cannot tell when the CLI changes, so never trust a cached pass.
@@ -474,13 +518,13 @@ export async function checkAgentSpec(
   if (options.live === "cached" && key && offline.suspects.length === 0) {
     const hit = lookupProbeCache(env, key, now);
     if (hit) {
-      return {
+      return withIsolation({
         ...base,
         ...(offline.notes.length > 0 ? { notes: offline.notes } : {}),
         preflight: "cached",
         probedAt: hit.passedAt,
         ...(hit.resolvedModels ? { resolvedModels: hit.resolvedModels } : {}),
-      };
+      });
     }
   }
 
@@ -516,14 +560,14 @@ export async function checkAgentSpec(
     ...offline.suspects.map((s) => `Free check flagged this, but the live probe passed: ${s}`),
     ...offline.notes,
   ];
-  return {
+  return withIsolation({
     ...base,
     ...probed,
     ...(notes.length > 0 ? { notes } : {}),
     preflight: "live",
     probedAt,
     ...(probed.probe?.resolvedModels ? { resolvedModels: probed.probe.resolvedModels } : {}),
-  };
+  });
 }
 
 const ALL_ROLES: SpawnRole[] = ["worker", "verifier", "triage"];
@@ -554,6 +598,8 @@ function hostRecord(
  */
 export async function preflightRunAgents(options: {
   agents: { default_harness: string; roles: Partial<Record<SpawnRole, AgentRoleConfig>> };
+  /** `policy.verifier_sandbox` (default `if-available`). */
+  verifierSandbox?: VerifierSandboxPolicy;
   live: LiveProbePolicy;
   enforce: boolean;
   env?: NodeJS.ProcessEnv;
@@ -568,11 +614,15 @@ export async function preflightRunAgents(options: {
   results: Partial<Record<SpawnRole, AgentCheckResult>>;
 }> {
   const pending = new Map<string, Promise<AgentCheckResult>>();
-  const checkOnce = (spec: HarnessSpec): Promise<AgentCheckResult> => {
-    const key = JSON.stringify([spec.harness, spec.model ?? "", spec.effort ?? ""]);
+  const checkOnce = (spec: HarnessSpec, isVerifier: boolean): Promise<AgentCheckResult> => {
+    const key = JSON.stringify([spec.harness, spec.model ?? "", spec.effort ?? "", isVerifier]);
     let p = pending.get(key);
     if (!p) {
-      p = checkAgentSpec(spec, options);
+      const { verifierSandbox, ...common } = options;
+      p = checkAgentSpec(spec, {
+        ...common,
+        ...(isVerifier ? { verifierSandbox: verifierSandbox ?? "if-available" } : {}),
+      });
       pending.set(key, p);
     }
     return p;
@@ -587,7 +637,7 @@ export async function preflightRunAgents(options: {
       const roleCfg = options.agents.roles[role] ?? { harness: options.agents.default_harness };
       try {
         const spec = harnessSpecFromRoleConfig(roleCfg);
-        return { role, roleCfg, spec, result: await checkOnce(spec) };
+        return { role, roleCfg, spec, result: await checkOnce(spec, role === "verifier") };
       } catch (err) {
         // An unknown harness name is a failed role, not a crash (plan-only must still run).
         const result: AgentCheckResult = {
@@ -620,6 +670,7 @@ export async function preflightRunAgents(options: {
       ...(r.probedAt ? { probedAt: r.probedAt } : {}),
       ...(r.problem && !r.ready ? { problem: r.problem } : {}),
       ...(r.resolvedModels ? { resolvedModels: r.resolvedModels } : {}),
+      ...(r.isolation ? { isolation: r.isolation } : {}),
       ...(host ? { host: hostRecord(host, configModel, configEffort) } : {}),
     };
   }

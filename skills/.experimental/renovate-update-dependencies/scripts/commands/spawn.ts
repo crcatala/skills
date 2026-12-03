@@ -27,7 +27,13 @@ import {
   verifierMdPath,
   writeVerifierRecord,
 } from "../lib/state.ts";
-import type { SpawnRole, VerifierRecord } from "../lib/types.ts";
+import type { SpawnRole, VerifierIsolation, VerifierRecord } from "../lib/types.ts";
+import {
+  describeTampering,
+  resolveVerifierIsolation,
+  snapshotVerifierInputs,
+  type VerifierInputsSnapshot,
+} from "../lib/verifier-guard.ts";
 
 const VALID_ROLES: ReadonlySet<SpawnRole> = new Set([
   "worker",
@@ -60,25 +66,26 @@ export async function runSpawnCheck(
 ): Promise<{ ok: boolean; results: Record<string, AgentCheckResult> }> {
   const env = options.env ?? process.env;
   const results: Record<string, AgentCheckResult> = {};
-  const check = (spec: HarnessSpec) =>
+  const cfg = loadConfig({
+    configPath: options.configPath,
+    repo: options.repo,
+    repoRoot: options.repoRoot,
+    env,
+  });
+  const check = (spec: HarnessSpec, role?: string) =>
     checkAgentSpec(spec, {
       live: options.probe ? "always" : "never",
       env,
       probeTimeoutMs: options.probeTimeoutMs,
       checkTimeoutMs: options.checkTimeoutMs,
+      ...(role === "verifier" ? { verifierSandbox: cfg.policy.verifier_sandbox } : {}),
     });
 
   if (options.spec) {
     const parsed = parseHarnessSpec(options.spec);
     const key = options.role ?? options.spec;
-    results[key] = await check(parsed);
+    results[key] = await check(parsed, options.role);
   } else {
-    const cfg = loadConfig({
-      configPath: options.configPath,
-      repo: options.repo,
-      repoRoot: options.repoRoot,
-      env,
-    });
     const roles: SpawnRole[] = options.role
       ? [options.role]
       : ["worker", "verifier", "triage"];
@@ -87,7 +94,7 @@ export async function runSpawnCheck(
         const roleCfg = cfg.agents.roles[role] ?? {
           harness: cfg.agents.default_harness,
         };
-        return check(harnessSpecFromRoleConfig(roleCfg));
+        return check(harnessSpecFromRoleConfig(roleCfg), role);
       }),
     );
     roles.forEach((role, i) => {
@@ -160,6 +167,8 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
   logFile: string;
   outputFile?: string;
   verifier?: VerifierRecord;
+  /** Verifier only: how it was isolated (see references/verifier-isolation.md). */
+  isolation?: VerifierIsolation;
   error?: string;
 }> {
   const env = options.env ?? process.env;
@@ -223,6 +232,38 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
     }
   }
 
+  // The Blind Verifier judges code it must not change, with untrusted release
+  // notes in its prompt. Every harness runs it without GitHub write credentials
+  // and with its inputs snapshotted; Codex also gets its read-only OS sandbox
+  // when that works here (references/verifier-isolation.md).
+  let isolation: VerifierIsolation | undefined;
+  let inputsBefore: VerifierInputsSnapshot | undefined;
+  const proofDir = prDir ? join(prDir, "proof") : undefined;
+  const ownFiles = [logFile, `${logFile}.last.md`, ...(outputFile ? [outputFile] : [])];
+  const verifierSetupFailure = (error: string) => ({
+    ok: false,
+    role: options.role,
+    harness: spec.harness,
+    model: spec.model,
+    effort: spec.effort,
+    exitCode: 2,
+    timedOut: false,
+    durationMs: 0,
+    logFile,
+    outputFile,
+    error,
+  });
+  if (options.role === "verifier") {
+    const resolved = await resolveVerifierIsolation(spec, cfg.policy.verifier_sandbox, env);
+    if ("error" in resolved) return verifierSetupFailure(resolved.error);
+    isolation = resolved.isolation;
+    try {
+      inputsBefore = await snapshotVerifierInputs(options.worktreeDir, proofDir, ownFiles);
+    } catch (err) {
+      return verifierSetupFailure(`Could not snapshot the verifier's inputs: ${(err as Error).message}`);
+    }
+  }
+
   const res = await invokeHarness({
     spec,
     prompt: options.prompt,
@@ -231,9 +272,8 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
     outputFile,
     timeoutMs,
     ignoreScripts: options.ignoreScripts ?? cfg.policy.ignore_scripts,
-    // The Blind Verifier only reads the diff and evidence; deny it write access
-    // where the harness supports a sandbox (untrusted release notes are in its prompt).
-    readOnly: options.role === "verifier",
+    readOnly: isolation === "os-sandbox",
+    lockWrites: options.role === "verifier",
     env,
     checkTimeoutMs: options.checkTimeoutMs,
   });
@@ -266,6 +306,17 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
 
   let verifier: VerifierRecord | undefined;
   if (options.role === "verifier") {
+    let tampering: string | null;
+    try {
+      tampering = inputsBefore
+        ? describeTampering(
+            inputsBefore,
+            await snapshotVerifierInputs(options.worktreeDir, proofDir, ownFiles),
+          )
+        : null;
+    } catch (err) {
+      tampering = `could not re-check its inputs (${(err as Error).message})`;
+    }
     const parsed = parseVerifierOutput(res.outputText);
     const existingState =
       options.runDir && options.repo && options.prNumber !== undefined
@@ -286,8 +337,16 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
       usage,
       logFile: res.logFile,
       outputFile: res.outputFile,
+      ...(isolation ? { isolation } : {}),
       error,
     });
+
+    if (tampering) {
+      return failVerifier(
+        `Blind Verifier changed what it was reviewing (${tampering}); verdict discarded. ` +
+          "Restore the worktree and proof files, then re-run the verifier.",
+      );
+    }
 
     if (!parsed.verdict) {
       return failVerifier(
@@ -355,6 +414,7 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
         reviewedAt: new Date().toISOString(),
         ...(parsed.summary ? { summary: parsed.summary } : {}),
         findings: parsed.findings,
+        ...(isolation ? { isolation } : {}),
       };
       writeVerifierRecord(options.runDir, options.repo, options.prNumber, verifier);
       upsertPrState(options.runDir, options.repo, options.prNumber, {
@@ -384,6 +444,7 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
     logFile: res.logFile,
     outputFile: res.outputFile,
     ...(verifier ? { verifier } : {}),
+    ...(isolation ? { isolation } : {}),
   };
 }
 

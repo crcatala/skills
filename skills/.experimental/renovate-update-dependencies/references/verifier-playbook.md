@@ -28,9 +28,20 @@ family or harness configured via `agents.roles.verifier`).
 Judge only from the code, the upstream breaking changes, the diff, and the
 verifiable test/proof evidence.
 
+You run in the Worker's worktree and may run its tests and read anything in
+it, but change nothing: if the worktree's commit, any of its files, or any
+proof file differs after your run, your verdict is discarded
+(`verifier-isolation.md`). You have no GitHub write credentials.
+
 ## 2. Adversarial Audit Checklist
 
-Verify every item below; any failed item is a **blocking** finding:
+Verify every item below. A finding is **blocking** when it shows a plausible
+regression for *this* repository: code, inputs, configs, or call patterns the
+repo has or could reasonably gain. Inputs the repo never produces (an exotic
+Unicode line terminator inside a comment in a test helper's input, an escaped
+identifier nobody writes) are `[note]`s: report them, but don't block on them.
+Anti-shortcut violations (item 3) and missing breaking-change coverage always
+block.
 
 1. **Complete breaking-change coverage (DepBench #1 failure mode)**:
    - Compare every upstream breaking change against the entire codebase (not
@@ -115,6 +126,7 @@ Rules for the contract:
 - Always include `HEAD_SHA:` matching the exact commit reviewed.
 - Every `[blocking]` finding must cite a concrete file path (and line number
   when applicable) plus the exact gap or shortcut observed.
-- If `CHANGES_REQUESTED` persists after `orchestration.max_review_rounds`
-  (default `2`), the orchestrator escalates the PR to `held` with both
-  perspectives summarized in `assessment.md`.
+- If you still request changes on the commit with the last allowed fix
+  (`orchestration.max_review_rounds` fix cycles, default `2`), the orchestrator
+  escalates the PR to `held` with both perspectives summarized in
+  `assessment.md`.

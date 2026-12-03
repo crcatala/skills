@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   openSync,
@@ -444,6 +445,11 @@ export function upsertPrState(
   });
 }
 
+/**
+ * Writes `verifier.json` (the latest verdict, which gates merging) and keeps a
+ * copy of every round as `verifier-r<N>.json` / `verifier-r<N>.md`, so earlier
+ * rounds' findings survive the next review.
+ */
 export function writeVerifierRecord(
   runDir: string,
   repo: string,
@@ -455,6 +461,11 @@ export function writeVerifierRecord(
   const p = verifierJsonPath(runDir, repo, prNumber);
   withFileLock(`${p}.lock`, () => {
     writeJsonAtomic(p, record);
+    const round = readdirSync(dir).filter((f) => /^verifier-r\d+\.json$/.test(f)).length + 1;
+    writeJsonAtomic(join(dir, `verifier-r${round}.json`), record);
+    if (record.verifierFile && existsSync(record.verifierFile)) {
+      copyFileSync(record.verifierFile, join(dir, `verifier-r${round}.md`));
+    }
   });
   return p;
 }

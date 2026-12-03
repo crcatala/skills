@@ -318,6 +318,7 @@ async function cliInitRun(argv: string[]): Promise<void> {
   }
   const preflight = await preflightRunAgents({
     agents: cfg.agents,
+    verifierSandbox: cfg.policy.verifier_sandbox,
     live: planOnly || skipLive ? "never" : freshLive ? "always" : "cached",
     enforce: !planOnly,
     host: detectHostAgent({

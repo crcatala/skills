@@ -67,6 +67,7 @@ node {baseDir}/scripts/cli.ts config validate
     "require_verified_action_timestamp": false,
     "min_action_age_days": 7,
     "ignore_scripts": true,
+    "verifier_sandbox": "if-available",
     "merge_strategy": "squash",
     "forbid_paths": [".github/workflows/**"],
     "high_scrutiny_patterns": ["stripe*", "*auth*", "*crypto*", "prisma*", "drizzle*"]
@@ -153,6 +154,17 @@ today. `--fresh-preflight` ignores the cache; `--skip-preflight` runs only the
 free layer and reports suspects as unconfirmed notes instead of probing.
 Subscription sign-ins (ChatGPT, claude.ai) spend a little plan quota per probe
 rather than API dollars.
+
+**Verifier isolation.** `policy.verifier_sandbox` (`if-available`, the
+default, or `required`) decides whether the Blind Verifier must run in an OS
+sandbox. Every verifier harness runs without GitHub write credentials and with
+a tamper check on the code and proof it reviews; Codex also runs read-only in
+its OS sandbox when that can start here. Preflight runs `codex sandbox -- true`
+for a Codex verifier on every run (never cached) and records `isolation`
+(`os-sandbox` or `guarded`) in `run.json`; under `required`, a verifier that
+can't get an OS sandbox fails preflight with `setup needed`. Rationale, the
+host and Docker settings an OS sandbox needs, and the accepted risk:
+`verifier-isolation.md`.
 
 Each run's `run.json` records the resolved `agents` (`harness`, `model`,
 `effort`, `cliPath`, `cliVersion`, `preflight` — `live`, `cached` (with

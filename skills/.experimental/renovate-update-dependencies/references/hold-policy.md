@@ -54,9 +54,11 @@ or after retry/review caps) when **any** of these six boundaries is crossed:
    (`policy.high_scrutiny_patterns`: auth, crypto, payments, ORM/DB schema
    migrations) where automated tests and local smoke checks cannot meaningfully
    prove behavioral equivalence.
-6. **Unresolved Verifier objection or CI deadlock**: Worker and Blind Verifier
-   remain deadlocked after `orchestration.max_review_rounds`, or CI still fails
-   after `orchestration.max_ci_retries` / `worker_timeout_minutes`.
+6. **Unresolved Verifier objection or CI deadlock**: the Blind Verifier still
+   requests changes on the commit with the last allowed fix
+   (`orchestration.max_review_rounds` fix cycles; that last fix is always
+   re-verified, so a fixed-but-unreviewed commit is never a reason to hold), or
+   CI still fails after `orchestration.max_ci_retries` / `worker_timeout_minutes`.
 
 > **Note on grouped PRs**: If a single package inside a grouped Renovate PR
 > hits a Hold boundary, hold the PR cleanly and name the **exact culprit

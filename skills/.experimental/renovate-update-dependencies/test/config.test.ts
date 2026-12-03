@@ -63,6 +63,7 @@ describe("loadConfig", () => {
     assert.equal(cfg.policy.require_verified_action_timestamp, false);
     assert.equal(cfg.policy.min_action_age_days, 7);
     assert.equal(cfg.policy.ignore_scripts, true);
+    assert.equal(cfg.policy.verifier_sandbox, "if-available");
     assert.equal(cfg.github.post_comments, "never");
     assert.equal(cfg.monitor.auto_launch, "none");
     assert.deepEqual(cfg.config_sources, ["built-in defaults"]);
@@ -148,6 +149,10 @@ describe("loadConfig", () => {
       JSON.stringify({ orchestration: { mode: "yolo" } }),
     );
     assert.throws(() => loadConfig({ configPath: badPath }), /Invalid orchestration\.mode/);
+    writeFileSync(badPath, JSON.stringify({ policy: { verifier_sandbox: "off" } }));
+    assert.throws(() => loadConfig({ configPath: badPath }), /Invalid policy\.verifier_sandbox: off/);
+    writeFileSync(badPath, JSON.stringify({ policy: { verifier_sandbox: "required" } }));
+    assert.equal(loadConfig({ configPath: badPath }).policy.verifier_sandbox, "required");
   });
 });
 

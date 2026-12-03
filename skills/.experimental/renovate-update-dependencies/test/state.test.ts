@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -18,7 +18,9 @@ import {
   readRunMeta,
   recordLocalHold,
   upsertPrState,
+  verifierMdPath,
   withFileLock,
+  writeVerifierRecord,
 } from "../scripts/lib/state.ts";
 
 const stateModuleUrl = new URL("../scripts/lib/state.ts", import.meta.url).href;
@@ -198,5 +200,29 @@ describe("hold index and markers", () => {
       heldAt: "2026-12-02T10:00:00Z",
     });
     assert.equal(getLocalHold(stateRoot, "acme/app", 7)?.reason, "case test");
+  });
+});
+
+describe("writeVerifierRecord", () => {
+  test("keeps every round's verdict and markdown next to the latest one", () => {
+    const runDir = mkTemp();
+    const md = verifierMdPath(runDir, "acme/app", 9);
+    mkdirSync(join(md, ".."), { recursive: true });
+    for (const [i, verdict] of (["CHANGES_REQUESTED", "APPROVE"] as const).entries()) {
+      writeFileSync(md, `VERDICT: ${verdict}\n`);
+      writeVerifierRecord(runDir, "acme/app", 9, {
+        verdict,
+        headSha: String(i).repeat(40),
+        harness: "codex",
+        verifierFile: md,
+        reviewedAt: "2026-12-03T00:00:00Z",
+        findings: [],
+      });
+    }
+    const dir = join(md, "..");
+    assert.equal(JSON.parse(readFileSync(join(dir, "verifier.json"), "utf8")).verdict, "APPROVE");
+    assert.equal(JSON.parse(readFileSync(join(dir, "verifier-r1.json"), "utf8")).verdict, "CHANGES_REQUESTED");
+    assert.match(readFileSync(join(dir, "verifier-r1.md"), "utf8"), /CHANGES_REQUESTED/);
+    assert.match(readFileSync(join(dir, "verifier-r2.md"), "utf8"), /APPROVE/);
   });
 });

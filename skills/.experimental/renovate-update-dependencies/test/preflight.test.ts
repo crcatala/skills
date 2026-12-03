@@ -66,6 +66,13 @@ if [ "$1" = "login" ]; then
   esac
   echo "Logged in using \${FAKE_CODEX_AUTH:-ChatGPT}"; exit 0
 fi
+if [ "$1" = "sandbox" ]; then
+  if [ "\${FAKE_CODEX_SANDBOX:-ok}" = "blocked" ]; then
+    echo "bwrap: No permissions to create a new namespace, likely because the kernel does not allow non-privileged user namespaces." >&2
+    exit 1
+  fi
+  exit 0
+fi
 if [ "$1" = "debug" ] && [ "$2" = "models" ]; then
   cat <<'JSON'
 {"models":[
@@ -499,6 +506,54 @@ describe("preflightRunAgents", () => {
     assert.deepEqual(again.agents.verifier?.resolvedModels, ["claude-haiku-5-5"]);
   });
 
+  test("a codex verifier runs in its OS sandbox when it starts, else guarded; required refuses", async () => {
+    const { env } = setup();
+    const agents = {
+      default_harness: "native",
+      roles: { worker: { harness: "native" }, verifier: { harness: "codex", model: "m1" }, triage: { harness: "native" } },
+    };
+    const ok = await preflightRunAgents({ agents, live: "cached", enforce: true, env });
+    assert.equal(ok.ok, true, ok.results.verifier?.problem);
+    assert.equal(ok.agents.verifier?.preflight, "live");
+    assert.equal(ok.agents.verifier?.isolation, "os-sandbox");
+
+    const blocked = { ...env, FAKE_CODEX_SANDBOX: "blocked" };
+    const guarded = await preflightRunAgents({ agents, live: "cached", enforce: true, env: blocked });
+    assert.equal(guarded.ok, true, guarded.results.verifier?.problem);
+    assert.equal(guarded.agents.verifier?.isolation, "guarded");
+    assert.match(guarded.results.verifier?.notes?.[0] ?? "", /OS sandbox cannot start here \(bwrap: No permissions/);
+
+    // Checked on every run: a cached probe pass doesn't hide a sandbox that broke since.
+    const required = await preflightRunAgents({
+      agents, live: "cached", enforce: true, env: blocked, verifierSandbox: "required",
+    });
+    assert.equal(required.ok, false);
+    assert.equal(required.agents.verifier?.preflight, "failed");
+    assert.match(required.agents.verifier?.problem ?? "", /^setup needed: policy\.verifier_sandbox is "required".*bwrap: No permissions/);
+
+    // A codex worker never runs in the sandbox, so the check does not apply to it.
+    const worker = await preflightRunAgents({
+      agents: { ...agents, roles: { ...agents.roles, worker: { harness: "codex", model: "m1" }, verifier: { harness: "native" } } },
+      live: "cached", enforce: true, env: blocked, verifierSandbox: "required",
+    });
+    assert.equal(worker.ok, true, worker.results.worker?.problem);
+    assert.equal(worker.agents.worker?.isolation, undefined);
+  });
+
+  test("a claude verifier is guarded, and refused under required", async () => {
+    const { env } = setup();
+    const agents = {
+      default_harness: "native",
+      roles: { worker: { harness: "native" }, verifier: { harness: "claude" }, triage: { harness: "native" } },
+    };
+    const guarded = await preflightRunAgents({ agents, live: "cached", enforce: true, env });
+    assert.equal(guarded.ok, true, guarded.results.verifier?.problem);
+    assert.equal(guarded.agents.verifier?.isolation, "guarded");
+    const required = await preflightRunAgents({ agents, live: "cached", enforce: true, env, verifierSandbox: "required" });
+    assert.equal(required.ok, false);
+    assert.match(required.agents.verifier?.problem ?? "", /claude has no OS sandbox/);
+  });
+
   test("fails on any broken role when enforced, records without failing when not", async () => {
     const { env } = setup();
     const agents = {
@@ -743,6 +798,7 @@ describe("spawn provenance", () => {
             effort: "high",
             cliVersion: "codex-cli 9.9.9",
             preflight: "live",
+            isolation: "guarded",
           },
         },
       },
@@ -752,7 +808,7 @@ describe("spawn provenance", () => {
     );
     assert.match(
       md,
-      /\*\*Agents:\*\* worker native · verifier codex\/cli default · high \(codex-cli 9\.9\.9; probed\)/,
+      /\*\*Agents:\*\* worker native · verifier codex\/cli default · high \(codex-cli 9\.9\.9; probed; guarded, no OS sandbox\)/,
     );
   });
 });

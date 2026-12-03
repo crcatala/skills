@@ -19,6 +19,7 @@ Reference playbooks (read before dispatching the corresponding role):
 - [references/hold-policy.md](references/hold-policy.md) — Do-Not-Hold vs. Hold boundaries and Decision Brief template (`assessment.md`)
 - [references/supply-chain.md](references/supply-chain.md) — untrusted-input delimiting, cooldown & Action-age rules, `ignoreScripts`, secret scrubbing
 - [references/config-schema.md](references/config-schema.md) — config paths, security precedence, multi-harness role specs
+- [references/verifier-isolation.md](references/verifier-isolation.md) — why the Verifier runs guarded, when an OS sandbox applies, `policy.verifier_sandbox`
 
 ## Requirements
 
@@ -245,7 +246,12 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
    - Build a **blind** prompt (per `references/verifier-playbook.md`) with
      `git diff <rebasedBaseSha>..HEAD`, upstream breaking-change inventory,
      test/proof outputs, and proof image paths—**excluding** the worker's
-     narrative rationale.
+     narrative rationale. Don't tell the Verifier how to weigh its checklist
+     (for example that evidence it cannot re-run is fine). `spawn` runs it
+     without GitHub write credentials and discards its verdict if it changes
+     the worktree or proof files (`references/verifier-isolation.md`). If it
+     reports that it cannot run commands, stop and fix the setup rather than
+     working around it in the prompt.
    - **External CLI verifier**:
 
      ```bash
@@ -267,9 +273,13 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
      ```
 
    - On `CHANGES_REQUESTED`, send the blocking file/line findings back to the
-     Worker, re-run `diff-scope`, and re-verify (up to
-     `orchestration.max_review_rounds`, default `2`). Unresolved disagreement
-     escalates to `held` with a Decision Brief.
+     Worker, re-run `diff-scope`, and re-verify.
+     `orchestration.max_review_rounds` (default `2`) limits **fix cycles**, not
+     reviews: the commit with the last allowed fix is always reviewed, and the
+     PR is held only if that review still requests changes. A review that
+     failed to run (harness error, timeout, no verdict) does not count; fix the
+     setup and retry, or hold naming the setup problem. Each round is kept as
+     `prs/<id>/verifier-r<N>.md`; `verifier.md` is the latest.
 
 5. **Push, CI Wait & Safe Merge**:
    - In `dry-run` mode: run `safe-merge --run-dir <runDir>` (verifies local
@@ -309,6 +319,10 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
    node {baseDir}/scripts/cli.ts workspace cleanup \
      --repo <repo> --worktree <worktreeDir> --branch <branchName>
    ```
+
+   Leave the machine as you found it: if you installed a toolchain to test the
+   PR (for example a Node version via `mise` or `nvm` for a runtime bump),
+   remove it now, or list it under leftovers in your final message.
 
 ### Phase 4: Executive Reports & Handoff
 
