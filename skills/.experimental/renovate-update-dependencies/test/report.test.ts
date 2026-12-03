@@ -257,4 +257,72 @@ describe("generateReport", () => {
     assert.match(html, /In Progress \/ Unfinished PRs/);
     assert.doesNotMatch(html, /href="javascript:/i);
   });
+
+  test("plan-only: shows planning PRs as Planned verdicts, not In Progress", () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({
+      stateRoot,
+      mode: "plan-only",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 5,
+      now: new Date("2026-12-02T10:00:00Z"),
+    });
+
+    upsertPrState(runDir, "acme/app", 11, {
+      phase: "planning",
+      track: "fast-path",
+      title: "chore(deps): update vitest to v5",
+      refactorSummary: "Breaking-change audit is clean. Merge.",
+    });
+    upsertPrState(runDir, "acme/app", 12, {
+      phase: "planning",
+      track: "migrate",
+      title: "chore(deps): update eslint to v10",
+      refactorSummary: "Convert to flat config.",
+    });
+    upsertPrState(runDir, "acme/app", 13, {
+      phase: "queued",
+      title: "chore(deps): update ora to v10",
+    });
+
+    const res = generateReport({
+      runDir,
+      now: new Date("2026-12-02T10:05:00Z"),
+    });
+    assert.equal(res.counts.planned, 2);
+    assert.equal(res.counts.inProgress, 1);
+    assert.match(res.scoreboard, /Planned: 2/);
+    assert.match(res.scoreboard, /In Progress: 1/);
+
+    const md = readFileSync(res.mdPath, "utf8");
+    assert.match(md, /## Planned \(Plan-Only Verdicts\)/);
+    assert.match(md, /acme\/app#11[^\n]*fast-path \(would merge as-is\)[^\n]*Breaking-change audit is clean/);
+    assert.match(md, /acme\/app#12[^\n]*migrate \(would edit, verify, then merge\)/);
+    const unfinished = md.slice(md.indexOf("### In Progress / Unfinished PRs"));
+    assert.match(unfinished, /acme\/app#13/);
+    assert.doesNotMatch(unfinished, /acme\/app#1[12]/);
+
+    const html = readFileSync(res.htmlPath, "utf8");
+    assert.match(html, /Planned \(Plan-Only Verdicts\)/);
+    assert.match(html, /<span class="lbl">Planned<\/span>/);
+  });
+
+  test("planning outside plan-only stays In Progress", () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({
+      stateRoot,
+      mode: "dry-run",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 5,
+      now: new Date("2026-12-02T10:00:00Z"),
+    });
+    upsertPrState(runDir, "acme/app", 21, { phase: "planning", track: "fast-path" });
+
+    const res = generateReport({ runDir, now: new Date("2026-12-02T10:05:00Z") });
+    assert.equal(res.counts.planned, 0);
+    assert.equal(res.counts.inProgress, 1);
+    assert.doesNotMatch(readFileSync(res.mdPath, "utf8"), /## Planned/);
+  });
 });

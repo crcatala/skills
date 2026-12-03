@@ -17,6 +17,17 @@ Work through these autonomously (Worker + Blind Verifier + CI):
   branch.
 - Upgrading a tightly coupled peer pair that requires coordinated migration
   steps documented upstream.
+- Dev-only typings or tooling whose major is newer than the repo's lowest
+  supported runtime, for example `@types/node` 26 while `engines` still allows
+  Node 22. This is a judgment call, not a product decision: merge it when CI
+  passes on every supported runtime, and note the gap in `research.md`. Follow
+  an existing cap (a Renovate `allowedVersions` rule, or typings deliberately
+  pinned to the floor) if the repo already has one. Don't add a cap or close
+  the PR on your own.
+- Any choice that maintainers could reasonably make either way without
+  breaking users. Pick the sensible default, record why in `research.md`, and
+  continue. Hold only when a wrong guess would break users or commit the
+  project to something it can't easily undo.
 
 ## 2. DO Hold For
 
@@ -29,7 +40,10 @@ or after retry/review caps) when **any** of these six boundaries is crossed:
 2. **Out-of-repo infrastructure contract or license change**: The upgrade
    requires bumping a database, OS image, cloud hosting runtime (violating
    `runtime_constraints`), or introduces a material license change (e.g.
-   MIT/Apache → BSL/SSPL/AGPL).
+   MIT/Apache → BSL/SSPL/AGPL). Something outside the repository has to
+   change. Narrowing the repo's own supported range (`engines`, CI matrix,
+   `.node-version`) is not this boundary: if it really needs a maintainer, it
+   is boundary 1.
 3. **Supply-chain or security red flag**: Unaged release or SHA-pinned Action
    violation, unexpected lifecycle script escalation (`preinstall`/`postinstall`),
    maintainer/tarball anomaly, retracted version, or a new unresolved CVE

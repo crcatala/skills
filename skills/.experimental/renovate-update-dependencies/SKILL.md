@@ -199,7 +199,11 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
 
      clean up the worktree, and advance to the next PR in the repo.
    - In `plan-only` mode, emit the research summary and clean up without editing
-     or pushing.
+     or pushing: `emit --phase planning --track <track> --refactor-summary
+     "<one-line verdict>"`. The report lists these as Planned verdicts.
+   - Emit `researching` when each PR starts and its result as soon as that PR
+     finishes. Don't batch emits at the end of the repo or run, or `monitor`
+     shows nothing until everything is done.
 
 3. **Inspect & persist diff scope**:
 
