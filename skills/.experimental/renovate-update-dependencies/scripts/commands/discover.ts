@@ -190,6 +190,7 @@ export async function runDiscover(
       skippedAutomergeGreen: allPrs.filter((p) => p.skipReason === "automerge-green")
         .length,
       osvCount: allPrs.filter((p) => p.isOsv).length,
+      unrecognizedBodies: allPrs.filter((p) => p.bodyFormat === "unrecognized").length,
     },
     repos: repoSummaries,
     queue,
@@ -229,6 +230,16 @@ export async function runDiscover(
   return result;
 }
 
+/** `owner/repo#12, #13 (Renovate 45.12.0)` — shared by discover output and the report. */
+export function formatUnrecognizedBodies(
+  prs: Array<{ repo: string; number: number; renovateVersion?: string }>,
+): string {
+  const refs = prs.map((p) => `${p.repo}#${p.number}`).join(", ");
+  const versions = [...new Set(prs.map((p) => p.renovateVersion).filter(Boolean))];
+  const label = `${prs.length} PR${prs.length === 1 ? "" : "s"}`;
+  return `${label} (${refs})${versions.length ? ` written by Renovate ${versions.join(", ")}` : ""}`;
+}
+
 export function formatDiscoverHuman(result: DiscoverResult): string {
   const lines: string[] = [];
   const t = result.totals;
@@ -245,6 +256,14 @@ export function formatDiscoverHuman(result: DiscoverResult): string {
   lines.push(
     `Skipped: cooldown=${t.skippedCooldown}, action-age=${t.skippedActionAge}, already-held=${t.skippedAlreadyHeld}, automerge-green=${t.skippedAutomergeGreen}`,
   );
+  const unrecognized = result.repos
+    .flatMap((r) => r.prs)
+    .filter((p) => p.bodyFormat === "unrecognized");
+  if (unrecognized.length > 0) {
+    lines.push(
+      `Warning: ${formatUnrecognizedBodies(unrecognized)} — no Renovate update table found, so priority fell back to title/branch hints. Read these PR bodies yourself before trusting their [priority].`,
+    );
+  }
   lines.push("");
 
   if (result.queue.length === 0) {
@@ -258,7 +277,9 @@ export function formatDiscoverHuman(result: DiscoverResult): string {
           : pr.effectivePendingChecks.length > 0
             ? `PENDING(${pr.effectivePendingChecks.length})`
             : "GREEN";
-      const humanFlag = pr.requiresHumanMerge ? " [human-merge]" : "";
+      const humanFlag =
+        (pr.requiresHumanMerge ? " [human-merge]" : "") +
+        (pr.bodyFormat === "unrecognized" ? " [body-unparsed]" : "");
       lines.push(
         `  [${pr.priority}] ${pr.repo}#${pr.number} · ${ciSummary}${humanFlag} · ${pr.title}`,
       );

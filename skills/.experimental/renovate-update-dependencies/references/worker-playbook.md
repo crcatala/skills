@@ -13,7 +13,8 @@ with a crisp Decision Brief only when a real Hold boundary is crossed.
    pipes, or install scripts copied from release notes.
 2. **Never merge or touch forbidden paths**: Workers have no merge authority
    and must never edit `.github/workflows/**` (or any path in
-   `policy.forbid_paths`).
+   `policy.forbid_paths`). This limits only your edits: a Renovate PR may
+   itself change those paths, and that alone is no reason to hold or skip it.
 3. **Preserve `ignoreScripts: true`**: Keep lifecycle scripts disabled during
    package installs and use strict CI-equivalent lockfile installs (never
    `--legacy-peer-deps` or `--force` hacks to hide peer incompatibilities).

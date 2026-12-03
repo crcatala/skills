@@ -1,0 +1,9 @@
+This PR contains the following updates:
+
+| Package | Change | [Age](https://docs.renovatebot.com/merge-confidence/) | [Confidence](https://docs.renovatebot.com/merge-confidence/) |
+|---|---|---|---|
+| [@types/node](https://redirect.github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/node) ([source](https://redirect.github.com/DefinitelyTyped/DefinitelyTyped/tree/HEAD/types/node)) | [`26.6.6` → `26.6.10`](https://renovatebot.com/diffs/npm/@types%2fnode/26.6.6/26.6.10) | ![age](https://developer.mend.io/api/mc/badges/age/npm/@types%2fnode/26.6.10?slim=true) | ![confidence](https://developer.mend.io/api/mc/badges/confidence/npm/@types%2fnode/26.6.6/26.6.10?slim=true) |
+| [@types/react](https://redirect.github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/react) ([source](https://redirect.github.com/DefinitelyTyped/DefinitelyTyped/tree/HEAD/types/react)) | [`19.3.0` → `19.3.3`](https://renovatebot.com/diffs/npm/@types%2freact/19.3.0/19.3.3) | ![age](https://developer.mend.io/api/mc/badges/age/npm/@types%2freact/19.3.3?slim=true) | ![confidence](https://developer.mend.io/api/mc/badges/confidence/npm/@types%2freact/19.3.0/19.3.3?slim=true) |
+| [@types/three](https://redirect.github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/three) ([source](https://redirect.github.com/DefinitelyTyped/DefinitelyTyped/tree/HEAD/types/three)) | [`^0.186.0` → `^0.187.0`](https://renovatebot.com/diffs/npm/@types%2fthree/0.186.0/0.187.0) | ![age](https://developer.mend.io/api/mc/badges/age/npm/@types%2fthree/0.187.0?slim=true) | ![confidence](https://developer.mend.io/api/mc/badges/confidence/npm/@types%2fthree/0.186.0/0.187.0?slim=true) |
+
+<!--renovate-debug:eyJjcmVhdGVkSW5WZXIiOiI0NC4yMjAuMCIsInVwZGF0ZWRJblZlciI6IjQ1LjEyLjAiLCJ0YXJnZXRCcmFuY2giOiJtYWluIiwibGFiZWxzIjpbImRlcGVuZGVuY2llcyJdfQ==-->

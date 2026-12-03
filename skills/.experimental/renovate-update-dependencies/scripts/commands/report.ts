@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative } from "node:path";
 import { getBoolFlag, getStringFlag, parseArgs, UsageError } from "../lib/args.ts";
 import { formatAgentLabel } from "../lib/harnesses.ts";
+import { formatUnrecognizedBodies } from "./discover.ts";
 import { collectHostStats, mergeStats } from "../lib/session-stats.ts";
 import {
   finishRun,
@@ -361,6 +362,18 @@ export function formatRunUsageSummary(meta: RunMeta | null): string | null {
   return meta?.usage?.host ? line : `${line} · ${ORCHESTRATOR_NOT_MEASURED}`;
 }
 
+/**
+ * Surfaces Renovate body-format drift: PRs whose body had no update table, so
+ * their priority came from title/branch hints only.
+ */
+function unrecognizedBodyWarning(discovery: DiscoverResult | null): string | null {
+  const prs = (discovery?.repos ?? [])
+    .flatMap((r) => r.prs)
+    .filter((p) => p.bodyFormat === "unrecognized");
+  if (prs.length === 0) return null;
+  return `Renovate PR body format not recognized on ${formatUnrecognizedBodies(prs)}. Priorities for these fell back to title/branch hints; the update-table parser in scripts/lib/github.ts likely needs a new fixture.`;
+}
+
 function renderUsageMarkdown(meta: RunMeta | null, entries: ReportPrEntry[]): string[] {
   const rows = usageRows(meta);
   const lines: string[] = ["## 6. Agent Usage", ""];
@@ -646,6 +659,7 @@ export function renderReportMarkdown(
   );
   const redBases = collectRedBaseBranches(discovery, entries);
   const scanErrors = (discovery?.repos ?? []).filter((r) => r.error);
+  const bodyWarning = unrecognizedBodyWarning(discovery);
 
   // 1. Decisions Needed (Held PRs) — always first
   lines.push("## 1. Decisions Needed (Held PRs)");
@@ -801,6 +815,12 @@ export function renderReportMarkdown(
     lines.push("");
   }
 
+  if (bodyWarning) {
+    lines.push("### Discovery Warnings");
+    lines.push(`- ${bodyWarning}`);
+    lines.push("");
+  }
+
   if (skipped.length > 0) {
     lines.push("### Skipped PRs");
     lines.push("| PR | Title | Reason | Details |");
@@ -862,6 +882,7 @@ export function renderReportMarkdown(
   if (
     redBases.length === 0 &&
     scanErrors.length === 0 &&
+    !bodyWarning &&
     skipped.length === 0 &&
     failed.length === 0 &&
     inProgress.length === 0
@@ -935,6 +956,7 @@ export function renderReportHtml(
   );
   const redBases = collectRedBaseBranches(discovery, entries);
   const scanErrors = (discovery?.repos ?? []).filter((r) => r.error);
+  const bodyWarning = unrecognizedBodyWarning(discovery);
 
   const heldHtml =
     held.length === 0
@@ -1006,6 +1028,10 @@ export function renderReportHtml(
               `<li><strong>${escapeHtml(rb.repo)}</strong>: ${rb.checks.map((c) => `<code>${escapeHtml(c)}</code>`).join(", ")}</li>`,
           )
           .join("")}</ul>`;
+
+  const bodyWarnHtml = bodyWarning
+    ? `<h3>Discovery Warnings</h3><ul><li>${escapeHtml(bodyWarning)}</li></ul>`
+    : "";
 
   const scanErrHtml =
     scanErrors.length === 0
@@ -1090,7 +1116,7 @@ export function renderReportHtml(
           .join("")}</tbody></table>`;
 
   const section5Empty =
-    !redBaseHtml && !scanErrHtml && !skippedHtml && !failedHtml && !inProgressHtml
+    !redBaseHtml && !scanErrHtml && !bodyWarnHtml && !skippedHtml && !failedHtml && !inProgressHtml
       ? '<p class="muted">None.</p>'
       : "";
 
@@ -1259,7 +1285,7 @@ export function renderReportHtml(
 
     <section>
       <h2>5. Skipped, Red Base Branches &amp; Failed</h2>
-      ${redBaseHtml}${scanErrHtml}${skippedHtml}${failedHtml}${inProgressHtml}${section5Empty}
+      ${redBaseHtml}${scanErrHtml}${bodyWarnHtml}${skippedHtml}${failedHtml}${inProgressHtml}${section5Empty}
     </section>
 
     ${renderUsageHtml(meta, entries)}

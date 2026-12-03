@@ -277,9 +277,19 @@ export async function cliEmit(argv: string[]): Promise<void> {
   const updated = upsertPrState(runDir, repo, prNumber, patch);
 
   let holdMarker: string | undefined;
+  let holdNotRecorded: string | undefined;
   if (getBoolFlag(flags, "record-hold") || phase === "held") {
     const sha = headSha ?? updated.headSha;
-    if (sha) {
+    // A plan-only "would hold" is a preview: persisting it would make every
+    // later run skip the PR as already-held before anyone acted on it. Without
+    // run.json (a run pruned while still in use) the mode is unknown, so the
+    // hold is not persisted either.
+    const mode = sha ? readRunMeta(runDir)?.mode : undefined;
+    if (sha && !mode) {
+      holdNotRecorded = "run metadata missing (run.json); hold not persisted";
+    } else if (sha && mode === "plan-only") {
+      holdNotRecorded = "plan-only runs never persist holds";
+    } else if (sha) {
       const stateRoot = getStringFlag(flags, "state-root") ?? getStateRoot();
       recordLocalHold(stateRoot, {
         repo,
@@ -298,6 +308,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
         state: updated,
         ...(verifierRecord ? { verifier: verifierRecord } : {}),
         ...(holdMarker ? { holdMarker } : {}),
+        ...(holdNotRecorded ? { holdNotRecorded } : {}),
       },
       null,
       2,

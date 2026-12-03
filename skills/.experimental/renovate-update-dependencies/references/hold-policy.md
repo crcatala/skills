@@ -98,7 +98,9 @@ recommendation directly into the top section of `report.md` and `report.html`:
 
 ## 4. Recording a Hold
 
-Always record holds via `emit --phase held --record-hold`:
+Always record holds via `emit --phase held --record-hold`. In `plan-only` runs
+the same command records the phase but never writes `holds.json` (its output
+says `holdNotRecorded`): a plan-only hold is a preview, not a decision.
 
 ```bash
 node {baseDir}/scripts/cli.ts emit \

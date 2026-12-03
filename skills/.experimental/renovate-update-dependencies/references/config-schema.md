@@ -169,10 +169,21 @@ fails a run:
 
 | Host | Identified by | Model | Effort | Version |
 |------|---------------|-------|--------|---------|
-| Claude Code | `CLAUDECODE=1` / `AI_AGENT` | latest assistant message in `<CLAUDE_CONFIG_DIR>/projects/*/<CLAUDE_CODE_SESSION_ID>.jsonl` | `CLAUDE_EFFORT` | `AI_AGENT` |
+| Claude Code | `CLAUDECODE=1` / `AI_AGENT` | latest assistant message in `<CLAUDE_CONFIG_DIR>/projects/*/<CLAUDE_CODE_SESSION_ID>.jsonl` | latest `perTurnEffort` (else `effort`) in the same transcript, else `CLAUDE_EFFORT` | `AI_AGENT` |
 | Codex | `CODEX_THREAD_ID` | latest `turn_context` in the rollout under `$CODEX_HOME/sessions` | same | rollout `session_meta.cli_version` |
 | pi | `PI_CODING_AGENT` / `AI_AGENT=pi` | `PI_PROVIDER`/`PI_MODEL`, else `PI_SESSION_FILE` | `PI_REASONING_LEVEL`, else session file | — |
 | other | `AI_AGENT` | `--host-model` | `--host-effort` | `AI_AGENT` |
+
+`CLAUDE_EFFORT` is fixed when Claude Code starts, so it misses a mid-session
+`/effort` change; the transcript records the effort each request was sent
+with.
+
+**Running cheaper.** The skill sets no model or effort of its own: native roles
+use whatever the session was started with. To spend fewer tokens, start the
+session at a lower effort (`claude --effort low`, `/effort low` before invoking
+the skill, or the effort picker in your client). Spawned roles take `model` and
+`effort` from their role config, for example a `low`-effort Worker spawned
+from a `high`-effort host.
 
 A model or effort pinned in the role config wins; `--host-model` /
 `--host-effort` on `init-run` fill only what detection missed (shown as
