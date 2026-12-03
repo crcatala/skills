@@ -450,6 +450,19 @@ export async function checkAgentSpec(
 
   const readiness = await checkHarnessReadiness(spec, { env, checkTimeoutMs });
   if (spec.harness === "native") {
+    // A native verifier runs under the host agent's own permissions; the
+    // script cannot sandbox it, so "required" cannot be met.
+    if (options.verifierSandbox === "required") {
+      return {
+        ...readiness,
+        ready: false,
+        preflight: "failed",
+        problem:
+          `setup needed: policy.verifier_sandbox is "required", but a native Blind Verifier cannot run in an OS sandbox ` +
+          `(it runs under the host agent's own permissions). Use a codex verifier, or "if-available". ` +
+          `See references/verifier-isolation.md.`,
+      };
+    }
     return { ...readiness, preflight: "native" };
   }
   if (!readiness.ready || !readiness.cliPath) {

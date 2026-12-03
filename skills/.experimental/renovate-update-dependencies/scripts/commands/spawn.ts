@@ -284,6 +284,20 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
     ? recordSpawnUsage(options, spec.harness, res.sessionId, res.stdout, env)
     : undefined;
 
+  // Checked on every exit, failed runs included: a verifier that changes its
+  // inputs and then crashes must not leave the change as the retry's baseline.
+  let tampering: string | null = null;
+  if (options.role === "verifier" && inputsBefore) {
+    try {
+      tampering = describeTampering(
+        inputsBefore,
+        await snapshotVerifierInputs(options.worktreeDir, proofDir, ownFiles),
+      );
+    } catch (err) {
+      tampering = `could not re-check its inputs (${(err as Error).message})`;
+    }
+  }
+
   if (!res.ok) {
     return {
       ok: false,
@@ -300,23 +314,15 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
       usage,
       logFile: res.logFile,
       outputFile: res.outputFile,
-      error: res.error,
+      error: tampering
+        ? `Blind Verifier changed what it was reviewing (${tampering}) and then failed: ${res.error ?? "no error reported"}. ` +
+          "Restore the worktree and proof files, then re-run the verifier."
+        : res.error,
     };
   }
 
   let verifier: VerifierRecord | undefined;
   if (options.role === "verifier") {
-    let tampering: string | null;
-    try {
-      tampering = inputsBefore
-        ? describeTampering(
-            inputsBefore,
-            await snapshotVerifierInputs(options.worktreeDir, proofDir, ownFiles),
-          )
-        : null;
-    } catch (err) {
-      tampering = `could not re-check its inputs (${(err as Error).message})`;
-    }
     const parsed = parseVerifierOutput(res.outputText);
     const existingState =
       options.runDir && options.repo && options.prNumber !== undefined

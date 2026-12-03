@@ -246,6 +246,7 @@ if [ -n "\${CLAUDECODE:-}" ]; then echo "nested session leaked" >&2; exit 9; fi
 if [ "\${CLAUDE_CODE_OAUTH_TOKEN:-}" != "sk-ant-oat-allowed" ]; then echo "oauth token stripped" >&2; exit 8; fi
 if [ "\${GIT_SSH_COMMAND:-}" != "false" ] || [ ! -d "\${GH_CONFIG_DIR:-/nonexistent}" ]; then echo "write credentials not locked" >&2; exit 7; fi
 if [ -n "\${FAKE_TAMPER:-}" ]; then echo tampered > "$FAKE_TAMPER"; fi
+if [ -n "\${FAKE_CRASH:-}" ]; then echo "crashed" >&2; exit 3; fi
 stdin_bytes="$(wc -c | tr -d ' ')"
 echo "claude:\${stdin_bytes}" >> "${stdinLog}"
 echo "claude working" >&2
@@ -459,6 +460,18 @@ JSON
     });
     assert.equal(tamperedProof.ok, false);
     assert.match(tamperedProof.error ?? "", /proof files changed \(ci\.txt\)/);
+    writeFileSync(join(proofDir, "ci.txt"), "all green\n");
+
+    // A verifier that tampers and then crashes is still caught, so the retry
+    // does not take the changed tree as its baseline.
+    const tamperedCrash = await runSpawn({
+      role: "verifier", worktreeDir: worktree, prompt: "Audit", spec: claudeSpec,
+      runDir, repo: "acme/app", prNumber: 6, headSha: actualSha,
+      env: { ...testEnv, FAKE_TAMPER: join(worktree, "sneaky.txt"), FAKE_CRASH: "1" },
+    });
+    assert.equal(tamperedCrash.ok, false);
+    assert.match(tamperedCrash.error ?? "", /changed what it was reviewing \(files in the worktree changed\) and then failed/);
+    rmSync(join(worktree, "sneaky.txt"));
 
     // policy.verifier_sandbox: "required" refuses a harness without an OS sandbox.
     mkdirSync(join(tmp, "cfg", "renovate-update-dependencies"), { recursive: true });

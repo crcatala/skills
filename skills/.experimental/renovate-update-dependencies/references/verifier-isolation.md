@@ -24,8 +24,8 @@ text: upstream release notes and changelogs. Isolation exists for two reasons:
 
 | Guard | What it does | Stops |
 | --- | --- | --- |
-| No GitHub write credentials | Token variables are scrubbed; the harness gets an empty `GH_CONFIG_DIR`, no global or system git config (so no credential helper), and `GIT_SSH_COMMAND=false` | `gh` writes, `git push`, merges |
-| Tamper check | Snapshots the worktree's commit, every tracked and untracked (not ignored) file, and the PR's `proof/` files before the run, and compares after | Any change to what it reviews: its verdict is discarded and nothing is recorded |
+| No GitHub write credentials | Token variables are scrubbed; the harness gets an empty `GH_CONFIG_DIR`, no global or system git config (so no credential helper), and `GIT_SSH_COMMAND=false` | Accidental `gh` writes, `git push` and merges. These are environment variables, so a Verifier that follows planted instructions can unset them and reach `~/.config/gh/hosts.yml`, `~/.git-credentials` or the SSH agent |
+| Tamper check | Snapshots the worktree's commit, every tracked and untracked (not ignored) file, the PR's `proof/` files, and the git config, hooks, `info/exclude` and staged index (worktree git dir and shared common dir) before the run, and compares after, whether the run succeeded or not | Changes to what it reviews and to git metadata that later runs or gets committed with credentials: its verdict is discarded and nothing is recorded. Not ignored files: an edit under `node_modules` (the installed code the tests run against) goes unnoticed |
 | Exact commit | `HEAD_SHA:` in the verdict must equal the commit under review and the worktree's `HEAD` | Approving a different commit |
 
 The Verifier runs in the Worker's worktree so it can re-run the installed test
@@ -33,8 +33,9 @@ suite. A test run that writes a non-ignored file (a new snapshot, say) trips
 the tamper check; restore the file and re-run the Verifier.
 
 The guards do not stop a Verifier from *reading* files outside the worktree
-(SSH keys, `~/.config/gh/hosts.yml`) and sending them over the network. Nothing
-short of an OS sandbox with no network does. See "Accepted risk".
+(SSH keys, `~/.config/gh/hosts.yml`) and sending them over the network, nor
+from deliberately undoing the credential lock. Nothing short of an OS sandbox
+with no network does. See "Accepted risk".
 
 ## OS sandbox (when the harness has one)
 
@@ -56,10 +57,10 @@ have none the skill can drive. Only Codex is run in an OS sandbox today.
 
 ## Settings
 
-| `policy.verifier_sandbox` | Codex, sandbox works | Codex, sandbox blocked | Claude, pi, Antigravity |
-| --- | --- | --- | --- |
-| `if-available` *(default)* | OS sandbox + guards | guards only | guards only |
-| `required` | OS sandbox + guards | preflight fails (`setup needed`) | preflight fails |
+| `policy.verifier_sandbox` | Codex, sandbox works | Codex, sandbox blocked | Claude, pi, Antigravity | `native` |
+| --- | --- | --- | --- | --- |
+| `if-available` *(default)* | OS sandbox + guards | guards only | guards only | host permissions |
+| `required` | OS sandbox + guards | preflight fails (`setup needed`) | preflight fails | preflight fails |
 
 Preflight (`init-run`, `spawn --check`) runs `codex sandbox -- true` for a
 Codex verifier on every run and records the outcome as `isolation`
@@ -69,7 +70,7 @@ Without it a broken sandbox goes unnoticed: every command the Verifier tries
 fails, while the cached model probe (which runs no command) still passes.
 
 A `native` verifier (a subagent of the host agent) runs under the host's own
-permissions; the script cannot wrap it.
+permissions; the script cannot wrap it, so `required` refuses it.
 
 ## Accepted risk
 
@@ -81,6 +82,10 @@ kind of exposure. The defences are the same for both: untrusted text is
 delimited and marked as data (`supply-chain.md`), lifecycle scripts stay off
 (`ignore_scripts`), token variables are scrubbed, and the machine or container
 the run lives in is the outer boundary.
+
+Two gaps remain with or without the sandbox setting. The credential lock stops
+accidents, not a Verifier that sets out to undo it. And the tamper check does
+not cover ignored files, so edited installed dependencies go unnoticed.
 
 Choose `required` when the Verifier should be held to a stricter standard than
 the Worker, on a host where Codex's sandbox can start.
