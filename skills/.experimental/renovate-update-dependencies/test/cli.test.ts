@@ -18,10 +18,23 @@ after(() => {
   for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
 });
 
+// Blank the host-agent variables so tests never read the session running them.
+const NO_HOST_ENV = {
+  CLAUDECODE: "",
+  AI_AGENT: "",
+  CLAUDE_CODE_SESSION_ID: "",
+  CLAUDE_EFFORT: "",
+  CODEX_THREAD_ID: "",
+  PI_CODING_AGENT: "",
+  PI_SESSION_FILE: "",
+  PI_MODEL: "",
+  PI_REASONING_LEVEL: "",
+};
+
 function runCli(args: string[], env: Record<string, string> = {}, cwd?: string) {
   return spawnSync(process.execPath, [cliPath, ...args], {
     encoding: "utf8",
-    env: { ...process.env, ...env },
+    env: { ...process.env, ...NO_HOST_ENV, ...env },
     cwd,
   });
 }

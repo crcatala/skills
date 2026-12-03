@@ -18,6 +18,7 @@ import {
   upsertPrState,
   verifierMdPath,
   writeVerifierRecord,
+  readRunMeta,
 } from "../lib/state.ts";
 import {
   VALID_PR_PHASES,
@@ -129,12 +130,19 @@ export async function cliEmit(argv: string[]): Promise<void> {
   if (edited !== undefined) patch.edited = edited;
   const ciState = getStringFlag(flags, "ci-state") as PrStateRecord["ciState"];
   if (ciState !== undefined) patch.ciState = ciState;
+  // A native role without explicit settings inherits the host agent's model and
+  // effort recorded in run.json, so per-PR labels name the model actually used.
+  const runAgents = readRunMeta(runDir)?.agents;
   const harness = getStringFlag(flags, "harness");
   if (harness !== undefined) patch.harness = harness;
   const model = getStringFlag(flags, "model");
   if (model !== undefined) patch.model = model;
   const effort = getStringFlag(flags, "effort");
   if (effort !== undefined) patch.effort = effort;
+  if (harness === "native" && runAgents?.worker?.harness === "native") {
+    if (model === undefined && runAgents.worker.model) patch.model = runAgents.worker.model;
+    if (effort === undefined && runAgents.worker.effort) patch.effort = runAgents.worker.effort;
+  }
   const message = getStringFlag(flags, "message");
   if (message !== undefined) patch.message = message;
   const holdReason = getStringFlag(flags, "hold-reason");
@@ -209,8 +217,12 @@ export async function cliEmit(argv: string[]): Promise<void> {
     }
 
     const verifierHarness = getStringFlag(flags, "verifier-harness") ?? "native";
-    const verifierModel = getStringFlag(flags, "verifier-model");
-    const verifierEffort = getStringFlag(flags, "verifier-effort");
+    const nativeVerifier =
+      verifierHarness === "native" && runAgents?.verifier?.harness === "native"
+        ? runAgents.verifier
+        : undefined;
+    const verifierModel = getStringFlag(flags, "verifier-model") ?? nativeVerifier?.model;
+    const verifierEffort = getStringFlag(flags, "verifier-effort") ?? nativeVerifier?.effort;
 
     verifierRecord = {
       verdict: parsed.verdict,

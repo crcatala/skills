@@ -173,16 +173,24 @@ export function detectIgnoredSettings(harness: HarnessName, output: string): str
 /**
  * Human label for an agent spec, e.g. `codex/gpt-6.2-sol · high`. External
  * harnesses without a configured model show `cli default` so reports never
- * imply a specific model was pinned.
+ * imply a specific model was pinned. A native role names its host:
+ * `claude-code (native)/claude-opus-5-5 · high`.
  */
 export function formatAgentLabel(agent: {
   harness?: string;
   model?: string;
   effort?: string;
+  /** For `native`: the host agent's name (e.g. `claude-code`). */
+  host?: { name?: string };
 }): string {
   const harness = agent.harness || "native";
   const model = agent.model ?? (harness === "native" ? undefined : "cli default");
-  const base = model ? `${harness}/${model}` : harness;
+  const hostName = agent.host?.name;
+  const shown =
+    harness === "native" && hostName && hostName !== "unknown"
+      ? `${hostName} (native)`
+      : harness;
+  const base = model ? `${shown}/${model}` : shown;
   return agent.effort ? `${base} · ${agent.effort}` : base;
 }
 

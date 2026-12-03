@@ -546,11 +546,24 @@ describe("preflightRunAgents", () => {
   });
 });
 
+// Blank the host-agent variables so tests never read the session running them.
+const NO_HOST_ENV = {
+  CLAUDECODE: "",
+  AI_AGENT: "",
+  CLAUDE_CODE_SESSION_ID: "",
+  CLAUDE_EFFORT: "",
+  CODEX_THREAD_ID: "",
+  PI_CODING_AGENT: "",
+  PI_SESSION_FILE: "",
+  PI_MODEL: "",
+  PI_REASONING_LEVEL: "",
+};
+
 describe("init-run agent preflight (CLI)", () => {
   function runCli(args: string[], env: NodeJS.ProcessEnv) {
     return spawnSync(process.execPath, [cliPath, ...args], {
       encoding: "utf8",
-      env: { ...process.env, ...env, GIT_CONFIG_GLOBAL: "/dev/null" },
+      env: { ...process.env, ...NO_HOST_ENV, ...env, GIT_CONFIG_GLOBAL: "/dev/null" },
       cwd: tmpdir(),
     });
   }

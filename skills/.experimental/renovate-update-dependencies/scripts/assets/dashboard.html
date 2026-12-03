@@ -622,7 +622,10 @@
       function agentLabel(a) {
         const harness = (a && a.harness) || "native";
         const model = a && a.model ? a.model : harness === "native" ? "" : "cli default";
-        const base = model ? `${harness}/${model}` : harness;
+        const hostName = a && a.host && a.host.name;
+        const shown =
+          harness === "native" && hostName && hostName !== "unknown" ? `${hostName} (native)` : harness;
+        const base = model ? `${shown}/${model}` : shown;
         return a && a.effort ? `${base} · ${a.effort}` : base;
       }
 

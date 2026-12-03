@@ -297,6 +297,22 @@ export interface RunAgentRecord {
   problem?: string;
   /** Models the CLI reported serving the probe, when it reports them (Claude). */
   resolvedModels?: string[];
+  /**
+   * For `native` roles: the host agent running the skill. `model`/`effort`
+   * above come from the role config, else from the host (see `modelSource`).
+   */
+  host?: RunHostRecord;
+}
+
+export interface RunHostRecord {
+  /** `claude-code`, `codex`, `pi`, an `AI_AGENT` name, or `unknown`. */
+  name: string;
+  version?: string;
+  sessionId?: string;
+  sessionFile?: string;
+  /** `env`/`session`: read from the host; `declared`: stated by the orchestrator; `config`: pinned in config. */
+  modelSource?: "env" | "session" | "declared" | "config";
+  effortSource?: "env" | "session" | "declared" | "config";
 }
 
 export interface RunMeta {
