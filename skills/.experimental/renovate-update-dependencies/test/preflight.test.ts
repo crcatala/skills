@@ -536,8 +536,18 @@ describe("preflightRunAgents", () => {
       agents: { ...agents, roles: { ...agents.roles, worker: { harness: "codex", model: "m1" }, verifier: { harness: "native" } } },
       live: "cached", enforce: true, env: blocked, verifierSandbox: "required",
     });
-    assert.equal(worker.ok, true, worker.results.worker?.problem);
+    assert.equal(worker.agents.worker?.preflight, "cached", worker.results.worker?.problem);
     assert.equal(worker.agents.worker?.isolation, undefined);
+
+    // A native verifier cannot be sandboxed by the script, so "required" fails it.
+    assert.equal(worker.ok, false);
+    assert.equal(worker.agents.verifier?.preflight, "failed");
+    assert.match(worker.agents.verifier?.problem ?? "", /^setup needed: .*native Blind Verifier/);
+    const nativeOk = await preflightRunAgents({
+      agents: { ...agents, roles: { ...agents.roles, verifier: { harness: "native" } } },
+      live: "cached", enforce: true, env: blocked,
+    });
+    assert.equal(nativeOk.agents.verifier?.preflight, "native");
   });
 
   test("a claude verifier is guarded, and refused under required", async () => {
