@@ -55,6 +55,7 @@ export interface ReportSummaryCounts {
   held: number;
   skipped: number;
   failed: number;
+  planned: number;
   inProgress: number;
   durationLabel: string;
 }
@@ -324,6 +325,25 @@ function collectRedBaseBranches(
     .sort((a, b) => a.repo.localeCompare(b.repo));
 }
 
+/**
+ * A plan-only run stops every PR at `planning`: that is its finished result,
+ * not unfinished work.
+ */
+function isPlannedEntry(entry: ReportPrEntry, meta: RunMeta | null): boolean {
+  return meta?.mode === "plan-only" && entry.state.phase === "planning";
+}
+
+const PLAN_TRACK_LABEL: Record<string, string> = {
+  "fast-path": "fast-path (would merge as-is)",
+  migrate: "migrate (would edit, verify, then merge)",
+  hold: "hold",
+};
+
+function planTrackLabel(entry: ReportPrEntry): string {
+  const track = entry.state.track;
+  return track ? (PLAN_TRACK_LABEL[track] ?? track) : "—";
+}
+
 function computeCounts(
   entries: ReportPrEntry[],
   meta: RunMeta | null,
@@ -343,9 +363,10 @@ function computeCounts(
   const held = entries.filter((e) => e.state.phase === "held").length;
   const skipped = entries.filter((e) => e.state.phase === "skipped").length;
   const failed = entries.filter((e) => e.state.phase === "failed").length;
+  const planned = entries.filter((e) => isPlannedEntry(e, meta)).length;
   const inProgress =
     entries.length -
-    (mergedTotal + dryRunVerified + readyForHumanMerge + held + skipped + failed);
+    (mergedTotal + dryRunVerified + readyForHumanMerge + held + skipped + failed + planned);
 
   const durationLabel = meta
     ? formatDuration(meta.startedAt, meta.finishedAt ?? now.toISOString())
@@ -358,6 +379,7 @@ function computeCounts(
     `Held: ${held}`,
     `Skipped: ${skipped}`,
     `Failed: ${failed}`,
+    ...(planned > 0 ? [`Planned: ${planned}`] : []),
     ...(inProgress > 0 ? [`In Progress: ${inProgress}`] : []),
     `Duration: ${durationLabel}`,
   ];
@@ -373,6 +395,7 @@ function computeCounts(
       held,
       skipped,
       failed,
+      planned,
       inProgress,
       durationLabel,
     },
@@ -414,8 +437,10 @@ export function renderReportMarkdown(
   const clean = entries.filter((e) => e.state.phase === "merged-clean");
   const skipped = entries.filter((e) => e.state.phase === "skipped");
   const failed = entries.filter((e) => e.state.phase === "failed");
+  const planned = entries.filter((e) => isPlannedEntry(e, meta));
   const inProgress = entries.filter(
     (e) =>
+      !isPlannedEntry(e, meta) &&
       ![
         "held",
         "dry-run-verified",
@@ -501,6 +526,20 @@ export function renderReportMarkdown(
       const wouldOutcome = s.edited ? "migrated-merged" : "merged-clean";
       lines.push(
         `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | \`${wouldOutcome}\` | ${escapeMdCell(s.refactorSummary ?? s.message ?? "Dry-run verified")} | ${escapeMdCell(verifierBadge(entry))} | ${proofs} |`,
+      );
+    }
+    lines.push("");
+  }
+
+  if (planned.length > 0) {
+    lines.push("## Planned (Plan-Only Verdicts)");
+    lines.push("");
+    lines.push("| PR | Dependency / Title | Track | Plan |");
+    lines.push("| --- | --- | --- | --- |");
+    for (const entry of planned) {
+      const s = entry.state;
+      lines.push(
+        `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | ${escapeMdCell(planTrackLabel(entry))} | ${escapeMdCell(s.refactorSummary ?? s.message ?? "—")} |`,
       );
     }
     lines.push("");
@@ -685,8 +724,10 @@ export function renderReportHtml(
   const clean = entries.filter((e) => e.state.phase === "merged-clean");
   const skipped = entries.filter((e) => e.state.phase === "skipped");
   const failed = entries.filter((e) => e.state.phase === "failed");
+  const planned = entries.filter((e) => isPlannedEntry(e, meta));
   const inProgress = entries.filter(
     (e) =>
+      !isPlannedEntry(e, meta) &&
       ![
         "held",
         "dry-run-verified",
@@ -826,6 +867,19 @@ export function renderReportHtml(
           .map(
             (e) =>
               `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td><code>${e.state.edited ? "migrated-merged" : "merged-clean"}</code></td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "Dry-run verified")}</td><td><span class="badge badge-ok">${escapeHtml(verifierBadge(e))}</span></td><td>${renderProofGalleryHtml(e)}</td></tr>`,
+          )
+          .join("")}</tbody></table>
+    </section>`;
+
+  const plannedHtml =
+    planned.length === 0
+      ? ""
+      : `<section>
+      <h2>Planned (Plan-Only Verdicts)</h2>
+      <table><thead><tr><th>PR</th><th>Dependency / Title</th><th>Track</th><th>Plan</th></tr></thead><tbody>${planned
+          .map(
+            (e) =>
+              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td><code>${escapeHtml(planTrackLabel(e))}</code></td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "—")}</td></tr>`,
           )
           .join("")}</tbody></table>
     </section>`;
@@ -978,6 +1032,7 @@ export function renderReportHtml(
       <div class="stat"><span class="val">${counts.held}</span><span class="lbl">Held (Decisions Needed)</span></div>
       <div class="stat"><span class="val">${counts.skipped}</span><span class="lbl">Skipped</span></div>
       <div class="stat"><span class="val">${counts.failed}</span><span class="lbl">Failed</span></div>
+      ${counts.planned > 0 ? `<div class="stat"><span class="val">${counts.planned}</span><span class="lbl">Planned</span></div>` : ""}
       ${counts.inProgress > 0 ? `<div class="stat"><span class="val">${counts.inProgress}</span><span class="lbl">In Progress</span></div>` : ""}
       <div class="stat"><span class="val">${escapeHtml(counts.durationLabel)}</span><span class="lbl">Duration</span></div>
     </section>
@@ -994,7 +1049,7 @@ export function renderReportHtml(
       ${readyHtml}
     </section>
 
-    ${dryRunHtml}
+    ${dryRunHtml}${plannedHtml}
 
     <section>
       <h2>3. Migrated &amp; Merged</h2>
