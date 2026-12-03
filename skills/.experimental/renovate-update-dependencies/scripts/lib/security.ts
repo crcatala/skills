@@ -272,6 +272,14 @@ export function isFullCommitSha(value: string | undefined | null): value is stri
   return typeof value === "string" && FULL_SHA_RE.test(value.trim());
 }
 
+// CSI sequences (colours, cursor moves) and OSC sequences (hyperlinks, titles).
+const ANSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+
+/** Removes terminal escape sequences, e.g. a test runner's colours in captured output. */
+export function stripAnsi(text: string): string {
+  return text.replace(ANSI_RE, "");
+}
+
 export interface ParsedVerifierOutput {
   verdict: VerifierVerdict | null;
   headSha?: string;
@@ -287,6 +295,7 @@ export interface ParsedVerifierOutput {
  *   HEAD_SHA: <40-char hex commit sha>
  *   SUMMARY: <optional 1-line summary>
  *   - [blocking|warning|note] path/to/file.ts:42 — description
+ *       indented continuation lines (sub-bullets, tables) stay with the finding
  *
  * Fails closed (`verdict: null`) if the verdict line is missing, ambiguous,
  * or if `HEAD_SHA` is malformed or conflicting.
@@ -298,7 +307,27 @@ export function parseVerifierOutput(text: string): ParsedVerifierOutput {
   let summary: string | undefined;
   const findings: VerifierFinding[] = [];
 
+  // A finding's indented continuation lines (sub-bullets, tables, wrapped
+  // text) belong to it until the next unindented line.
+  let current: { finding: VerifierFinding; extra: string[] } | null = null;
+  const closeFinding = () => {
+    if (!current) return;
+    const extra = current.extra;
+    while (extra.length > 0 && extra[extra.length - 1].trim() === "") extra.pop();
+    if (extra.length > 0) {
+      const indents = extra.filter((l) => l.trim()).map((l) => l.match(/^\s*/)![0].length);
+      const cut = Math.min(...indents);
+      current.finding.message = [current.finding.message, ...extra.map((l) => l.slice(cut).trimEnd())].join("\n");
+    }
+    current = null;
+  };
+
   for (const rawLine of text.split("\n")) {
+    if (current && (rawLine.trim() === "" || /^\s/.test(rawLine))) {
+      current.extra.push(rawLine.replace(/\t/g, "  "));
+      continue;
+    }
+    closeFinding();
     const line = rawLine.trim();
     const verdictMatch = line.match(
       /^(?:\*\*)?VERDICT(?:\*\*)?\s*:\s*`?(APPROVE|CHANGES_REQUESTED)`?\b/i,
@@ -327,9 +356,10 @@ export function parseVerifierOutput(text: string): ParsedVerifierOutput {
 
     // Parse structured finding bullets:
     // - [blocking] src/app.ts:42 — Missing migration for removed option
+    // - [warning] src/app.ts:42-48 — Range of lines
     // - src/app.ts:42: Missing migration
     const bulletMatch = line.match(
-      /^[-*]\s+(?:\[(blocking|warning|note)\]\s+)?(?:`?([a-zA-Z0-9_./-]+\.[a-zA-Z0-9_-]+)(?::(\d+))?`?\s*(?:—|--|-|:)\s*)?(.+)$/i,
+      /^[-*]\s+(?:\[(blocking|warning|note)\]\s+)?(?:`?([a-zA-Z0-9_./-]+\.[a-zA-Z0-9_-]+)(?::(\d+)(?:\s*[-–]\s*(\d+))?)?`?\s*(?:—|--|-|:)\s*)?(.+)$/i,
     );
     if (bulletMatch && (bulletMatch[1] || bulletMatch[2])) {
       const severity = bulletMatch[1]?.toLowerCase() as
@@ -337,17 +367,22 @@ export function parseVerifierOutput(text: string): ParsedVerifierOutput {
         | undefined;
       const file = bulletMatch[2];
       const lineNum = bulletMatch[3] ? Number(bulletMatch[3]) : undefined;
-      const message = bulletMatch[4].trim();
+      const endLine = bulletMatch[4] ? Number(bulletMatch[4]) : undefined;
+      const message = bulletMatch[5].trim();
       if (message) {
-        findings.push({
+        const finding: VerifierFinding = {
           ...(file ? { file } : {}),
           ...(lineNum && Number.isFinite(lineNum) ? { line: lineNum } : {}),
+          ...(lineNum && endLine && endLine > lineNum ? { endLine } : {}),
           ...(severity ? { severity } : {}),
           message,
-        });
+        };
+        findings.push(finding);
+        current = { finding, extra: [] };
       }
     }
   }
+  closeFinding();
 
   const uniqueVerdicts = Array.from(new Set(verdictMatches));
   const uniqueShas = Array.from(new Set(headShaMatches));

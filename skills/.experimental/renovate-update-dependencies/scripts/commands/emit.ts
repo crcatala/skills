@@ -1,5 +1,5 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   getBoolFlag,
   getListFlag,
@@ -9,7 +9,7 @@ import {
   UsageError,
 } from "../lib/args.ts";
 import { getStateRoot } from "../lib/config.ts";
-import { isFullCommitSha, parseVerifierOutput } from "../lib/security.ts";
+import { isFullCommitSha, parseVerifierOutput, stripAnsi } from "../lib/security.ts";
 import {
   formatHoldMarker,
   isValidPrPhase,
@@ -35,6 +35,33 @@ import {
 
 /** Phases a PR can reach before any worker runs; they don't name a model. */
 const PRE_WORKER_PHASES: ReadonlySet<PrPhase> = new Set<PrPhase>(["queued", "preflight", "skipped"]);
+
+/** Proof files read as plain text; their terminal colour codes are removed. */
+const TEXT_PROOF_EXTS: ReadonlySet<string> = new Set([".txt", ".log", ".md", ".out"]);
+const MAX_TEXT_PROOF_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Removes terminal escape sequences from text proof files inside the PR's
+ * state dir, so captured test output reads cleanly in the report and on
+ * GitHub. Files outside the PR dir are never rewritten.
+ */
+function stripAnsiFromProofText(prDir: string, proofFiles: string[]): void {
+  for (const raw of proofFiles) {
+    const abs = isAbsolute(raw) ? raw : join(prDir, raw);
+    const rel = relative(prDir, abs);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) continue;
+    if (!TEXT_PROOF_EXTS.has(extname(abs).toLowerCase())) continue;
+    try {
+      const st = statSync(abs);
+      if (!st.isFile() || st.size > MAX_TEXT_PROOF_BYTES) continue;
+      const text = readFileSync(abs, "utf8");
+      const clean = stripAnsi(text);
+      if (clean !== text) writeFileSync(abs, clean);
+    } catch {
+      // A missing or unreadable proof file is reported elsewhere; never fail an emit here.
+    }
+  }
+}
 
 export async function cliEmit(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
@@ -183,7 +210,10 @@ export async function cliEmit(argv: string[]): Promise<void> {
   const diffStats = getStringFlag(flags, "diff-stats");
   if (diffStats !== undefined) patch.diffStats = diffStats;
   const proofFiles = getListFlag(flags, "proof");
-  if (proofFiles.length > 0) patch.proofFiles = proofFiles;
+  if (proofFiles.length > 0) {
+    patch.proofFiles = proofFiles;
+    stripAnsiFromProofText(prDirPath(runDir, repo, prNumber), proofFiles);
+  }
 
   // Validate and persist blind Verifier record when recording a verdict (native harness path).
   const verifierVerdictRaw = getStringFlag(flags, "verifier-verdict");

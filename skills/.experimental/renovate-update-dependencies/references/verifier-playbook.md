@@ -126,6 +126,12 @@ Rules for the contract:
 - Always include `HEAD_SHA:` matching the exact commit reviewed.
 - Every `[blocking]` finding must cite a concrete file path (and line number
   when applicable) plus the exact gap or shortcut observed.
+- One finding per top-level `- [severity]` bullet. A line range is written
+  `path:11-19`. Detail under a finding (sub-bullets, a table, more text) is
+  indented so it stays with that finding; an unindented line ends it.
+- Put the first line of every `[blocking]` and `[warning]` finding in plain
+  words a human merger can act on: the report shows that line next to the
+  verdict.
 - If you still request changes on the commit with the last allowed fix
   (`orchestration.max_review_rounds` fix cycles, default `2`), the orchestrator
   escalates the PR to `held` with both perspectives summarized in

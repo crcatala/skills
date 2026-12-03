@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { generateReport } from "../scripts/commands/report.ts";
+import { generateReport, verifierConcerns } from "../scripts/commands/report.ts";
 import {
   initRun,
   prDirPath,
@@ -127,7 +127,16 @@ describe("generateReport", () => {
       model: "claude-fable-5-2",
       verifierFile: verifierMdPath(runDir, "acme/web", 30),
       reviewedAt: "2026-12-02T10:15:00Z",
-      findings: [],
+      findings: [
+        { severity: "note", message: "Checked every call site." },
+        {
+          file: "vitest.config.ts",
+          line: 4,
+          endLine: 9,
+          severity: "warning",
+          message: "poolOptions moved; a later 4.x may drop the alias.\n- detail | with pipe",
+        },
+      ],
     });
     upsertPrState(runDir, "acme/web", 30, {
       phase: "migrated-merged",
@@ -196,11 +205,14 @@ describe("generateReport", () => {
     const idx5 = md.indexOf("## 5. Skipped, Red Base Branches & Failed");
     assert.ok(idx1 > 0 && idx1 < idx2 && idx2 < idx3 && idx3 < idx4 && idx4 < idx5);
     assert.match(md, /Choose Option A after scheduling a maintenance window/);
-    assert.match(md, /APPROVE \(claude\/claude-fable-5-2\)/);
+    assert.match(md, /APPROVE \(claude\/claude-fable-5-2\) · ⚠ warning: vitest\.config\.ts:4-9 — poolOptions moved; a later 4\.x may drop the alias\. \|/);
+    assert.doesNotMatch(md, /Checked every call site/);
+    assert.doesNotMatch(md, /detail \\\| with pipe/);
     assert.match(md, /legacy-e2e/);
     assert.match(md, /worker\.log/);
 
     const html = readFileSync(result.htmlPath, "utf8");
+    assert.match(html, /<div class="verifier-concern">⚠ warning: vitest\.config\.ts:4-9 — poolOptions moved/);
     // Inline PNG data URI embedded
     assert.match(html, /data:image\/png;base64,/);
     // XSS neutralized
@@ -360,5 +372,26 @@ describe("generateReport", () => {
     assert.equal(res.counts.planned, 0);
     assert.equal(res.counts.inProgress, 1);
     assert.doesNotMatch(readFileSync(res.mdPath, "utf8"), /## Planned/);
+  });
+
+  test("verifierConcerns lists blocking before warnings, cuts long text, and counts the rest", () => {
+    const base = { verdict: "APPROVE" as const, headSha: "a".repeat(40), harness: "claude", verifierFile: "v.md", reviewedAt: "x" };
+    const lines = verifierConcerns({
+      verifier: {
+        ...base,
+        findings: [
+          { severity: "warning", message: "w1" },
+          { severity: "note", message: "n1" },
+          { severity: "blocking", file: "a.ts", line: 3, message: "b".repeat(400) },
+          { severity: "warning", message: "w2" },
+        ],
+      },
+    });
+    assert.equal(lines.length, 3);
+    assert.match(lines[0], /^blocking: a\.ts:3 — b+…$/);
+    assert.ok(lines[0].length < 280);
+    assert.equal(lines[1], "warning: w1");
+    assert.equal(lines[2], "+1 more in verifier.md");
+    assert.deepEqual(verifierConcerns({ verifier: null }), []);
   });
 });

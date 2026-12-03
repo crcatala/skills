@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { buildScrubbedEnv } from "./security.ts";
+import { buildScrubbedEnv, stripAnsi } from "./security.ts";
 import type { AgentRoleConfig, HarnessName } from "./types.ts";
 
 export const SUPPORTED_HARNESSES: ReadonlySet<HarnessName> = new Set([
@@ -108,12 +108,6 @@ export interface SpawnHarnessResult {
   logFile: string;
   outputFile?: string;
   error?: string;
-}
-
-const ANSI_RE = /\x1b\[[0-9;]*m/g;
-
-function stripAnsi(text: string): string {
-  return text.replace(ANSI_RE, "");
 }
 
 function truncate(text: string, max = 300): string {
