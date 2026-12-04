@@ -1234,6 +1234,25 @@ describe("init-run monitor commands and opt-in auto_launch", () => {
     assert.equal(step(held, "migrate").status, "notrun");
     assert.equal(step(held, "merge").status, "notrun");
 
+    // Held, then resumed in the same run and merged: the hold is not the end.
+    const resumed = sandbox.deriveSteps!(
+      [ev(5, "preflight"), ev(20, "researching"), ev(90, "planning"), ev(130, "held"), ev(400, "migrating"), ev(500, "verifying"), ev(560, "ci-wait"), ev(620, "migrated-merged")],
+      { phase: "migrated-merged", updatedAt: at(620) },
+      "migrated-merged",
+      ctx,
+    );
+    assert.equal(resumed.endT, 620);
+    assert.equal(step(resumed, "plan").status, "done");
+    assert.deepEqual(step(resumed, "plan").intervals, [{ start: 90, end: 130 }]);
+    assert.deepEqual(step(resumed, "migrate").intervals, [{ start: 400, end: 500 }]);
+    assert.equal(step(resumed, "prove").status, "skipped");
+    assert.equal(step(resumed, "merge").status, "done");
+
+    // Failed, then retried and running again.
+    const retried = sandbox.deriveSteps!([ev(5, "researching"), ev(60, "failed"), ev(800, "researching")], { phase: "researching", updatedAt: at(800) }, null, ctx);
+    assert.equal(step(retried, "research").status, "running");
+    assert.deepEqual(step(retried, "research").intervals, [{ start: 5, end: 60 }, { start: 800, end: 900 }]);
+
     // Still running: the current step runs until now; later steps are pending.
     const running = sandbox.deriveSteps!([ev(700, "preflight"), ev(760, "researching")], { phase: "researching", updatedAt: at(760) }, null, ctx);
     assert.equal(step(running, "research").status, "running");

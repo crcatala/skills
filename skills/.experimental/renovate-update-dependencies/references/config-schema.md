@@ -344,7 +344,9 @@ node {baseDir}/scripts/cli.ts monitor [--run <runId>]
 
 # Localhost web dashboard: Board / Stage matrix / Waterfall views (settings menu, also
 # light/dark/system theme), repo filter, per-step timings, PR modal with decision
-# briefs, live logs and proof, run switcher. report.html is the same page, offline.
+# briefs, live logs and proof, run switcher. report.html is the same page, offline;
+# it embeds briefs, proof, events and the last 128 KiB of each worker/verifier log
+# (only files inside the PR's own directory; symlinks are skipped).
 node {baseDir}/scripts/cli.ts monitor --web [--run <runId>] [--port <p>]
 
 # Stop a detached monitor started via monitor.auto_launch: "web"

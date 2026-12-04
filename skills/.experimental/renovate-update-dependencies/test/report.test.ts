@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -249,6 +249,42 @@ describe("generateReport", () => {
     assert.deepEqual(data.detail.discovery?.redBaseBranches, [{ repo: "acme/web", checks: ["legacy-e2e"] }]);
     // Every phase change is embedded, so the page can draw step timings offline.
     assert.ok(data.events.some((e) => e.type === "pr.phase" && e.prNumber === 10 && e.phase === "held"));
+  });
+
+  test("report.html embeds only files inside the PR directory (no symlinks, no absolute proof paths)", () => {
+    const stateRoot = mkTemp();
+    const outside = mkTemp();
+    writeFileSync(join(outside, "secret.txt"), "TOP-SECRET-OUTSIDE");
+    writeFileSync(join(outside, "secret.png"), TINY_PNG);
+    const { runDir } = initRun({ stateRoot, mode: "autonomous", repos: ["acme/web"], configSources: [], keepRuns: 5, now: new Date("2026-12-02T10:00:00Z") });
+    const dir = prDirPath(runDir, "acme/web", 5);
+    mkdirSync(join(dir, "proof"), { recursive: true });
+    symlinkSync(join(outside, "secret.txt"), join(dir, "research.md"));
+    symlinkSync(join(outside, "secret.txt"), join(dir, "worker.log"));
+    symlinkSync(join(outside, "secret.txt"), join(dir, "proof", "linked.txt"));
+    symlinkSync(join(outside, "secret.png"), join(dir, "proof", "linked.png"));
+    writeFileSync(join(dir, "proof", "real.txt"), "inside proof");
+    writeFileSync(join(dir, "verifier.log"), "x".repeat(200 * 1024) + "TAIL-MARK");
+    upsertPrState(runDir, "acme/web", 5, {
+      phase: "migrated-merged",
+      title: "chore(deps): update dependency vite to v7",
+      proofFiles: [join(outside, "secret.txt"), "proof/real.txt"],
+    });
+    const res = generateReport({ runDir, now: new Date("2026-12-02T10:05:00Z") });
+    const html = readFileSync(res.htmlPath, "utf8");
+    assert.doesNotMatch(html, /TOP-SECRET-OUTSIDE/);
+    assert.equal(html.includes(outside), false, "no path outside the run is embedded");
+    const pr = readEmbeddedReportData(html)!.detail.prs[0];
+    assert.equal(pr.embedded.research, undefined);
+    assert.equal(pr.embedded.workerLog, undefined);
+    assert.equal(pr.artifacts.research, false);
+    assert.deepEqual(pr.state.proofFiles, ["proof/real.txt"]);
+    assert.equal(pr.proofs.find((x) => x.file === "real.txt")?.text, "inside proof");
+    assert.equal(pr.proofs.find((x) => x.file === "linked.txt")?.text, undefined);
+    assert.equal(pr.proofs.some((x) => x.isImage), false, "a symlinked image is not inlined");
+    // Logs keep their tail, read without loading the whole file.
+    assert.match(pr.embedded.verifierLog ?? "", /^… \(\d+ earlier bytes not embedded\)\n/);
+    assert.match(pr.embedded.verifierLog ?? "", /TAIL-MARK$/);
   });
 
   test("report.html keeps a hostile </script> in run data inside the JSON block", () => {

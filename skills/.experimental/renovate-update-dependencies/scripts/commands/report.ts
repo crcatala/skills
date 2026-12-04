@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getBoolFlag, getStringFlag, parseArgs, UsageError } from "../lib/args.ts";
@@ -588,11 +588,12 @@ function collectPrEntries(runDir: string): ReportPrEntry[] {
       const ext = extname(absPath).toLowerCase();
       const mime = IMAGE_MIME_BY_EXT[ext];
       let dataUri: string | undefined;
-      if (mime && existsSync(absPath)) {
+      const contained = mime ? containedFile(dir, absPath) : null;
+      if (contained) {
         try {
-          const st = statSync(absPath);
-          if (st.isFile() && st.size > 0 && st.size <= MAX_INLINE_IMAGE_BYTES) {
-            const b64 = readFileSync(absPath).toString("base64");
+          const st = statSync(contained);
+          if (st.size > 0 && st.size <= MAX_INLINE_IMAGE_BYTES) {
+            const b64 = readFileSync(contained).toString("base64");
             dataUri = `data:${mime};base64,${b64}`;
           }
         } catch {
@@ -1226,18 +1227,47 @@ export interface StaticRunData {
   events: RunEvent[];
 }
 
-function readTextCapped(path: string, maxBytes: number, tail = false): string | undefined {
+/**
+ * A regular file inside `baseDir` (no symlink, no path that resolves outside
+ * it), so a report never copies in files the run did not write.
+ */
+function containedFile(baseDir: string, path: string): string | null {
   try {
-    const st = statSync(path);
-    if (!st.isFile()) return undefined;
-    const buf = readFileSync(path);
-    if (buf.length <= maxBytes) return buf.toString("utf8");
-    const slice = tail ? buf.subarray(buf.length - maxBytes) : buf.subarray(0, maxBytes);
-    const text = slice.toString("utf8");
-    return tail ? `… (${buf.length - maxBytes} earlier bytes not embedded)\n${text}` : `${text}\n… (truncated)`;
+    if (!lstatSync(path).isFile()) return null;
+    const real = realpathSync(path);
+    const rel = relative(realpathSync(baseDir), real);
+    return rel === "" || rel.startsWith("..") || isAbsolute(rel) ? null : real;
+  } catch {
+    return null;
+  }
+}
+
+/** Up to `maxBytes` of a contained file, from the start or (logs) the end, read without loading the rest. */
+function readTextCapped(baseDir: string, path: string, maxBytes: number, tail = false): string | undefined {
+  const real = containedFile(baseDir, path);
+  if (!real) return undefined;
+  let fd: number | undefined;
+  try {
+    const size = statSync(real).size;
+    const length = Math.min(size, maxBytes);
+    const buf = Buffer.alloc(length);
+    fd = openSync(real, "r");
+    readSync(fd, buf, 0, length, tail ? size - length : 0);
+    const text = buf.toString("utf8");
+    if (size <= maxBytes) return text;
+    return tail ? `… (${size - maxBytes} earlier bytes not embedded)\n${text}` : `${text}\n… (truncated)`;
   } catch {
     return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
+}
+
+/** A proof link the page may follow: relative, inside the run directory. */
+function embeddableProofPath(raw: string): string | null {
+  const href = safeProofHref(raw);
+  if (!href || /^https?:\/\//i.test(href)) return href;
+  return isAbsolute(href) || href.split(/[\\/]/).includes("..") ? null : href;
 }
 
 function readEventsLenient(runDir: string): RunEvent[] {
@@ -1262,7 +1292,7 @@ function readEventsLenient(runDir: string): RunEvent[] {
 
 /** A copy of the PR state with every link the page could follow made safe. */
 function sanitizeStateForEmbed(state: PrStateRecord): PrStateRecord {
-  const copy: PrStateRecord = { ...state, proofFiles: (state.proofFiles ?? []).filter((p) => safeProofHref(p) !== null) };
+  const copy: PrStateRecord = { ...state, proofFiles: (state.proofFiles ?? []).filter((p) => embeddableProofPath(p) !== null) };
   const url = safeHttpUrl(state.url);
   if (url) copy.url = url;
   else delete copy.url;
@@ -1303,30 +1333,27 @@ export function buildStaticRunData(
           : null,
       view: buildRunViewExtras(meta, discovery),
       prs: entries.map((e) => {
-        const file = (name: string) => join(e.prDir, name);
+        const read = (name: string, max: number, tail = false) => readTextCapped(e.prDir, join(e.prDir, name), max, tail);
         const embedded: StaticRunData["detail"]["prs"][number]["embedded"] = {};
-        const research = readTextCapped(file("research.md"), MAX_EMBEDDED_TEXT_BYTES);
+        const research = read("research.md", MAX_EMBEDDED_TEXT_BYTES);
         if (research !== undefined) embedded.research = research;
-        if (e.assessmentText !== undefined) embedded.assessment = e.assessmentText.slice(0, MAX_EMBEDDED_TEXT_BYTES);
-        const verifierMd = readTextCapped(file("verifier.md"), MAX_EMBEDDED_TEXT_BYTES);
+        const assessment = read("assessment.md", MAX_EMBEDDED_TEXT_BYTES);
+        if (assessment !== undefined) embedded.assessment = assessment;
+        const verifierMd = read("verifier.md", MAX_EMBEDDED_TEXT_BYTES);
         if (verifierMd !== undefined) embedded.verifierMd = verifierMd;
-        const workerLog = readTextCapped(file("worker.log"), MAX_EMBEDDED_LOG_BYTES, true);
+        const workerLog = read("worker.log", MAX_EMBEDDED_LOG_BYTES, true);
         if (workerLog !== undefined) embedded.workerLog = workerLog;
-        const verifierLog = readTextCapped(file("verifier.log"), MAX_EMBEDDED_LOG_BYTES, true);
+        const verifierLog = read("verifier.log", MAX_EMBEDDED_LOG_BYTES, true);
         if (verifierLog !== undefined) embedded.verifierLog = verifierLog;
         const proofs: StaticRunData["detail"]["prs"][number]["proofs"] = [];
         for (const p of e.proofItems) {
-          const href = safeProofHref(p.relPath);
+          const href = embeddableProofPath(p.relPath);
           if (!href && !p.dataUri) continue;
           const ext = extname(p.absPath).toLowerCase();
-          let sizeBytes = 0;
-          try {
-            sizeBytes = statSync(p.absPath).size;
-          } catch {
-            // Missing proof: keep the link so the gap is visible.
-          }
+          const contained = containedFile(e.prDir, p.absPath);
+          const sizeBytes = contained ? statSync(contained).size : 0;
           const textMime = TEXT_PROOF_MIME[ext];
-          const text = textMime ? readTextCapped(p.absPath, MAX_EMBEDDED_PROOF_TEXT_BYTES) : undefined;
+          const text = textMime ? readTextCapped(e.prDir, p.absPath, MAX_EMBEDDED_PROOF_TEXT_BYTES) : undefined;
           proofs.push({
             file: p.label,
             url: p.dataUri ?? href ?? "",
@@ -1343,9 +1370,9 @@ export function buildStaticRunData(
           view: buildPrViewExtras(meta, e.state, e.verifier, discovered.get(`${e.state.repo}#${e.state.prNumber}`)),
           artifacts: {
             research: research !== undefined,
-            assessment: e.assessmentText !== undefined,
+            assessment: assessment !== undefined,
             verifierMd: verifierMd !== undefined,
-            verifierJson: existsSync(file("verifier.json")),
+            verifierJson: containedFile(e.prDir, join(e.prDir, "verifier.json")) !== null,
             workerLog: workerLog !== undefined,
             verifierLog: verifierLog !== undefined,
           },

@@ -409,6 +409,7 @@
     .proof-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
     .proof-file { all: unset; cursor: pointer; display: inline-flex; gap: 5px; align-items: center; height: 26px; padding: 0 10px; border-radius: 999px; background: var(--col); font: 11.5px var(--mono); color: var(--muted); }
     .proof-file:hover { color: var(--text); } .proof-file .ico { width: 12px; height: 12px; }
+    a.proof-file { text-decoration: none; }
     .proof-file:focus-visible { outline: 2px solid var(--run); }
     .logs .tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 9px; background: var(--col); margin-bottom: 8px; }
     .logs .tabs button { all: unset; cursor: pointer; padding: 3px 10px; font-size: 12px; color: var(--muted); border-radius: 7px; }
@@ -876,7 +877,8 @@
         const updatedT = sinceStart(s.updatedAt, ctx.startMs);
         if (!trans.length || trans[trans.length - 1].phase !== s.phase) trans.push({ phase: s.phase, t: Number.isFinite(updatedT) ? updatedT : ctx.t });
         const firstSeen = evs.length ? sinceStart(evs[0].ts, ctx.startMs) : trans[0].t;
-        const terminalIdx = trans.findIndex((tr) => TERMINAL.has(tr.phase));
+        // Only the PR's current phase ends it: a held or failed PR can be resumed.
+        const terminalIdx = TERMINAL.has(trans[trans.length - 1].phase) ? trans.length - 1 : -1;
         const terminalT = terminalIdx >= 0 ? trans[terminalIdx].t : null;
         const intervals = STEPS.map(() => []);
         let lastStep = -1;
@@ -993,9 +995,9 @@
           runSteps.push({ id, label, status, start, end: stop, elapsed: start === null ? 0 : Math.max(0, stop - start) });
         };
         rs("discover", "Discover", 0, discoveryEnd !== null ? Math.max(0, discoveryEnd) : null);
-        rs("work", `Work ${counts.total - counts.running - counts.queued}/${counts.total}`, discoveryEnd !== null ? Math.max(0, discoveryEnd) : null, workEnd);
-        const lastPrEnd = prs.reduce((a, p) => Math.max(a, p.finished && p.outcome !== "unfinished" ? p.endT : 0), discoveryEnd || 0);
-        const reportStart = workEnd !== null && !(active && !allDone) ? workEnd : !active ? Math.min(lastPrEnd, ctx.t) : null;
+        rs("work", `Work ${counts.total - counts.running - counts.queued - counts.unfinished}/${counts.total}`, discoveryEnd !== null ? Math.max(0, discoveryEnd) : null, workEnd);
+        // A run finalized with unfinished PRs worked until the end; its report time is unknown.
+        const reportStart = workEnd !== null && !(active && !allDone) ? workEnd : !active ? ctx.t : null;
         rs("report", "Report", reportStart, active ? null : ctx.t);
         if (active && runSteps[2].start !== null) runSteps[2].status = "running";
         return { startMs, t: ctx.t, active, meta, detail, prs, repos, counts, runSteps, discoveryEnd: discoveryEnd ?? 0, events };
@@ -1357,7 +1359,7 @@
         mx.appendChild(el("div", { class: "m-row m-head", role: "row" }, el("div", { text: "Pull request" }), STEPS.map((st) => el("div", { text: st.label })), el("div", { text: "Outcome" }), el("div", { text: "Time" })));
         const rows = new Map();
         function updateRow(row, p, maxDur) {
-          const sig = [p.phase, p.message, p.dep, p.steps.map((x) => x.status + Math.round(x.duration)).join()].join("|");
+          const sig = [p.phase, p.message, p.dep, p.steps.map((x) => x.status + Math.round(x.duration)).join(), Math.round(maxDur / 10)].join("|");
           if (row._sig === sig) return;
           row._sig = sig;
           row.classList.toggle("queued", !p.started && !p.finished);
@@ -1694,7 +1696,7 @@
           put(lb, el("figure", null, body, el("figcaption", null, el("b", { text: it.file }), el("span", { text: `${i + 1} / ${items.length}  ← →` }))), el("button", { class: "lb-close", type: "button", text: "Close ✕", onclick: () => lb.classList.remove("open") }));
           if (!it.isImage && it.text === undefined) {
             const href = safeAssetUrl(it.url, false);
-            if (!href || state.isStatic) body.textContent = href ? "Open the file next to report.html to view it." : "Not available.";
+            if (!href || state.isStatic) body.textContent = "Not available.";
             else fetch(href).then((r) => (r.ok ? r.text() : "Not available.")).then((t) => { if (lb._i === i) body.textContent = t; }).catch(() => { body.textContent = "Not available."; });
           }
         };
@@ -1707,15 +1709,24 @@
         if (e.target.id === "lightbox") e.target.classList.remove("open");
       });
 
+      /** Text proof shows in the lightbox; anything else (zip, binary, oversized image) is a link. */
+      const isPreviewable = (it) => it.text !== undefined || (!state.isStatic && /^(text\/|application\/json)/.test(it.mime || ""));
       function proofsBlock(p) {
-        const items = p.proofs.filter((x) => safeAssetUrl(x.url, x.isImage) || x.text !== undefined);
-        if (!items.length) return el("div", { class: "empty", text: p.finished ? "No proof captured." : "Proof appears once the Prove step records it." });
-        const imgs = items.filter((x) => x.isImage);
-        const files = items.filter((x) => !x.isImage);
+        const all = p.proofs.filter((x) => safeAssetUrl(x.url, x.isImage) || x.text !== undefined);
+        if (!all.length) return el("div", { class: "empty", text: p.finished ? "No proof captured." : "Proof appears once the Prove step records it." });
+        const imgs = all.filter((x) => x.isImage);
+        const files = all.filter((x) => !x.isImage);
+        const viewable = imgs.concat(files.filter(isPreviewable));
         return el("div", null,
-          imgs.length ? el("div", { class: "proof-thumbs" }, imgs.map((it) => el("button", { type: "button", class: "proof-thumb", title: it.file, onclick: () => openLightbox(items, items.indexOf(it)) },
+          imgs.length ? el("div", { class: "proof-thumbs" }, imgs.map((it) => el("button", { type: "button", class: "proof-thumb", title: it.file, onclick: () => openLightbox(viewable, viewable.indexOf(it)) },
             el("img", { src: safeAssetUrl(it.url, true), alt: it.file, loading: "lazy" }), el("span", { class: "proof-cap", text: it.file })))) : null,
-          files.length ? el("div", { class: "proof-files" }, files.map((it) => el("button", { type: "button", class: "proof-file", title: `Preview ${it.file}`, onclick: () => openLightbox(items, items.indexOf(it)) }, icon("file"), el("span", { text: it.file })))) : null);
+          files.length ? el("div", { class: "proof-files" }, files.map((it) => {
+            if (isPreviewable(it)) return el("button", { type: "button", class: "proof-file", title: `Preview ${it.file}`, onclick: () => openLightbox(viewable, viewable.indexOf(it)) }, icon("file"), el("span", { text: it.file }));
+            const href = safeAssetUrl(it.url, false);
+            return href
+              ? el("a", { class: "proof-file", href, target: "_blank", rel: "noopener noreferrer", title: state.isStatic ? `Open ${it.file} (next to report.html)` : `Open ${it.file}` }, icon("ext"), el("span", { text: it.file }))
+              : el("span", { class: "proof-file", text: it.file });
+          })) : null);
       }
       function verifierBlock(p) {
         const v = p.verifier;
