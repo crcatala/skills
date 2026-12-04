@@ -1,7 +1,8 @@
 # Blind Verifier Playbook
 
 A fresh-context reviewer checks each worker's branch before any draft PR is
-opened. Use a different model or harness from the worker if the host allows.
+opened. The orchestrator picks it with `--verifier` (`agents.md`); by default
+it is a different model from the worker if the host allows.
 
 ## Inputs (blind)
 
@@ -27,7 +28,8 @@ Give the verifier:
 All referenced playbooks are in the skill's `references/` directory; the
 orchestrator passes their absolute paths.
 
-Do **not** give it the worker's narrative, self-assessment or chat history.
+Do **not** give it the worker's narrative, self-assessment, PR body
+(`<run-dir>/pr/<slug>.md`) or chat history.
 Judge from code, diff and evidence only.
 
 ## Checklist
