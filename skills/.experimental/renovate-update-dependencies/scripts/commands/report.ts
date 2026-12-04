@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { getBoolFlag, getStringFlag, parseArgs, UsageError } from "../lib/args.ts";
 import { formatAgentLabel } from "../lib/harnesses.ts";
 import { formatUnrecognizedBodies } from "./discover.ts";
@@ -19,9 +20,11 @@ import {
 import type {
   AgentSessionStats,
   AgentUsageRecord,
+  DiscoveredPr,
   DiscoverResult,
   PrStateRecord,
   RunMeta,
+  RunEvent,
   RunUsageRecord,
   SpawnRole,
   VerifierRecord,
@@ -76,15 +79,6 @@ export interface BuildReportResult {
   htmlPath: string;
   scoreboard: string;
   counts: ReportSummaryCounts;
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
 }
 
 function safeHttpUrl(url: string | undefined): string | null {
@@ -236,13 +230,6 @@ export function verifierConcerns(entry: Pick<ReportPrEntry, "verifier">): string
 
 function verifierCellMd(entry: ReportPrEntry): string {
   return escapeMdCell([verifierBadge(entry), ...verifierConcerns(entry).map((c) => `⚠ ${c}`)].join(" · "));
-}
-
-function verifierCellHtml(entry: ReportPrEntry): string {
-  const concerns = verifierConcerns(entry)
-    .map((c) => `<div class="verifier-concern">⚠ ${escapeHtml(c)}</div>`)
-    .join("");
-  return `<span class="badge badge-ok">${escapeHtml(verifierBadge(entry))}</span>${concerns}`;
 }
 
 /**
@@ -533,34 +520,6 @@ function renderUsageMarkdown(meta: RunMeta | null, entries: ReportPrEntry[]): st
     lines.push("");
   }
   return lines;
-}
-
-function renderUsageHtml(meta: RunMeta | null, entries: ReportPrEntry[]): string {
-  const rows = usageRows(meta);
-  if (rows.length === 0) {
-    return '<section><h2>6. Agent Usage</h2><p class="muted">No session stats recorded.</p></section>';
-  }
-  const dash = '<span class="muted">—</span>';
-  const n = (s: AgentSessionStats | undefined, f: (s: AgentSessionStats) => string) => (s ? escapeHtml(f(s)) : dash);
-  const body = rows
-    .map(
-      (r) =>
-        `<tr><td>${escapeHtml(r.agent)}</td><td>${escapeHtml(r.sessions)}</td><td>${n(r.stats, (s) => String(s.assistantMessages))}</td><td>${n(r.stats, (s) => String(s.toolCalls))}</td><td>${n(r.stats, (s) => formatTokenCount(s.tokens.input))}</td><td>${n(r.stats, (s) => formatTokenCount(s.tokens.output))}</td><td>${n(r.stats, (s) => formatTokenCount(s.tokens.cacheRead))}</td><td>${n(r.stats, (s) => formatTokenCount(s.tokens.cacheWrite))}</td><td>${n(r.stats, (s) => s.models.join(", ") || "—")}</td><td>${escapeHtml(r.note + costNote(r.stats))}</td></tr>`,
-    )
-    .join("");
-  const perPr = entries.filter((e) => hasPrUsage(meta, e.state));
-  const cell = (u?: AgentUsageRecord) =>
-    !u ? dash : escapeHtml(u.stats ? `${formatStatsLine(u.stats)} (${u.measured}/${u.spawns} runs)` : `no stats (${u.gaps?.[0] ?? "unknown"})`);
-  const perPrHtml =
-    perPr.length === 0
-      ? ""
-      : `<table><thead><tr><th>PR</th><th>Worker</th><th>Verifier</th></tr></thead><tbody>${perPr
-          .map((e) => `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${workedInline(meta, e.state) ? escapeHtml(INLINE_WORKER) : cell(workerUsage(meta, e.state))}</td><td>${cell(e.state.usage?.verifier)}</td></tr>`)
-          .join("")}</tbody></table>`;
-  const orchestratorNote = meta?.usage?.host
-    ? ""
-    : `<p class="muted">Note: the ${escapeHtml(ORCHESTRATOR_NOT_MEASURED)}.</p>`;
-  return `<section><h2>6. Agent Usage</h2><table><thead><tr><th>Agent</th><th>Sessions</th><th>Responses</th><th>Tool calls</th><th>Input</th><th>Output</th><th>Cache read</th><th>Cache write</th><th>Models</th><th>Notes</th></tr></thead><tbody>${body}</tbody></table>${orchestratorNote}${perPrHtml}</section>`;
 }
 
 /**
@@ -1081,415 +1040,372 @@ export function renderReportMarkdown(
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
-function renderPrLinkHtml(state: PrStateRecord): string {
-  const label = escapeHtml(`${state.repo}#${state.prNumber}`);
+// ── HTML report: the monitor dashboard, run offline over embedded data ─────────
+
+/** The web monitor's page; `report.html` is this file with the run embedded. */
+export const DASHBOARD_TEMPLATE_PATH = fileURLToPath(new URL("../assets/dashboard.html", import.meta.url));
+/** Where `report.html` injects its data (a comment in dashboard.html's `<head>`). */
+export const STATIC_DATA_MARKER = "<!--@renovate-run-data-->";
+
+const MAX_EMBEDDED_TEXT_BYTES = 256 * 1024; // markdown artifacts (brief, research, verifier.md)
+const MAX_EMBEDDED_LOG_BYTES = 128 * 1024; // tail of worker.log / verifier.log
+const MAX_EMBEDDED_PROOF_TEXT_BYTES = 64 * 1024; // .txt/.log/.md/.json proof previews
+const MAX_EMBEDDED_EVENTS = 20000;
+
+const TEXT_PROOF_MIME: Record<string, string> = {
+  ".txt": "text/plain",
+  ".log": "text/plain",
+  ".md": "text/markdown",
+  ".json": "application/json",
+};
+
+/** Package, versions and how many more updates a grouped PR carries. */
+export interface DependencyLabel {
+  name: string;
+  from?: string;
+  to?: string;
+  more?: number;
+}
+
+/** Per-PR facts the dashboard shows but cannot derive from `state.json` alone. */
+export interface PrViewExtras {
+  dependency: DependencyLabel | null;
+  /** `blocking`/`warning` Verifier findings, one line each (see verifierConcerns). */
+  verifierConcerns: string[];
+  /** `APPROVE (claude/…)`, `PENDING`, or `N/A (no edits)`. */
+  verifierLabel: string;
+  /** Dry-run only: what the PR would have become. */
+  wouldOutcome?: string;
+  /** Plan-only verdict (phase `planning` in a plan-only run) and its track label. */
+  planned: boolean;
+  planTrack?: string;
+  usage: { worker?: string; verifier?: string };
+}
+
+/** Run-level facts for the dashboard header and usage table. */
+export interface RunViewExtras {
+  agents: string | null;
+  usageSummary: string | null;
+  usageRows: Array<{
+    agent: string;
+    sessions: string;
+    tokens?: number;
+    toolCalls?: number;
+    responses?: number;
+    models: string[];
+    costUsd?: number;
+    note: string;
+  }>;
+  /** Orchestrator session not counted (no native role). */
+  usageNote?: string;
+  skillBuild: string | null;
+  warnings: string[];
+}
+
+const stripRange = (v?: string): string | undefined => {
+  const t = v?.trim().replace(/^[\^~=<>]+\s*/, "");
+  return t ? t : undefined;
+};
+
+/**
+ * What a PR updates: the first row of Renovate's update table (and how many
+ * more rows a grouped PR has), else whatever the title says.
+ */
+export function describeDependency(state: PrStateRecord, discovered?: DiscoveredPr | null): DependencyLabel | null {
+  const rows = discovered?.updates ?? [];
+  if (rows.length > 0) {
+    const first = rows[0];
+    return {
+      name: first.package,
+      ...(stripRange(first.from) ? { from: stripRange(first.from) } : {}),
+      ...(stripRange(first.to) ? { to: stripRange(first.to) } : {}),
+      ...(rows.length > 1 ? { more: rows.length - 1 } : {}),
+    };
+  }
+  const title = (state.title ?? "").replace(/^[\w-]+(\([^)]*\))?!?:\s*/, "").trim();
+  if (!title) return null;
+  const m = title.match(/^update (?:dependency |module |package )?(.+?) (?:docker tag |action |digest |image )?to (v?[\w.+-]+)/i);
+  if (m) return { name: m[1].trim(), to: m[2] };
+  return { name: title.replace(/^update\s+/i, "").replace(/\s*\((?:major|minor|patch)\)\s*$/i, "").trim() };
+}
+
+/** Index discovery.json PRs by `owner/repo#123`. */
+export function indexDiscoveredPrs(discovery: DiscoverResult | null): Map<string, DiscoveredPr> {
+  const out = new Map<string, DiscoveredPr>();
+  const repos = Array.isArray(discovery?.repos) ? discovery.repos : [];
+  for (const r of repos) {
+    for (const pr of Array.isArray(r?.prs) ? r.prs : []) {
+      if (pr && typeof pr.repo === "string" && typeof pr.number === "number") out.set(`${pr.repo}#${pr.number}`, pr);
+    }
+  }
+  return out;
+}
+
+function usageCell(u?: AgentUsageRecord): string | undefined {
+  if (!u) return undefined;
+  return u.stats ? `${formatStatsLine(u.stats)} (${u.measured}/${u.spawns} runs)` : `no stats (${u.gaps?.[0] ?? "unknown"})`;
+}
+
+export function buildPrViewExtras(
+  meta: RunMeta | null,
+  state: PrStateRecord,
+  verifier: VerifierRecord | null,
+  discovered?: DiscoveredPr | null,
+): PrViewExtras {
+  const entry = { state, verifier } as Pick<ReportPrEntry, "state" | "verifier">;
+  const planned = meta?.mode === "plan-only" && state.phase === "planning";
+  const worker = workedInline(meta, state) ? INLINE_WORKER : usageCell(workerUsage(meta, state));
+  const verifierUsage = usageCell(state.usage?.verifier);
+  return {
+    dependency: describeDependency(state, discovered),
+    verifierConcerns: verifierConcerns(entry),
+    verifierLabel: verifierBadge(entry as ReportPrEntry),
+    ...(state.phase === "dry-run-verified" ? { wouldOutcome: dryRunWouldOutcome(state) } : {}),
+    planned,
+    ...(planned ? { planTrack: planTrackLabel(entry as ReportPrEntry) } : {}),
+    usage: { ...(worker ? { worker } : {}), ...(verifierUsage ? { verifier: verifierUsage } : {}) },
+  };
+}
+
+export function buildRunViewExtras(meta: RunMeta | null, discovery: DiscoverResult | null): RunViewExtras {
+  let warning: string | null = null;
+  try {
+    warning = unrecognizedBodyWarning(discovery);
+  } catch {
+    // A torn or older discovery.json: no warning rather than no dashboard.
+  }
+  return {
+    agents: formatRunAgents(meta),
+    usageSummary: formatRunUsageSummary(meta),
+    usageRows: usageRows(meta).map((r) => ({
+      agent: r.agent,
+      sessions: r.sessions,
+      ...(r.stats
+        ? {
+            tokens: r.stats.tokens.total,
+            toolCalls: r.stats.toolCalls,
+            responses: r.stats.assistantMessages,
+            ...(r.stats.costUsd !== undefined ? { costUsd: r.stats.costUsd } : {}),
+          }
+        : {}),
+      models: r.stats?.models ?? [],
+      note: r.note,
+    })),
+    ...(meta?.usage && !meta.usage.host ? { usageNote: `The ${ORCHESTRATOR_NOT_MEASURED}.` } : {}),
+    skillBuild: meta?.skill ? (formatSkillBuild(meta.skill) ?? null) : null,
+    warnings: warning ? [warning] : [],
+  };
+}
+
+/** The same shape the web monitor streams as its SSE `snapshot`, plus embedded files. */
+export interface StaticRunData {
+  kind: "renovate-run-report";
+  version: 1;
+  generatedAt: string;
+  detail: {
+    runId: string;
+    meta: RunMeta | null;
+    active: boolean;
+    discovery: {
+      generatedAt?: string;
+      totals?: DiscoverResult["totals"];
+      redBaseBranches: Array<{ repo: string; checks: string[] }>;
+      scanErrors: Array<{ repo: string; error: string }>;
+    } | null;
+    view: RunViewExtras;
+    prs: Array<{
+      prId: string;
+      state: PrStateRecord;
+      verifier: VerifierRecord | null;
+      view: PrViewExtras;
+      artifacts: Record<"research" | "assessment" | "verifierMd" | "verifierJson" | "workerLog" | "verifierLog", boolean>;
+      proofs: Array<{ file: string; url: string; mime: string; isImage: boolean; sizeBytes: number; text?: string }>;
+      embedded: Partial<Record<"research" | "assessment" | "verifierMd" | "workerLog" | "verifierLog", string>>;
+    }>;
+  };
+  events: RunEvent[];
+}
+
+function readTextCapped(path: string, maxBytes: number, tail = false): string | undefined {
+  try {
+    const st = statSync(path);
+    if (!st.isFile()) return undefined;
+    const buf = readFileSync(path);
+    if (buf.length <= maxBytes) return buf.toString("utf8");
+    const slice = tail ? buf.subarray(buf.length - maxBytes) : buf.subarray(0, maxBytes);
+    const text = slice.toString("utf8");
+    return tail ? `… (${buf.length - maxBytes} earlier bytes not embedded)\n${text}` : `${text}\n… (truncated)`;
+  } catch {
+    return undefined;
+  }
+}
+
+function readEventsLenient(runDir: string): RunEvent[] {
+  let raw: string;
+  try {
+    raw = readFileSync(join(runDir, "events.ndjson"), "utf8");
+  } catch {
+    return [];
+  }
+  const events: RunEvent[] = [];
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const ev = JSON.parse(line) as RunEvent;
+      if (ev && typeof ev === "object" && typeof ev.type === "string") events.push(ev);
+    } catch {
+      // Torn trailing line.
+    }
+  }
+  return events.length > MAX_EMBEDDED_EVENTS ? events.slice(events.length - MAX_EMBEDDED_EVENTS) : events;
+}
+
+/** A copy of the PR state with every link the page could follow made safe. */
+function sanitizeStateForEmbed(state: PrStateRecord): PrStateRecord {
+  const copy: PrStateRecord = { ...state, proofFiles: (state.proofFiles ?? []).filter((p) => safeProofHref(p) !== null) };
   const url = safeHttpUrl(state.url);
-  return url
-    ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`
-    : `<span>${label}</span>`;
+  if (url) copy.url = url;
+  else delete copy.url;
+  const comment = safeHttpUrl(state.reviewCommentUrl);
+  if (comment) copy.reviewCommentUrl = comment;
+  else delete copy.reviewCommentUrl;
+  return copy;
 }
 
-function renderProofGalleryHtml(entry: ReportPrEntry): string {
-  if (entry.proofItems.length === 0) return '<span class="muted">—</span>';
-  return `<div class="proofs">${entry.proofItems
-    .map((p) => {
-      const label = escapeHtml(p.label);
-      const safeHref = safeProofHref(p.relPath);
-      if (p.dataUri) {
-        const img = `<img src="${p.dataUri}" alt="${label}" loading="lazy" />`;
-        return `<figure class="thumb">${safeHref ? `<a href="${escapeHtml(safeHref)}">${img}</a>` : img}<figcaption>${label}</figcaption></figure>`;
-      }
-      return safeHref
-        ? `<a class="pill-link" href="${escapeHtml(safeHref)}">${label}</a>`
-        : `<span class="pill-link">${label}</span>`;
-    })
-    .join("")}</div>`;
-}
-
-export function renderReportHtml(
+export function buildStaticRunData(
+  runDir: string,
   meta: RunMeta | null,
   discovery: DiscoverResult | null,
   entries: ReportPrEntry[],
-  counts: ReportSummaryCounts,
-  scoreboard: string,
-): string {
-  const title = meta
-    ? `Renovate Upgrade Report — ${meta.runId}`
-    : "Renovate Upgrade Report";
-  const held = entries.filter((e) => e.state.phase === "held");
-  const dryRunVerified = entries.filter(
-    (e) => e.state.phase === "dry-run-verified",
-  );
-  const ready = entries.filter((e) => e.state.phase === "ready-for-human-merge");
-  const migrated = entries.filter((e) => e.state.phase === "migrated-merged");
-  const clean = entries.filter((e) => e.state.phase === "merged-clean");
-  const skipped = entries.filter((e) => e.state.phase === "skipped");
-  const failed = entries.filter((e) => e.state.phase === "failed");
-  const planned = entries.filter((e) => isPlannedEntry(e, meta));
-  const inProgress = entries.filter(
-    (e) =>
-      !isPlannedEntry(e, meta) &&
-      ![
-        "held",
-        "dry-run-verified",
-        "ready-for-human-merge",
-        "migrated-merged",
-        "merged-clean",
-        "skipped",
-        "failed",
-      ].includes(e.state.phase),
-  );
-  const redBases = collectRedBaseBranches(discovery, entries);
-  const scanErrors = (discovery?.repos ?? []).filter((r) => r.error);
-  const bodyWarning = unrecognizedBodyWarning(discovery);
+  now: Date,
+): StaticRunData {
+  const discovered = indexDiscoveredPrs(discovery);
+  const scanErrors = (discovery?.repos ?? [])
+    .filter((r) => typeof r.error === "string" && r.error.length > 0)
+    .map((r) => ({ repo: r.repo, error: r.error as string }));
+  const redBaseBranches = collectRedBaseBranches(discovery, entries);
+  return {
+    kind: "renovate-run-report",
+    version: 1,
+    generatedAt: now.toISOString(),
+    detail: {
+      runId: meta?.runId ?? basename(runDir),
+      meta,
+      active: Boolean(meta && !meta.finishedAt),
+      discovery:
+        discovery || redBaseBranches.length > 0
+          ? {
+              ...(discovery?.generatedAt ? { generatedAt: discovery.generatedAt } : {}),
+              ...(discovery?.totals ? { totals: discovery.totals } : {}),
+              redBaseBranches,
+              scanErrors,
+            }
+          : null,
+      view: buildRunViewExtras(meta, discovery),
+      prs: entries.map((e) => {
+        const file = (name: string) => join(e.prDir, name);
+        const embedded: StaticRunData["detail"]["prs"][number]["embedded"] = {};
+        const research = readTextCapped(file("research.md"), MAX_EMBEDDED_TEXT_BYTES);
+        if (research !== undefined) embedded.research = research;
+        if (e.assessmentText !== undefined) embedded.assessment = e.assessmentText.slice(0, MAX_EMBEDDED_TEXT_BYTES);
+        const verifierMd = readTextCapped(file("verifier.md"), MAX_EMBEDDED_TEXT_BYTES);
+        if (verifierMd !== undefined) embedded.verifierMd = verifierMd;
+        const workerLog = readTextCapped(file("worker.log"), MAX_EMBEDDED_LOG_BYTES, true);
+        if (workerLog !== undefined) embedded.workerLog = workerLog;
+        const verifierLog = readTextCapped(file("verifier.log"), MAX_EMBEDDED_LOG_BYTES, true);
+        if (verifierLog !== undefined) embedded.verifierLog = verifierLog;
+        const proofs: StaticRunData["detail"]["prs"][number]["proofs"] = [];
+        for (const p of e.proofItems) {
+          const href = safeProofHref(p.relPath);
+          if (!href && !p.dataUri) continue;
+          const ext = extname(p.absPath).toLowerCase();
+          let sizeBytes = 0;
+          try {
+            sizeBytes = statSync(p.absPath).size;
+          } catch {
+            // Missing proof: keep the link so the gap is visible.
+          }
+          const textMime = TEXT_PROOF_MIME[ext];
+          const text = textMime ? readTextCapped(p.absPath, MAX_EMBEDDED_PROOF_TEXT_BYTES) : undefined;
+          proofs.push({
+            file: p.label,
+            url: p.dataUri ?? href ?? "",
+            mime: p.mime ?? textMime ?? "application/octet-stream",
+            isImage: Boolean(p.dataUri),
+            sizeBytes,
+            ...(text !== undefined ? { text } : {}),
+          });
+        }
+        return {
+          prId: basename(e.prDir),
+          state: sanitizeStateForEmbed(e.state),
+          verifier: e.verifier,
+          view: buildPrViewExtras(meta, e.state, e.verifier, discovered.get(`${e.state.repo}#${e.state.prNumber}`)),
+          artifacts: {
+            research: research !== undefined,
+            assessment: e.assessmentText !== undefined,
+            verifierMd: verifierMd !== undefined,
+            verifierJson: existsSync(file("verifier.json")),
+            workerLog: workerLog !== undefined,
+            verifierLog: verifierLog !== undefined,
+          },
+          proofs,
+          embedded,
+        };
+      }),
+    },
+    events: readEventsLenient(runDir),
+  };
+}
 
-  const heldHtml =
-    held.length === 0
-      ? '<p class="muted">None — no PRs require human decisions.</p>'
-      : held
-          .map((entry) => {
-            const s = entry.state;
-            const hl = entry.assessmentText
-              ? extractAssessmentHighlights(entry.assessmentText)
-              : { options: [] };
-            return `<article class="card card-hold">
-  <div class="card-head">
-    <strong>${renderPrLinkHtml(s)}</strong>
-    <span class="badge badge-warn">HELD</span>
-    <span class="title">${escapeHtml(s.title ?? "(untitled PR)")}</span>
-  </div>
-  <p><strong>Risk:</strong> ${escapeHtml(s.holdReason ?? hl.risk ?? s.message ?? "Held for human decision")}</p>
-  ${hl.recommendation ? `<p><strong>Recommendation:</strong> ${escapeHtml(hl.recommendation)}</p>` : ""}
-  ${
-    hl.options.length > 0
-      ? `<ul>${hl.options.map((o) => `<li>${escapeHtml(o)}</li>`).join("")}</ul>`
-      : ""
+/**
+ * JSON for a `<script type="application/json">` block: `<`, `>` and `&` are
+ * escaped so no value (a PR title, a log line) can close the element or start
+ * markup, and U+2028/2029 so the text stays valid in every parser.
+ */
+export function serializeForScriptTag(data: unknown): string {
+  return JSON.stringify(data)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+/** Reads the data a report.html carries (for tests and tooling). */
+export function readEmbeddedReportData(html: string): StaticRunData | null {
+  const m = html.match(/<script type="application\/json" id="renovate-run-data">([\s\S]*?)<\/script>/);
+  if (!m) return null;
+  try {
+    return JSON.parse(m[1]) as StaticRunData;
+  } catch {
+    return null;
   }
-  ${
-    entry.assessmentText
-      ? `<details><summary>Full Decision Brief (${escapeHtml(entry.assessmentRelPath ?? "assessment.md")})</summary><pre>${escapeHtml(entry.assessmentText)}</pre></details>`
-      : ""
+}
+
+/**
+ * The offline report: the web monitor's page with the run embedded as JSON
+ * and a CSP that allows no network access. Opens straight from disk.
+ */
+export function renderReportHtml(data: StaticRunData, template?: string): string {
+  const page = template ?? readFileSync(DASHBOARD_TEMPLATE_PATH, "utf8");
+  if (!page.includes(STATIC_DATA_MARKER)) {
+    throw new Error(`dashboard template is missing the ${STATIC_DATA_MARKER} marker`);
   }
-</article>`;
-          })
-          .join("\n");
-
-  const notedEntries = entriesWithNotes(entries);
-  const notesHtml =
-    notedEntries.length === 0
-      ? ""
-      : `<section><h2>Notes (no action needed to merge)</h2><ul>${notedEntries
-          .flatMap((e) => (e.state.notes ?? []).map((n) => `<li>${renderPrLinkHtml(e.state)}: ${escapeHtml(n)}</li>`))
-          .join("")}</ul></section>`;
-
-  const readyHtml =
-    ready.length === 0
-      ? '<p class="muted">None.</p>'
-      : `<table><thead><tr><th>PR</th><th>Title</th><th>Summary</th><th>Blind Verifier</th><th>Proof</th></tr></thead><tbody>${ready
-          .map(
-            (e) =>
-              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "Verified & CI-green")}</td><td>${verifierCellHtml(e)}</td><td>${renderProofGalleryHtml(e)}</td></tr>`,
-          )
-          .join("")}</tbody></table>`;
-
-  const migratedHtml =
-    migrated.length === 0
-      ? '<p class="muted">None.</p>'
-      : `<table><thead><tr><th>PR</th><th>Dependency / Title</th><th>Refactor Summary</th><th>Diff Stats</th><th>Blind Verifier</th><th>Proof</th></tr></thead><tbody>${migrated
-          .map(
-            (e) =>
-              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "Migrated")}</td><td><code>${escapeHtml(e.state.diffStats ?? "—")}</code></td><td>${verifierCellHtml(e)}</td><td>${renderProofGalleryHtml(e)}</td></tr>`,
-          )
-          .join("")}</tbody></table>`;
-
-  const cleanHtml =
-    clean.length === 0
-      ? '<p class="muted">None.</p>'
-      : `<table><thead><tr><th>PR</th><th>Dependency / Title</th><th>Priority</th><th>Head SHA</th></tr></thead><tbody>${clean
-          .map(
-            (e) =>
-              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td><code>${escapeHtml(e.state.priority ?? "other")}</code></td><td><code>${escapeHtml((e.state.headSha ?? "").slice(0, 7) || "—")}</code></td></tr>`,
-          )
-          .join("")}</tbody></table>`;
-
-  const redBaseHtml =
-    redBases.length === 0
-      ? ""
-      : `<h3>Red Default Branches</h3><ul>${redBases
-          .map(
-            (rb) =>
-              `<li><strong>${escapeHtml(rb.repo)}</strong>: ${rb.checks.map((c) => `<code>${escapeHtml(c)}</code>`).join(", ")}</li>`,
-          )
-          .join("")}</ul>`;
-
-  const bodyWarnHtml = bodyWarning
-    ? `<h3>Discovery Warnings</h3><ul><li>${escapeHtml(bodyWarning)}</li></ul>`
-    : "";
-
-  const scanErrHtml =
-    scanErrors.length === 0
-      ? ""
-      : `<h3>Discovery Errors</h3><ul>${scanErrors
-          .map(
-            (r) =>
-              `<li><strong>${escapeHtml(r.repo)}</strong>: ${escapeHtml(r.error ?? "")}</li>`,
-          )
-          .join("")}</ul>`;
-
-  const skippedHtml =
-    skipped.length === 0
-      ? ""
-      : `<h3>Skipped PRs</h3><table><thead><tr><th>PR</th><th>Title</th><th>Reason</th><th>Details</th></tr></thead><tbody>${skipped
-          .map((e) => {
-            const actionNote = e.state.actionAgeFindings
-              ?.filter((f) => !f.meetsAge)
-              .map((f) =>
-                f.error
-                  ? `${f.uses}: ${f.error}`
-                  : `${f.uses} (${f.ageDays ?? "?"}d < ${f.minAgeDays}d via ${f.timestampSource ?? "unknown"})`,
-              )
-              .join("; ");
-            return `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td><code>${escapeHtml(e.state.skipReason ?? "skipped")}</code></td><td>${escapeHtml(actionNote || e.state.message || "—")}</td></tr>`;
-          })
-          .join("")}</tbody></table>`;
-
-  const failedHtml =
-    failed.length === 0
-      ? ""
-      : `<h3>Failed PRs</h3><table><thead><tr><th>PR</th><th>Title</th><th>Error</th><th>Logs</th></tr></thead><tbody>${failed
-          .map((e) => {
-            const logs = [
-              e.workerLogRelPath
-                ? `<a href="${escapeHtml(e.workerLogRelPath)}">worker.log</a>`
-                : null,
-              e.verifierLogRelPath
-                ? `<a href="${escapeHtml(e.verifierLogRelPath)}">verifier.log</a>`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(" · ");
-            return `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td>${escapeHtml(e.state.message ?? "Failed")}</td><td>${logs || "—"}</td></tr>`;
-          })
-          .join("")}</tbody></table>`;
-
-  const dryRunHtml =
-    dryRunVerified.length === 0
-      ? ""
-      : `<section>
-      <h2>Dry-Run Verified (Would Merge)</h2>
-      <table><thead><tr><th>PR</th><th>Dependency / Title</th><th>Would Outcome</th><th>Summary</th><th>Blind Verifier</th><th>Proof</th></tr></thead><tbody>${dryRunVerified
-          .map(
-            (e) =>
-              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td><code>${dryRunWouldOutcome(e.state)}</code></td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "Dry-run verified")}</td><td>${verifierCellHtml(e)}</td><td>${renderProofGalleryHtml(e)}</td></tr>`,
-          )
-          .join("")}</tbody></table>
-    </section>`;
-
-  const plannedHtml =
-    planned.length === 0
-      ? ""
-      : `<section>
-      <h2>Planned (Plan-Only Verdicts)</h2>
-      <table><thead><tr><th>PR</th><th>Dependency / Title</th><th>Track</th><th>Plan</th></tr></thead><tbody>${planned
-          .map(
-            (e) =>
-              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td><code>${escapeHtml(planTrackLabel(e))}</code></td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "—")}</td></tr>`,
-          )
-          .join("")}</tbody></table>
-    </section>`;
-
-  const inProgressHtml =
-    inProgress.length === 0
-      ? ""
-      : `<h3>In Progress / Unfinished PRs</h3><table><thead><tr><th>PR</th><th>Title</th><th>Phase</th><th>Message</th></tr></thead><tbody>${inProgress
-          .map(
-            (e) =>
-              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td><code>${escapeHtml(e.state.phase)}</code></td><td>${escapeHtml(e.state.message ?? "—")}</td></tr>`,
-          )
-          .join("")}</tbody></table>`;
-
-  const section5Empty =
-    !redBaseHtml && !scanErrHtml && !bodyWarnHtml && !skippedHtml && !failedHtml && !inProgressHtml
-      ? '<p class="muted">None.</p>'
-      : "";
-
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${escapeHtml(title)}</title>
-  <style>
-    :root {
-      color-scheme: light dark;
-      --bg: #ffffff;
-      --fg: #14171f;
-      --muted: #5c6475;
-      --card: #f6f8fb;
-      --border: #dfe4ec;
-      --ok-bg: #e7f6ec;
-      --ok-fg: #136c36;
-      --warn-bg: #fff5e5;
-      --warn-fg: #9a5400;
-      --err-bg: #fdecec;
-      --err-fg: #a61d24;
-      --accent: #2563eb;
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #0f131a;
-        --fg: #e8ecf4;
-        --muted: #98a2b3;
-        --card: #171d27;
-        --border: #2a3342;
-        --ok-bg: #112d1d;
-        --ok-fg: #6ee7a0;
-        --warn-bg: #2f220c;
-        --warn-fg: #fbbf24;
-        --err-bg: #321518;
-        --err-fg: #f87171;
-        --accent: #60a5fa;
-      }
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0 auto;
-      max-width: 1120px;
-      padding: 24px 20px 64px;
-      background: var(--bg);
-      color: var(--fg);
-      font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    }
-    h1 { font-size: 22px; margin: 0 0 8px; }
-    h2 { font-size: 16px; margin: 28px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
-    h3 { font-size: 14px; margin: 16px 0 8px; }
-    a { color: var(--accent); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    .muted { color: var(--muted); }
-    .meta { color: var(--muted); font-size: 13px; margin-bottom: 16px; }
-    .scoreboard {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      margin: 12px 0 20px;
-    }
-    .stat {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 10px 14px;
-      min-width: 120px;
-    }
-    .stat .val { font-size: 20px; font-weight: 700; display: block; }
-    .stat .lbl { font-size: 12px; color: var(--muted); }
-    .card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 14px 16px;
-      margin-bottom: 12px;
-    }
-    .card-hold { border-left: 4px solid var(--warn-fg); }
-    .card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
-    .badge {
-      display: inline-block;
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-size: 12px;
-      font-weight: 600;
-    }
-    .badge-ok { background: var(--ok-bg); color: var(--ok-fg); }
-    .badge-warn { background: var(--warn-bg); color: var(--warn-fg); }
-    .badge-err { background: var(--err-bg); color: var(--err-fg); }
-    .verifier-concern { margin-top: 6px; font-size: 12px; color: var(--warn-fg); }
-    table { width: 100%; border-collapse: collapse; margin: 8px 0 16px; font-size: 13px; }
-    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
-    th { font-weight: 600; color: var(--muted); background: var(--card); }
-    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-    pre {
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 12px;
-      overflow-x: auto;
-      white-space: pre-wrap;
-      font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
-    }
-    .proofs { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
-    .thumb { margin: 0; max-width: 160px; }
-    .thumb img {
-      display: block;
-      max-width: 160px;
-      max-height: 110px;
-      border-radius: 6px;
-      border: 1px solid var(--border);
-      object-fit: cover;
-    }
-    .thumb figcaption { font-size: 11px; color: var(--muted); margin-top: 2px; word-break: break-all; }
-    .pill-link {
-      display: inline-block;
-      padding: 2px 8px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      font-size: 12px;
-    }
-  </style>
-</head>
-<body>
-  <header>
-    <h1>${escapeHtml(title)}</h1>
-    <div class="meta">Mode: <code>${escapeHtml(meta?.mode ?? "unknown")}</code> · ${escapeHtml(scoreboard)}</div>
-    ${formatRunAgents(meta) ? `<div class="meta">Agents: ${escapeHtml(formatRunAgents(meta) ?? "")}</div>` : ""}
-    ${formatRunUsageSummary(meta) ? `<div class="meta">Usage: ${escapeHtml(formatRunUsageSummary(meta) ?? "")}</div>` : ""}
-    ${meta?.skill ? `<div class="meta">Skill: ${escapeHtml(formatSkillBuild(meta.skill) ?? "")}</div>` : ""}
-    <section class="scoreboard" aria-label="Run scoreboard">
-      <div class="stat"><span class="val">${counts.mergedTotal}</span><span class="lbl">Merged (${counts.mergedClean} clean, ${counts.migratedMerged} migrated)</span></div>
-      ${counts.dryRunVerified > 0 ? `<div class="stat"><span class="val">${counts.dryRunVerified}</span><span class="lbl">Dry-Run Verified</span></div>` : ""}
-      <div class="stat"><span class="val">${counts.readyForHumanMerge}</span><span class="lbl">Ready for Human Merge</span></div>
-      <div class="stat"><span class="val">${counts.held}</span><span class="lbl">Held (Decisions Needed)</span></div>
-      <div class="stat"><span class="val">${counts.skipped}</span><span class="lbl">Skipped</span></div>
-      <div class="stat"><span class="val">${counts.failed}</span><span class="lbl">Failed</span></div>
-      ${counts.planned > 0 ? `<div class="stat"><span class="val">${counts.planned}</span><span class="lbl">Planned</span></div>` : ""}
-      ${counts.inProgress > 0 ? `<div class="stat"><span class="val">${counts.inProgress}</span><span class="lbl">In Progress</span></div>` : ""}
-      <div class="stat"><span class="val">${escapeHtml(counts.durationLabel)}</span><span class="lbl">Duration</span></div>
-    </section>
-  </header>
-
-  <main>
-    <section>
-      <h2>1. Decisions Needed (Held PRs)</h2>
-      ${heldHtml}
-    </section>
-
-    ${notesHtml}
-
-    <section>
-      <h2>2. Ready for Human Merge</h2>
-      ${readyHtml}
-    </section>
-
-    ${dryRunHtml}${plannedHtml}
-
-    <section>
-      <h2>3. Migrated &amp; Merged</h2>
-      ${migratedHtml}
-    </section>
-
-    <section>
-      <h2>4. Routine Upgrades (Merged Cleanly)</h2>
-      ${cleanHtml}
-    </section>
-
-    <section>
-      <h2>5. Skipped, Red Base Branches &amp; Failed</h2>
-      ${redBaseHtml}${scanErrHtml}${bodyWarnHtml}${skippedHtml}${failedHtml}${inProgressHtml}${section5Empty}
-    </section>
-
-    ${renderUsageHtml(meta, entries)}
-  </main>
-</body>
-</html>
-`;
+  const csp = [
+    "default-src 'none'",
+    "script-src 'unsafe-inline'",
+    "style-src 'unsafe-inline'",
+    "img-src data:",
+    "connect-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join("; ");
+  const inject = [
+    `<meta http-equiv="Content-Security-Policy" content="${csp}" />`,
+    `<script type="application/json" id="renovate-run-data">${serializeForScriptTag(data)}</script>`,
+  ].join("\n  ");
+  return page.replace(STATIC_DATA_MARKER, () => inject);
 }
 
 export function generateReport(options: {
@@ -1526,7 +1442,7 @@ export function generateReport(options: {
   const htmlPath = options.outHtml ?? join(options.runDir, "report.html");
 
   const md = renderReportMarkdown(meta, discovery, entries, scoreboard);
-  const html = renderReportHtml(meta, discovery, entries, counts, scoreboard);
+  const html = renderReportHtml(buildStaticRunData(options.runDir, meta, discovery, entries, now));
 
   writeFileSync(mdPath, md, "utf8");
   writeFileSync(htmlPath, html, "utf8");

@@ -35,7 +35,14 @@ import {
 } from "../lib/args.ts";
 import { getStateRoot, loadConfig } from "../lib/config.ts";
 import { formatAgentLabel } from "../lib/harnesses.ts";
-import { formatRunAgents } from "./report.ts";
+import {
+  buildPrViewExtras,
+  buildRunViewExtras,
+  formatRunAgents,
+  indexDiscoveredPrs,
+  type PrViewExtras,
+  type RunViewExtras,
+} from "./report.ts";
 import { seedDemoState, startDemoSimulation } from "../lib/demo-fixture.ts";
 import { prKey, runsDir } from "../lib/state.ts";
 import type {
@@ -157,6 +164,8 @@ export interface MonitorPrEntry {
   prId: string;
   state: PrStateRecord;
   verifier: VerifierRecord | null;
+  /** Dependency, verifier concerns, usage lines (shared with report.html). */
+  view: PrViewExtras;
   artifacts: {
     research: boolean;
     assessment: boolean;
@@ -179,6 +188,8 @@ export interface RunDetailPayload {
     redBaseBranches: Array<{ repo: string; checks: string[] }>;
     scanErrors: Array<{ repo: string; error: string }>;
   } | null;
+  /** Agents, usage table and discovery warnings (shared with report.html). */
+  view: RunViewExtras;
   prs: MonitorPrEntry[];
   recentEvents: RunEvent[];
   hasReportMd: boolean;
@@ -580,6 +591,23 @@ export function listRuns(
   return runs;
 }
 
+/** View extras never break a snapshot: a malformed file yields empty extras. */
+function safePrView(...args: Parameters<typeof buildPrViewExtras>): PrViewExtras {
+  try {
+    return buildPrViewExtras(...args);
+  } catch {
+    return { dependency: null, verifierConcerns: [], verifierLabel: "", planned: false, usage: {} };
+  }
+}
+
+function safeRunView(...args: Parameters<typeof buildRunViewExtras>): RunViewExtras {
+  try {
+    return buildRunViewExtras(...args);
+  } catch {
+    return { agents: null, usageSummary: null, usageRows: [], skillBuild: null, warnings: [] };
+  }
+}
+
 export function buildRunDetail(
   runDir: string,
   runIdHint?: string,
@@ -591,6 +619,13 @@ export function buildRunDetail(
   const states = prItems.map((p) => p.state);
   const discovery = readContainedJsonSafe<DiscoverResult>(runDir, "discovery.json");
   const counts = computeScoreboardCounts(states, meta, now);
+  const discovered = (() => {
+    try {
+      return indexDiscoveredPrs(discovery);
+    } catch {
+      return new Map<string, never>();
+    }
+  })();
 
   const prs: MonitorPrEntry[] = prItems.map(({ prId, prDir, state }) => {
     const verifier = readContainedVerifier(prDir);
@@ -598,6 +633,7 @@ export function buildRunDetail(
       prId: prId || prKey(state.repo, state.prNumber),
       state,
       verifier,
+      view: safePrView(meta, state, verifier, discovered.get(`${state.repo}#${state.prNumber}`)),
       artifacts: {
         research: hasRegularFile(prDir, "research.md"),
         assessment: hasRegularFile(prDir, "assessment.md"),
@@ -662,6 +698,7 @@ export function buildRunDetail(
       : redBaseBranches.length > 0
         ? { redBaseBranches, scanErrors: [] }
         : null,
+    view: safeRunView(meta, discovery),
     prs: sortPrEntries(prs),
     recentEvents: readEventsTolerant(runDir, MAX_RECENT_EVENTS),
     hasReportMd: hasRegularFile(runDir, "report.md"),

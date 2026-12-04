@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { DiscoveredPr, PrPhase } from "./types.ts";
 import {
   appendEvent,
   finishRun,
@@ -13,6 +14,24 @@ import {
 // Crisp 1x1 teal PNG fallback for testing raster PNG rendering alongside SVGs.
 const SAMPLE_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADklEQVR42mNgGAWjAAwAAAIAAe0k8xYAAAAASUVORK5CYII=";
+
+/** Replays a PR's phase changes at past times so the monitor can draw its step timeline. */
+function replayPhases(
+  runDir: string,
+  repo: string,
+  prNumber: number,
+  at: (sec: number) => Date,
+  steps: Array<[PrPhase, number, string?]>,
+): void {
+  for (const [phase, sec, message] of steps) {
+    upsertPrState(runDir, repo, prNumber, { phase, ...(message ? { message } : {}) }, at(sec));
+  }
+}
+
+/** A discovery.json PR entry with just the update rows the dashboard reads. */
+function demoDiscoveredPr(repo: string, number: number, pkg: string, from: string, to: string): DiscoveredPr {
+  return { repo, number, updates: [{ package: pkg, from, to }] } as unknown as DiscoveredPr;
+}
 
 function demoBrowserProofSvg(title: string, route: string, status: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="760" height="440" viewBox="0 0 760 440">
@@ -78,7 +97,7 @@ export function seedDemoState(
   const now = options.now ?? new Date();
   const histStart = new Date(now.getTime() - 4 * 60 * 60 * 1000);
   const histEnd = new Date(histStart.getTime() + 14 * 60 * 1000);
-  const liveStart = new Date(now.getTime() - 4 * 60 * 1000);
+  const liveStart = new Date(now.getTime() - 40 * 60 * 1000);
 
   // ---------------------------------------------------------------------------
   // 1. Historical finished dry-run (so the run switcher has past runs to browse)
@@ -95,6 +114,22 @@ export function seedDemoState(
     now: histStart,
   });
 
+  const hist = (sec: number) => new Date(histStart.getTime() + sec * 1000);
+  replayPhases(historicalRunDir, "acme/web-app", 301, hist, [
+    ["queued", 20],
+    ["preflight", 40],
+    ["researching", 60, "Reading the vitest 4 migration guide"],
+    ["planning", 140],
+    ["migrating", 170, "Moving pool options to the top-level config"],
+    ["proving", 260, "pnpm test → 184 passed"],
+    ["verifying", 300],
+  ]);
+  replayPhases(historicalRunDir, "acme/api-server", 118, hist, [
+    ["queued", 20],
+    ["preflight", 370],
+    ["researching", 400, "ZodError.format() shape changed"],
+    ["planning", 560, "Writing decision brief"],
+  ]);
   upsertPrState(
     historicalRunDir,
     "acme/web-app",
@@ -204,7 +239,12 @@ export function seedDemoState(
           requiredStatusCheckContexts: ["test", "build"],
           isProtected: true,
         },
-        prs: [],
+        prs: [
+          demoDiscoveredPr("acme/web-app", 412, "vite", "6.3.5", "7.0.2"),
+          demoDiscoveredPr("acme/web-app", 398, "eslint", "9.39.1", "10.0.0"),
+          demoDiscoveredPr("acme/web-app", 415, "stripe", "17.7.0", "18.0.0"),
+          demoDiscoveredPr("acme/web-app", 418, "@sveltejs/adapter-node", "5.2.12", "6.0.1"),
+        ],
       },
       {
         repo: "acme/api-server",
@@ -219,7 +259,10 @@ export function seedDemoState(
           requiredStatusCheckContexts: ["unit-tests", "typecheck"],
           isProtected: true,
         },
-        prs: [],
+        prs: [
+          demoDiscoveredPr("acme/api-server", 205, "node", "20", "22"),
+          demoDiscoveredPr("acme/api-server", 209, "drizzle-orm", "0.43.1", "0.44.2"),
+        ],
       },
       {
         repo: "acme/cli-tool",
@@ -234,13 +277,80 @@ export function seedDemoState(
           requiredStatusCheckContexts: ["ci"],
           isProtected: true,
         },
-        prs: [],
+        prs: [
+          demoDiscoveredPr("acme/cli-tool", 88, "commander", "13.1.0", "14.0.0"),
+          demoDiscoveredPr("acme/cli-tool", 91, "better-sqlite3", "11.10.0", "12.2.0"),
+        ],
       },
     ],
     queue: [],
   });
 
   const t = (secAgo: number) => new Date(now.getTime() - secAgo * 1000);
+
+  // Phase history per PR (seconds ago). One PR per repo at a time (the lease);
+  // the final state of each PR is written further down.
+  for (const [repo, n] of [
+    ["acme/web-app", 412], ["acme/web-app", 398], ["acme/web-app", 415], ["acme/web-app", 418],
+    ["acme/api-server", 205], ["acme/api-server", 209],
+    ["acme/cli-tool", 88], ["acme/cli-tool", 91], ["acme/cli-tool", 93],
+  ] as Array<[string, number]>) {
+    upsertPrState(activeRunDir, repo, n, { phase: "queued" }, t(2340));
+  }
+  replayPhases(activeRunDir, "acme/web-app", 415, t, [
+    ["preflight", 2320],
+    ["researching", 2290, "High-scrutiny payment package (stripe*)"],
+    ["planning", 2120, "Writing decision brief"],
+  ]);
+  replayPhases(activeRunDir, "acme/web-app", 398, t, [
+    ["preflight", 2020],
+    ["researching", 1990, "Reading the ESLint v10 migration guide"],
+    ["planning", 1900],
+    ["migrating", 1860, "Running official eslint codemod"],
+    ["proving", 1620, "pnpm lint && pnpm test -> 184 passed"],
+    ["verifying", 1560, "Blind verifier auditing 2 custom rules"],
+    ["ci-wait", 1400, "test ✓ · build running"],
+  ]);
+  replayPhases(activeRunDir, "acme/web-app", 412, t, [
+    ["preflight", 1170],
+    ["researching", 1140, "Matched GHSA-demo-vite-fs to dev-server fs.deny"],
+    ["planning", 900],
+    ["migrating", 840, "Replacing ssrLoadModule with the environment runner"],
+  ]);
+  replayPhases(activeRunDir, "acme/api-server", 209, t, [
+    ["preflight", 2320],
+    ["researching", 2290, "Reading drizzle-orm 0.44 release notes"],
+    ["planning", 2150],
+    ["migrating", 2100, "pgTable third argument now returns an array"],
+    ["proving", 1800, "SQL snapshot tests: zero DDL drift"],
+    ["verifying", 1700],
+    ["ci-wait", 1500],
+  ]);
+  replayPhases(activeRunDir, "acme/api-server", 205, t, [
+    ["preflight", 1090],
+    ["researching", 1060],
+    ["planning", 980],
+    ["migrating", 950, "Aligning Dockerfile, .node-version and engines.node"],
+    ["proving", 700, "docker build ✓ · container boots"],
+    ["verifying", 560],
+    ["ci-wait", 300, "unit-tests running"],
+  ]);
+  replayPhases(activeRunDir, "acme/cli-tool", 91, t, [
+    ["preflight", 2320],
+    ["researching", 2290],
+    ["planning", 2200],
+    ["migrating", 2170, "Rebuilding native bindings"],
+    ["proving", 2050],
+    ["verifying", 1980],
+    ["ci-wait", 1880, "build-arm64 failed (1/3), retrying"],
+  ]);
+  replayPhases(activeRunDir, "acme/cli-tool", 88, t, [
+    ["preflight", 1290],
+    ["researching", 1260],
+    ["planning", 1180],
+    ["proving", 1150, "CLI smoke: 18 checks passed"],
+    ["ci-wait", 1060],
+  ]);
 
   // PR 1: Active OSV security bump (migrating -> will tick live during simulation!)
   const sha412 = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
@@ -355,7 +465,7 @@ export function seedDemoState(
     harness: "claude",
     model: "claude-fable-5-2",
     verifierFile: join(pr205Dir, "verifier.md"),
-    reviewedAt: t(55).toISOString(),
+    reviewedAt: t(320).toISOString(),
     summary: "Runtime floor aligned and container build verified",
     findings: [],
   });
@@ -393,7 +503,7 @@ export function seedDemoState(
       proofFiles: ["proof/eslint-smoke.svg", "proof/pixel.png", "proof/lint-output.txt"],
       message: "Squash-merged after blind verifier APPROVE and green CI",
     },
-    t(110),
+    t(1180),
   );
   const pr398Dir = prDirPath(activeRunDir, "acme/web-app", 398);
   writeFileSync(
@@ -427,7 +537,7 @@ export function seedDemoState(
     harness: "claude",
     model: "claude-fable-5-2",
     verifierFile: join(pr398Dir, "verifier.md"),
-    reviewedAt: t(130).toISOString(),
+    reviewedAt: t(1420).toISOString(),
     summary: "Custom rules migrated and RuleTester coverage added",
     findings: [],
   });
@@ -490,7 +600,7 @@ export function seedDemoState(
       refactorSummary: "Updated pgTable index callback signature; SQL snapshot tests match byte-for-byte",
       message: "Verified & CI-green; awaiting 1 required human approval",
     },
-    t(75),
+    t(1100),
   );
   const pr209Dir = prDirPath(activeRunDir, "acme/api-server", 209);
   writeFileSync(
@@ -504,7 +614,7 @@ export function seedDemoState(
     harness: "claude",
     model: "claude-fable-5-2",
     verifierFile: join(pr209Dir, "verifier.md"),
-    reviewedAt: t(85).toISOString(),
+    reviewedAt: t(1520).toISOString(),
     summary: "All schema definitions updated; zero DDL drift",
     findings: [],
   });
@@ -534,7 +644,7 @@ export function seedDemoState(
       ciState: "green",
       holdReason: "Requires coordinated Stripe dashboard webhook API version upgrade (2025-10-29 -> 2026-08-15)",
     },
-    t(95),
+    t(2030),
   );
   const pr415Dir = prDirPath(activeRunDir, "acme/web-app", 415);
   writeFileSync(
@@ -585,7 +695,7 @@ export function seedDemoState(
       proofFiles: ["proof/cli-smoke.svg"],
       message: "Fast-path verified via CLI smoke trace and merged cleanly",
     },
-    t(150),
+    t(880),
   );
   const pr88Dir = prDirPath(activeRunDir, "acme/cli-tool", 88);
   mkdirSync(join(pr88Dir, "proof"), { recursive: true });
@@ -609,7 +719,7 @@ export function seedDemoState(
       ciState: "failed",
       message: "Native prebuild missing for linux-arm64 glibc 2.39 in CI runner",
     },
-    t(62),
+    t(1300),
   );
   const pr91Dir = prDirPath(activeRunDir, "acme/cli-tool", 91);
   writeFileSync(
@@ -640,7 +750,7 @@ export function seedDemoState(
       ciState: "pending",
       message: "renovate/stability-days pending (2 days remaining)",
     },
-    t(200),
+    t(2330),
   );
 
   // PR 9: Queued PR waiting for per-repo slot in acme/web-app
@@ -659,7 +769,7 @@ export function seedDemoState(
       ciState: "green",
       message: "Waiting for per-repo lock (acme/web-app#412 active)",
     },
-    t(210),
+    t(2330),
   );
 
   return {

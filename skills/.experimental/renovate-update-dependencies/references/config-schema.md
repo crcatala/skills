@@ -342,7 +342,9 @@ Watch a real run in the terminal or browser (binds strictly to `127.0.0.1`):
 # Terminal live dashboard (ANSI TUI; add --once for a single frame)
 node {baseDir}/scripts/cli.ts monitor [--run <runId>]
 
-# Localhost web dashboard (SSE timeline, live logs, briefs, proof gallery, run switcher)
+# Localhost web dashboard: Board / Stage matrix / Waterfall views (settings menu, also
+# light/dark/system theme), repo filter, per-step timings, PR modal with decision
+# briefs, live logs and proof, run switcher. report.html is the same page, offline.
 node {baseDir}/scripts/cli.ts monitor --web [--run <runId>] [--port <p>]
 
 # Stop a detached monitor started via monitor.auto_launch: "web"
@@ -365,7 +367,8 @@ SVG/PNG/text proof artifacts.
 # Live web UI with simulated SSE phase transitions, timeline events, and log streaming
 node {baseDir}/scripts/cli.ts monitor --web --demo
 
-# Static web UI snapshot (best when iterating on dashboard.html CSS/layout so rows stay still)
+# Static web UI snapshot (best when iterating on dashboard.html CSS/layout so rows stay still).
+# The demo replays each PR's phase history, so step timings and the waterfall have data.
 # Note: monitor reads scripts/assets/dashboard.html on every page load—just refresh the browser
 # after editing CSS/JS without restarting the server.
 node {baseDir}/scripts/cli.ts monitor --web --demo --no-sim

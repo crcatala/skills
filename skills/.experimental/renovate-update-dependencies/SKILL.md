@@ -421,7 +421,8 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
 
 ### Phase 4: Executive Reports & Handoff
 
-Finalize the run and render inverted-pyramid `report.md` + offline `report.html`:
+Finalize the run and render inverted-pyramid `report.md` + offline `report.html`
+(the web monitor's page with the run embedded; it opens from disk with no server):
 
 ```bash
 node {baseDir}/scripts/cli.ts report --run-dir <runDir> --finalize
