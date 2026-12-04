@@ -56,12 +56,13 @@ with a crisp Decision Brief only when a real Hold boundary is crossed.
 - Confirm the worktree is on the Renovate branch prepared by
   `workspace prepare`.
 - Rebase onto `origin/<baseRef>` via `workspace rebase`.
-  - If a lockfile or mechanical rebase conflict occurs, run `workspace rebase
-    --no-abort-on-conflict` (with `--run-dir`, `--repo`, `--pr`), resolve it
-    cleanly, regenerate the lockfile with `ignoreScripts: true`, `git rebase
-    --continue`, then run `workspace rebase` again to record the new base. Do
-    **not** hold solely for a resolvable rebase conflict, and never rebase or
-    reset the branch with plain git: the recorded diff base is lost.
+  - If a lockfile or mechanical rebase conflict occurs, resolve it cleanly
+    (`workspace rebase --no-abort-on-conflict` leaves the rebase open for
+    you) and regenerate the lockfile with `ignoreScripts: true`. Resolve only
+    the conflict inside Renovate's commit and keep its message; any other
+    change goes in your own commit on top. Then run `workspace rebase` again
+    to record the new base. Do **not** hold solely for a resolvable rebase
+    conflict.
 - Record the post-rebase `baseSha` (needed later for `workspace diff-scope`).
 
 ### Step 2: Deep Upstream Research (`prs/<id>/research.md`)

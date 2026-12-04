@@ -1,5 +1,5 @@
 import { defaultCommandRunner } from "./exec.ts";
-import type { CommandRunner } from "./types.ts";
+import type { BranchProtectionInfo, CommandRunner } from "./types.ts";
 
 /**
  * Why GitHub won't merge a PR the skill verified (`mergeStateStatus=BLOCKED`),
@@ -28,18 +28,20 @@ export function codeownersPatternToRegex(pattern: string): RegExp {
   // A slash at the start or in the middle anchors the pattern at the root.
   const anchored = p.startsWith("/") || p.includes("/");
   p = p.replace(/^\//, "");
+  // `docs/*` owns the files directly in docs/, not deeper ones (GitHub's rule).
+  const shallow = !dirOnly && /(^|\/)\*$/.test(p);
   const body = p
-    .split("**")
-    .map((part) =>
-      part
-        .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-        .replace(/\*/g, "[^/]*")
-        .replace(/\?/g, "[^/]"),
-    )
-    .join(".*");
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    // `**/` is zero or more directories; a remaining `**` is anything.
+    .replace(/\*\*\//g, "\u0001")
+    .replace(/\*\*/g, "\u0002")
+    .replace(/\*/g, "[^/]*")
+    .replace(/\?/g, "[^/]")
+    .replace(/\u0001/g, "(?:.*/)?")
+    .replace(/\u0002/g, ".*");
   const prefix = anchored ? "^" : "^(?:.*/)?";
   // A pattern naming a directory covers everything below it.
-  const suffix = dirOnly ? "/.*$" : "(?:/.*)?$";
+  const suffix = dirOnly ? "/.*$" : shallow ? "$" : "(?:/.*)?$";
   return new RegExp(`${prefix}${body}${suffix}`);
 }
 
@@ -102,6 +104,17 @@ export function ruleRequirements(rules: RawRule[]): { phrases: string[]; codeOwn
   return { phrases: Array.from(new Set(phrases)), codeOwnerReview };
 }
 
+/** The same phrases from classic branch protection. */
+export function classicRequirements(bp: BranchProtectionInfo | undefined): { phrases: string[]; codeOwnerReview: boolean } {
+  const phrases: string[] = [];
+  if (!bp) return { phrases, codeOwnerReview: false };
+  const n = bp.requiresApprovingReviews ? bp.requiredApprovingReviewCount : 0;
+  if (n > 0) phrases.push(n === 1 ? "an approving review" : `${n} approving reviews`);
+  if (bp.requiresCodeOwnerReviews) phrases.push("a code-owner review");
+  if (bp.requiresCommitSignatures) phrases.push("signed commits");
+  return { phrases, codeOwnerReview: Boolean(bp.requiresCodeOwnerReviews) };
+}
+
 async function ghJson<T>(runner: CommandRunner, args: string[]): Promise<T | undefined> {
   const res = await runner("gh", args);
   if (res.exitCode !== 0) return undefined;
@@ -126,10 +139,14 @@ export async function explainMergeBlock(
   baseRef: string,
   prNumber: number,
   runner: CommandRunner = defaultCommandRunner,
+  protection?: BranchProtectionInfo,
 ): Promise<string | undefined> {
   const rules = await ghJson<RawRule[]>(runner, ["api", `repos/${repo}/rules/branches/${encodeURIComponent(baseRef)}`]);
-  if (!Array.isArray(rules)) return undefined;
-  const { phrases, codeOwnerReview } = ruleRequirements(rules);
+  const fromRules = ruleRequirements(Array.isArray(rules) ? rules : []);
+  // Rulesets only: classic branch protection comes from the PR status query.
+  const fromClassic = classicRequirements(protection);
+  const phrases = Array.from(new Set([...fromRules.phrases, ...fromClassic.phrases]));
+  const codeOwnerReview = fromRules.codeOwnerReview || fromClassic.codeOwnerReview;
   if (phrases.length === 0) return undefined;
   let sentence = `The \`${baseRef}\` rules require ${listWords(phrases)}`;
   if (codeOwnerReview) {

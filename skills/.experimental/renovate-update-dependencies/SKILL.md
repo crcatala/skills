@@ -265,15 +265,16 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
    then it is Renovate's last commit, so the diff, `diff-scope` and the
    Verifier cover those commits too (`priorCommits` says how many). If `rebase` returns `status: "conflict"`, hand the
    conflict file list to the Worker—do not hold solely for a resolvable rebase
-   conflict. The Worker resolves it inside `workspace rebase
-   --no-abort-on-conflict` (with `--run-dir`, `--repo`, `--pr`), finishes with
-   `git rebase --continue`, then runs `workspace rebase` once more to record
-   the new `diffBaseSha`. Never rebase or reset the branch with plain git: the
-   recorded diff base is then gone, and `rebase` and `diff-scope` refuse.
+   conflict. The Worker resolves only the conflict inside Renovate's commit
+   (keeping its message), puts any fix in its own commit on top, then runs
+   `workspace rebase` again to record the new `diffBaseSha`.
    If the target branch moves while a PR is in progress (another PR merged),
-   run `workspace rebase` again. It replays the Worker's commits and keeps the
-   diff base just below them (`ownCommits` says how many); use the new
-   `diffBaseSha` for `diff-scope`.
+   run `workspace rebase` again too. It finds Renovate's rebased commit by
+   author, date and message and puts the diff base on it, so every commit
+   above it is diffed (`ownCommits` says how many); use the new `diffBaseSha`
+   for `diff-scope`. It refuses if Renovate's commits now change files they
+   didn't before, and if Renovate's commit is gone it diffs from the target
+   branch (`anchorMissing`).
 
 2. **Dispatch Worker** (following `references/worker-playbook.md`,
    `references/hold-policy.md`, and `references/supply-chain.md`):
@@ -425,7 +426,10 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
 
    It first stops any process still running in the worktree or its
    `<worktreeDir>.baseline` copy (a dev server a Worker never stopped) and
-   lists them under `stoppedProcesses`.
+   lists them under `stoppedProcesses`. Anything whose working directory or
+   command line is inside those folders is stopped, including a shell or
+   editor someone opened there: the folders are the skill's own and are about
+   to be deleted.
 
    Leave the machine as you found it: if you installed a toolchain to test the
    PR (for example a Node version via `mise` or `nvm` for a runtime bump),

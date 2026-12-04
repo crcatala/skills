@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { codeownersPatternToRegex, explainMergeBlock, ownersOf, parseCodeowners, ruleRequirements } from "../scripts/lib/merge-block.ts";
+import { classicRequirements, codeownersPatternToRegex, explainMergeBlock, ownersOf, parseCodeowners, ruleRequirements } from "../scripts/lib/merge-block.ts";
 import type { CommandRunner } from "../scripts/lib/types.ts";
 
 describe("merge block explanation", () => {
@@ -16,6 +16,14 @@ describe("merge block explanation", () => {
     assert.ok(!m("/AGENTS.md", "games/x/AGENTS.md"));
     assert.ok(m("scripts/release.ts", "scripts/release.ts"));
     assert.ok(!m("scripts/release.ts", "x/scripts/release.ts"));
+    // GitHub's own examples: `docs/*` is shallow, `**/` can be zero directories.
+    assert.ok(m("docs/*", "docs/getting-started.md"));
+    assert.ok(!m("docs/*", "docs/build-app/troubleshooting.md"));
+    assert.ok(m("**/logs", "logs/x.txt"));
+    assert.ok(m("**/logs", "build/logs/x.txt"));
+    assert.ok(m("apps/**/x.ts", "apps/x.ts"));
+    assert.ok(m("apps/**/x.ts", "apps/a/b/x.ts"));
+    assert.ok(m("/build/logs/", "build/logs/a/b.log"));
   });
 
   test("the last matching rule wins, and a rule without owners un-owns", () => {
@@ -55,5 +63,23 @@ describe("merge block explanation", () => {
     assert.equal(await explainMergeBlock("acme/app", "main", 3, failing), undefined);
     const none: CommandRunner = async () => ({ stdout: JSON.stringify([{ type: "deletion" }]), stderr: "", exitCode: 0 });
     assert.equal(await explainMergeBlock("acme/app", "main", 3, none), undefined);
+
+    // Classic branch protection: the rules endpoint knows nothing about it.
+    const classic = {
+      requiresApprovingReviews: true,
+      requiredApprovingReviewCount: 1,
+      requiresCommitSignatures: true,
+      requiresStatusChecks: false,
+      requiredStatusCheckContexts: [],
+      isProtected: true,
+    };
+    assert.equal(
+      await explainMergeBlock("acme/app", "main", 3, none, classic),
+      "The `main` rules require an approving review and signed commits.",
+    );
+    assert.deepEqual(classicRequirements({ ...classic, requiresApprovingReviews: false, requiresCodeOwnerReviews: true }), {
+      phrases: ["a code-owner review", "signed commits"],
+      codeOwnerReview: true,
+    });
   });
 });

@@ -216,6 +216,7 @@ interface RawBranchProtection {
   requiresCommitSignatures?: boolean;
   requiresStatusChecks?: boolean;
   requiredStatusCheckContexts?: string[];
+  requiresCodeOwnerReviews?: boolean;
 }
 
 function toBranchProtection(
@@ -227,6 +228,7 @@ function toBranchProtection(
     requiresCommitSignatures: Boolean(bpRaw?.requiresCommitSignatures),
     requiresStatusChecks: Boolean(bpRaw?.requiresStatusChecks),
     requiredStatusCheckContexts: bpRaw?.requiredStatusCheckContexts ?? [],
+    ...(bpRaw?.requiresCodeOwnerReviews ? { requiresCodeOwnerReviews: true } : {}),
     isProtected: Boolean(bpRaw),
   };
 }
@@ -1786,6 +1788,7 @@ query($owner: String!, $name: String!, $number: Int!) {
           requiresCommitSignatures
           requiresStatusChecks
           requiredStatusCheckContexts
+          requiresCodeOwnerReviews
         }
       }
       headRefOid

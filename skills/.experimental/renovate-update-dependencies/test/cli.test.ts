@@ -438,21 +438,41 @@ describe("cli.ts", () => {
     assert.equal(scope.status, 0, scope.stderr);
     assert.deepEqual((JSON.parse(scope.stdout) as { changedFiles: string[] }).changedFiles, ["src/a.ts"]);
 
-    // A branch rewritten by hand: the old base is gone, so the rebase refuses.
+    // A plain-git rebase by hand keeps Renovate's commit identity: found again.
+    writeFileSync(join(seed, "CHANGELOG.md"), "x\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "changelog");
+    git(seed, "push", "-q", "origin", "main");
+    git(wt, "fetch", "-q", "origin", "main");
+    git(wt, "rebase", "-q", "origin/main");
+    const byHand = JSON.parse(ws("rebase", "--worktree", wt, "--base-ref", "main").stdout) as { diffBaseSha: string; ownCommits: number };
+    assert.equal(byHand.ownCommits, 1);
+    assert.equal(byHand.diffBaseSha, git(wt, "rev-parse", "HEAD~1"));
+
+    // Renovate's commit replaced by a new one: nothing matches, so everything
+    // above the target branch is diffed.
     git(wt, "reset", "-q", "--hard", "origin/main");
     writeFileSync(join(wt, "package.json"), "{\"x\":1}\n");
     git(wt, "add", "-A");
-    git(wt, "commit", "-q", "-m", "chore(deps): baz (resolved)");
-    const lost = ws("rebase", "--worktree", wt, "--base-ref", "main");
-    assert.notEqual(lost.status, 0);
-    assert.match(lost.stderr, /no longer contains the recorded diff base/);
+    git(wt, "commit", "-q", "-m", "chore(deps): baz (redone)");
+    const lost = JSON.parse(ws("rebase", "--worktree", wt, "--base-ref", "main").stdout) as { diffBaseSha: string; ownCommits: number; anchorMissing: boolean };
+    assert.equal(lost.anchorMissing, true);
+    assert.equal(lost.diffBaseSha, git(wt, "rev-parse", "origin/main"));
+    assert.equal(lost.ownCommits, 1);
   });
 
-  test("a conflict resolved inside workspace rebase keeps the diff base (D48)", () => {
+  test("a conflict resolved by hand keeps every later commit above the diff base (D48)", () => {
     const tmp = mkTemp();
     const env = { ...isolatedEnv(tmp), GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@e.x", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@e.x", GIT_EDITOR: "true" };
     const git = (cwd: string, ...args: string[]) =>
-      execFileSync("git", args, { cwd, env: { ...process.env, ...env }, encoding: "utf8" }).trim();
+      execFileSync("git", args, { cwd, env: { ...process.env, ...env }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const tryGit = (cwd: string, ...args: string[]) => {
+      try {
+        git(cwd, ...args);
+      } catch {
+        // A conflict stops the rebase; the test resolves it.
+      }
+    };
     const seed = join(tmp, "seed");
     const origin = join(tmp, "origin.git");
     mkdirSync(seed);
@@ -484,17 +504,37 @@ describe("cli.ts", () => {
 
     const conflict = ws("rebase", "--worktree", wt, "--base-ref", "main", "--no-abort-on-conflict");
     assert.equal((JSON.parse(conflict.stdout) as { status: string }).status, "conflict");
-    assert.ok(readPrState(runDir, "acme/app", 8)?.pendingRebase);
     writeFileSync(join(wt, "package-lock.json"), "resolved\n");
     git(wt, "add", "package-lock.json");
     git(wt, "rebase", "--continue");
+    // A commit made before the base is recorded again still counts as the skill's.
+    writeFileSync(join(wt, "later.ts"), "export {};\n");
+    git(wt, "add", "-A");
+    git(wt, "commit", "-q", "-m", "fix: later");
 
     const done = ws("rebase", "--worktree", wt, "--base-ref", "main");
     assert.equal(done.status, 0, done.stderr);
     const out = JSON.parse(done.stdout) as { diffBaseSha: string; ownCommits: number };
-    assert.equal(out.ownCommits, 1);
-    assert.equal(out.diffBaseSha, git(wt, "rev-parse", "HEAD~1"));
-    assert.equal(readPrState(runDir, "acme/app", 8)?.pendingRebase, null);
+    assert.equal(out.ownCommits, 2);
+    assert.equal(out.diffBaseSha, git(wt, "rev-parse", "HEAD~2"));
+    const scope = JSON.parse(ws("diff-scope", "--worktree", wt, "--base-sha", out.diffBaseSha).stdout) as { changedFiles: string[] };
+    assert.deepEqual(scope.changedFiles.sort(), ["fix.ts", "later.ts"]);
+
+    // A fix folded into Renovate's commit while resolving a conflict is refused.
+    git(seed, "checkout", "-q", "main");
+    writeFileSync(join(seed, "package-lock.json"), "main 2\n");
+    git(seed, "commit", "-q", "-am", "chore: dedupe again");
+    git(seed, "push", "-q", "origin", "main");
+    git(wt, "fetch", "-q", "origin", "main");
+    tryGit(wt, "rebase", "origin/main");
+    writeFileSync(join(wt, "package-lock.json"), "resolved 2\n");
+    mkdirSync(join(wt, ".github", "workflows"), { recursive: true });
+    writeFileSync(join(wt, ".github", "workflows", "ci.yml"), "on: push\n");
+    git(wt, "add", "-A");
+    git(wt, "rebase", "--continue");
+    const sneaky = ws("rebase", "--worktree", wt, "--base-ref", "main");
+    assert.notEqual(sneaky.status, 0);
+    assert.match(sneaky.stderr, /Renovate's commits change `\.github\/workflows\/ci\.yml`, which they didn't before/);
   });
 
   test("pr-only never pushes a rebase without edits", () => {

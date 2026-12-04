@@ -234,6 +234,8 @@ export interface BranchProtectionInfo {
   requiresCommitSignatures: boolean;
   requiresStatusChecks: boolean;
   requiredStatusCheckContexts: string[];
+  /** Classic protection's "Require review from Code Owners" (read by the live PR status query only). */
+  requiresCodeOwnerReviews?: boolean;
   isProtected: boolean;
 }
 
@@ -529,12 +531,6 @@ export interface PrStateRecord {
    * diff-scope, the forbidden-path check and the Verifier cover them.
    */
   priorCommits?: number;
-  /**
-   * Set while a `workspace rebase --no-abort-on-conflict` waits for the Worker
-   * to resolve a conflict: the diff base and commits above it before that
-   * rebase. Cleared once a later `workspace rebase` records the new base.
-   */
-  pendingRebase?: { anchorSha: string; ownCommits: number; preRebaseHead: string } | null;
   /** Last commit this skill pushed, and its git tree (what the proof tested). */
   pushedSha?: string;
   pushedTreeSha?: string;

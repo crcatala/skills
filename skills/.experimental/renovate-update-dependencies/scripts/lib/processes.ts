@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { redactSecrets } from "./security.ts";
 
 /**
  * Processes a run left behind in its worktrees (a dev server, a browser, a
@@ -20,6 +21,30 @@ export interface FoundProcess {
 export type ProcessInfo = FoundProcess & { argv: string[] };
 
 const MAX_ARGS = 200;
+
+/**
+ * `/proc/<pid>/cwd` and `lsof` give real paths, so a root under a symlink
+ * (`~/.cache` linked elsewhere, macOS `/tmp`) is compared by its real path too.
+ */
+function realRoots(root: string): string[] {
+  const out = [resolve(root)];
+  try {
+    const real = realpathSync(root);
+    if (real !== out[0]) out.push(real);
+  } catch {
+    // Gone already: only the given path can match.
+  }
+  return out;
+}
+
+/** A command line as it may be stored and shown: credentials redacted, length capped. */
+export function safeArgs(args: string): string {
+  const redacted = redactSecrets(args).replace(
+    /(--?(?:token|password|passwd|secret|api[-_]?key|access[-_]?key|auth)(?:=|\s+))(?!<redacted>)\S+/gi,
+    "$1<redacted>",
+  );
+  return redacted.length > MAX_ARGS ? `${redacted.slice(0, MAX_ARGS)}…` : redacted;
+}
 
 function inside(root: string, target: string): boolean {
   const rel = relative(resolve(root), resolve(target));
@@ -108,22 +133,29 @@ export function findProcessesUnder(
   roots: string[],
   options: { processes?: ProcessInfo[]; selfPid?: number } = {},
 ): FoundProcess[] {
-  const live = roots.filter(Boolean);
+  const live = roots.filter(Boolean).flatMap(realRoots);
   if (live.length === 0) return [];
   const all = options.processes ?? listProcesses();
   const spared = selfAndAncestors(all, options.selfPid ?? process.pid);
   return all
     .filter((p) => !spared.has(p.pid))
     .filter((p) => live.some((root) => (p.cwd !== undefined && inside(root, p.cwd)) || mentions(root, p.argv)))
-    .map(({ pid, ppid, args, cwd }) => ({ pid, ppid, args: args.length > MAX_ARGS ? `${args.slice(0, MAX_ARGS)}…` : args, ...(cwd ? { cwd } : {}) }));
+    .map(({ pid, ppid, args, cwd }) => ({ pid, ppid, args: safeArgs(args), ...(cwd ? { cwd } : {}) }));
 }
 
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+  // A zombie (exited, its parent hasn't reaped it) still answers signal 0.
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
+  } catch {
+    // No /proc (macOS): signal 0 is all there is. With /proc, it just exited.
+    return !existsSync("/proc");
   }
 }
 

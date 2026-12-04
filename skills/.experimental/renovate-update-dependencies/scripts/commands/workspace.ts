@@ -149,49 +149,32 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
       }
       const abortOnConflict = getBoolFlag(flags, "abort-on-conflict") ?? true;
       const tracked = Boolean(runDir && repo && prNumber !== undefined);
-      // Commits above the recorded diff base (earlier non-Renovate commits and
-      // this run's own) are replayed on top, so the new base must stay just
-      // below them; otherwise diff-scope and the forbidden-path check would
-      // treat them as part of the base and never see them.
-      const anchor = tracked ? await ownCommitsAboveAnchor(worktreeDir, readPrState(runDir!, repo!, prNumber!)) : null;
+      const state = tracked ? readPrState(runDir!, repo!, prNumber!) : null;
+      // Renovate's last commit, as recorded before this rebase: the diff base
+      // must land on its rebased copy, below every commit the skill (or an
+      // earlier run, or a human) made, wherever and whenever they were made.
+      const anchorSha = state?.worktreeBaseSha ?? state?.diffScope?.baseSha;
+      const anchorId = tracked && anchorSha ? await commitIdentity(worktreeDir, anchorSha) : undefined;
       const result = await rebaseWorktreeOntoBase(worktreeDir, baseRef, {
         abortOnConflict,
       });
-      // Left open for the Worker to resolve: remember where the commits were,
-      // so the next `workspace rebase` (after `git rebase --continue`) can
-      // place the base although HEAD no longer contains the old one.
-      if (result.status === "conflict" && !abortOnConflict && tracked && anchor) {
-        upsertPrState(runDir!, repo!, prNumber!, { pendingRebase: anchor });
-      }
-      let diffBaseSha: string | undefined;
-      if (result.status === "clean" && tracked && anchor) {
-        const own = anchor.ownCommits;
-        if (own > 0) {
-          // Every commit above the anchor must still be there after the rebase.
-          const replayed = await countCommits(worktreeDir, `origin/${baseRef}..HEAD`);
-          const before = await countCommits(worktreeDir, `origin/${baseRef}..${anchor.preRebaseHead}`);
-          if (replayed < before || replayed < own) {
-            throw new Error(
-              `The rebase dropped ${before - replayed} commit(s), so the diff base for ${repo}#${prNumber} can't be placed safely. ` +
-                `Save the commits above ${anchor.anchorSha} with git format-patch, then run workspace cleanup, prepare and rebase, and apply them with git am.`,
-            );
-          }
+      let placed: { diffBaseSha: string; ownCommits: number; anchorMissing?: boolean } | undefined;
+      if (result.status === "clean" && tracked) {
+        if (anchorSha && anchorId !== undefined) {
+          placed = await placeDiffBase(worktreeDir, baseRef, anchorSha, anchorId);
+        } else {
+          // No recorded base (a worktree `prepare` didn't track): only the
+          // PR's earlier non-Renovate commits sit above Renovate's.
+          const own = state?.priorCommits ?? 0;
+          placed = { diffBaseSha: own > 0 ? await revParse(worktreeDir, `HEAD~${own}`) : result.headSha, ownCommits: own };
         }
-        diffBaseSha = own > 0 ? await revParse(worktreeDir, `HEAD~${own}`) : result.headSha;
         upsertPrState(runDir!, repo!, prNumber!, {
-          worktreeBaseSha: diffBaseSha,
+          worktreeBaseSha: placed.diffBaseSha,
           headSha: result.headSha,
-          pendingRebase: null,
           ...refreshedNotes(runDir!, repo!, prNumber!, worktreeDir),
         });
       }
-      console.log(
-        JSON.stringify(
-          { ...result, ...(diffBaseSha ? { diffBaseSha } : {}), ...(anchor && diffBaseSha ? { ownCommits: anchor.ownCommits } : {}) },
-          null,
-          2,
-        ),
-      );
+      console.log(JSON.stringify({ ...result, ...(placed ?? {}) }, null, 2));
       return;
     }
 
@@ -425,32 +408,76 @@ async function countCommits(worktreeDir: string, range: string): Promise<number>
 }
 
 /**
- * The recorded diff base and how many commits sit above it. With no recorded
- * base (a worktree `prepare` didn't track), the PR's earlier non-Renovate
- * commits are the only ones above it. A recorded base that HEAD no longer
- * contains means the branch was rewritten outside `workspace rebase` (a
- * conflict resolved by hand): placing the base then would be a guess.
+ * A commit's identity as a rebase keeps it: author, author date and message.
+ * Rebasing (also by hand, also through a resolved conflict) rewrites the SHA
+ * but not these, so they find Renovate's commit again afterwards.
  */
-async function ownCommitsAboveAnchor(
-  worktreeDir: string,
-  state: ReturnType<typeof readPrState>,
-): Promise<{ anchorSha: string; ownCommits: number; preRebaseHead: string }> {
-  // A conflict resolved with `git rebase --continue`: the commits are counted
-  // from before that rebase.
-  if (state?.pendingRebase) return state.pendingRebase;
-  const preRebaseHead = await revParse(worktreeDir, "HEAD");
-  const anchorSha = state?.worktreeBaseSha ?? state?.diffScope?.baseSha;
-  if (!anchorSha) return { anchorSha: preRebaseHead, ownCommits: state?.priorCommits ?? 0, preRebaseHead };
-  const isAncestor = await defaultCommandRunner("git", ["merge-base", "--is-ancestor", anchorSha, "HEAD"], { cwd: worktreeDir });
-  if (isAncestor.exitCode !== 0) {
+async function commitIdentity(worktreeDir: string, sha: string): Promise<string> {
+  const args = ["log", "-1", "--format=%an%x00%ae%x00%ad%x00%B", "--date=raw", sha];
+  const res = await defaultCommandRunner("git", args, { cwd: worktreeDir });
+  if (res.exitCode !== 0) {
     throw new Error(
-      `HEAD no longer contains the recorded diff base ${anchorSha}: the branch was rebased or reset outside workspace rebase, ` +
-        "so which commits are the skill's own can't be told. Resolve conflicts with workspace rebase --no-abort-on-conflict " +
-        "and git rebase --continue instead. To recover now: save the commits made after Renovate's with git format-patch, " +
-        "run workspace cleanup, prepare and rebase, then apply them with git am.",
+      `The recorded diff base ${sha} is not in this repository any more. ` +
+        "Save the commits made after Renovate's with git format-patch, run workspace cleanup, prepare and rebase, then apply them with git am.",
     );
   }
-  return { anchorSha, ownCommits: await countCommits(worktreeDir, `${anchorSha}..HEAD`), preRebaseHead };
+  return res.stdout.replace(/\s+$/, "");
+}
+
+async function changedFiles(worktreeDir: string, from: string, to: string): Promise<string[]> {
+  const args = ["diff", "--name-only", "--no-renames", from, to];
+  const res = await defaultCommandRunner("git", args, { cwd: worktreeDir });
+  return assertCommandOk("git", args, res).split("\n").map((l) => l.trim()).filter(Boolean);
+}
+
+/**
+ * Where the diff base goes after a rebase: on the rebased copy of Renovate's
+ * last commit (the recorded base), found by identity. Everything above it is
+ * diffed. If it is gone (the target branch already has it), the base drops to
+ * the target branch, so more is diffed, never less. Renovate's commits may
+ * change only the files they changed before: a fix folded into them while
+ * resolving a conflict would otherwise sit below the base, unseen.
+ */
+async function placeDiffBase(
+  worktreeDir: string,
+  baseRef: string,
+  anchorSha: string,
+  anchorId: string,
+): Promise<{ diffBaseSha: string; ownCommits: number; anchorMissing?: boolean }> {
+  const upstream = `origin/${baseRef}`;
+  const ancestor = await defaultCommandRunner("git", ["merge-base", "--is-ancestor", anchorSha, "HEAD"], { cwd: worktreeDir });
+  let base = anchorSha;
+  if (ancestor.exitCode !== 0) {
+    const args = ["log", "--format=%H%x00%an%x00%ae%x00%ad%x00%B%x01", "--date=raw", `${upstream}..HEAD`];
+    const res = await defaultCommandRunner("git", args, { cwd: worktreeDir });
+    const matches = assertCommandOk("git", args, res)
+      .split("\x01")
+      .map((entry) => entry.replace(/^\s+/, ""))
+      .filter(Boolean)
+      .map((entry) => ({ sha: entry.slice(0, entry.indexOf("\0")), id: entry.slice(entry.indexOf("\0") + 1).replace(/\s+$/, "") }))
+      .filter((c) => c.id === anchorId);
+    // Newest first: the last match is the lowest, which diffs the most.
+    const found = matches[matches.length - 1]?.sha;
+    if (!found) {
+      const diffBaseSha = await revParse(worktreeDir, upstream);
+      return { diffBaseSha, ownCommits: await countCommits(worktreeDir, `${diffBaseSha}..HEAD`), anchorMissing: true };
+    }
+    base = found;
+    const before = new Set(await changedFiles(worktreeDir, (await mergeBase(worktreeDir, anchorSha, upstream)) ?? `${anchorSha}~1`, anchorSha));
+    const extra = (await changedFiles(worktreeDir, upstream, base)).filter((f) => !before.has(f));
+    if (extra.length > 0) {
+      throw new Error(
+        `After the rebase, Renovate's commits change ${extra.map((f) => `\`${f}\``).join(", ")}, which they didn't before. ` +
+          "Keep fixes out of Renovate's commits (resolve only the conflict there) and commit them on top, then run workspace rebase again.",
+      );
+    }
+  }
+  return { diffBaseSha: base, ownCommits: await countCommits(worktreeDir, `${base}..HEAD`) };
+}
+
+async function mergeBase(worktreeDir: string, a: string, b: string): Promise<string | undefined> {
+  const res = await defaultCommandRunner("git", ["merge-base", a, b], { cwd: worktreeDir });
+  return res.exitCode === 0 ? res.stdout.trim() : undefined;
 }
 
 async function revParse(worktreeDir: string, rev: string): Promise<string> {

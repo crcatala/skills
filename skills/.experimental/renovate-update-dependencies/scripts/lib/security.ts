@@ -434,3 +434,25 @@ export function parseVerifierOutput(text: string): ParsedVerifierOutput {
     findings,
   };
 }
+
+const SECRET_RULES: Array<[RegExp, string]> = [
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "<redacted>"],
+  [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, "<redacted>"],
+  [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, "<redacted>"],
+  [/\bsk-[A-Za-z0-9_-]{16,}/g, "<redacted>"],
+  [/\bxox[abposr]-[A-Za-z0-9-]{10,}/g, "<redacted>"],
+  [/\bAKIA[0-9A-Z]{16}\b/g, "<redacted>"],
+  [/\bnpm_[A-Za-z0-9]{30,}/g, "<redacted>"],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "<redacted>"],
+  [/\b(Bearer)\s+[A-Za-z0-9._~+/-]{16,}=*/gi, "$1 <redacted>"],
+  // `key=value`, or `key: "value"` (quoted). Plain `token: required` is prose.
+  // A placeholder is never re-matched, so the final check accepts scrubbed text.
+  [/\b(authorization|token|password|passwd|secret|api[_-]?key|access[_-]?key|client[_-]?secret)(\s*=\s*|\s*:\s*(?=["']))(["']?)(?!<|&lt;)[^\s"'`<&]{6,}\3/gi, "$1$2<redacted>"],
+];
+
+/** Replaces strings that look like credentials with `<redacted>`. */
+export function redactSecrets(text: string): string {
+  let out = text;
+  for (const [re, replacement] of SECRET_RULES) out = out.replace(re, replacement);
+  return out;
+}

@@ -698,7 +698,7 @@ export function baseRedDuringRun(states: PrStateRecord[]): string[] {
       const prs = r.prs.sort((a, b) => a - b).map((n) => `#${n}`).join(", ");
       return (
         `${r.repo}: \`${r.baseRef ?? "the target branch"}\` was red at \`${r.sha.slice(0, 7)}\` when ${prs} was checked for merge ` +
-        `(\`${Array.from(r.checks).sort().join("`, `")}\`). Those checks were ignored on the PR.`
+        `(\`${Array.from(r.checks).sort().join("`, `")}\` failing there).`
       );
     });
 }
@@ -1401,6 +1401,8 @@ export function buildStaticRunData(
         if (verifierLog !== undefined) embedded.verifierLog = verifierLog;
         const proofs: StaticRunData["detail"]["prs"][number]["proofs"] = [];
         for (const p of e.proofItems) {
+          // A proof file that is gone has nothing to show or link (D51).
+          if (p.missing) continue;
           const href = embeddableProofPath(p.relPath);
           if (!href && !p.dataUri) continue;
           const ext = extname(p.absPath).toLowerCase();
@@ -1569,16 +1571,17 @@ export async function sweepRunWorktrees(
 export async function cliReport(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
     booleanFlags: ["finalize", "help"],
-    valueFlags: ["run-dir", "out-md", "out-html"],
+    valueFlags: ["run-dir", "out-md", "out-html", "cache-root"],
   });
 
   if (getBoolFlag(flags, "help")) {
     console.log(
       [
-        "Usage: cli.ts report --run-dir <path> [--out-md <path>] [--out-html <path>] [--finalize]",
+        "Usage: cli.ts report --run-dir <path> [--out-md <path>] [--out-html <path>] [--finalize] [--cache-root <dir>]",
         "",
         "Renders an inverted-pyramid executive report.md and a self-contained offline report.html",
-        "with embedded proof thumbnails.",
+        "with embedded proof thumbnails. --finalize also stops processes left in the run's worktrees",
+        "(under --cache-root, as given to workspace).",
       ].join("\n"),
     );
     return;
@@ -1590,7 +1593,7 @@ export async function cliReport(argv: string[]): Promise<void> {
   }
 
   const finalize = getBoolFlag(flags, "finalize") ?? false;
-  if (finalize) await sweepRunWorktrees(runDir);
+  if (finalize) await sweepRunWorktrees(runDir, { cacheRoot: getStringFlag(flags, "cache-root") });
 
   const result = generateReport({
     runDir,

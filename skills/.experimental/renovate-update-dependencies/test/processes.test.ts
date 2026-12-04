@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { findProcessesUnder, stopProcessesUnder, type ProcessInfo } from "../scripts/lib/processes.ts";
+import { findProcessesUnder, safeArgs, stopProcessesUnder, type ProcessInfo } from "../scripts/lib/processes.ts";
 
 const dirs: string[] = [];
 after(() => {
@@ -28,6 +28,27 @@ describe("leftover processes", () => {
     const found = findProcessesUnder([root], { processes, selfPid: 21 });
     assert.deepEqual(found.map((p) => p.pid), [10, 12]);
     assert.deepEqual(findProcessesUnder([], { processes, selfPid: 21 }), []);
+  });
+
+  test("command lines are stored with credentials redacted", () => {
+    assert.equal(safeArgs("node deploy.js --token abcdef123456 --port 3000"), "node deploy.js --token <redacted> --port 3000");
+    assert.equal(safeArgs("curl -H x api_key=abcdef123456"), "curl -H x api_key=<redacted>");
+    assert.match(safeArgs("gh auth ghp_abcdefghijklmnopqrstuvwxyz0123"), /gh auth <redacted>/);
+    assert.equal(safeArgs("x".repeat(250)).length, 201);
+  });
+
+  test("a root under a symlink matches the real cwd /proc reports", { skip: process.platform !== "linux" }, async () => {
+    const real = mkdtempSync(join(tmpdir(), "renovate-deps-real-"));
+    const linkParent = mkdtempSync(join(tmpdir(), "renovate-deps-link-"));
+    dirs.push(real, linkParent);
+    const link = join(linkParent, "cache");
+    symlinkSync(real, link);
+    const child = spawn("sleep", ["30"], { cwd: real, stdio: "ignore", detached: true });
+    const exited = new Promise((r) => child.on("exit", r));
+    await new Promise((r) => setTimeout(r, 200));
+    const { stopped } = await stopProcessesUnder([link], { graceMs: 2000 });
+    assert.deepEqual(stopped.map((p) => p.pid), [child.pid]);
+    await exited;
   });
 
   test("stops a real process running in a worktree", { skip: process.platform === "win32" }, async () => {

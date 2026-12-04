@@ -577,7 +577,7 @@ export async function runSafeMerge(
     const protectionReason =
       options.mode === "pr-only" || humanWorkflows.length > 0
         ? undefined
-        : await explainMergeBlock(options.repo, live.baseRef, options.prNumber, runner).catch(() => undefined);
+        : await explainMergeBlock(options.repo, live.baseRef, options.prNumber, runner, live.branchProtection).catch(() => undefined);
     const humanMergeReason =
       options.mode === "pr-only"
         ? "The run's mode is pr-only."
