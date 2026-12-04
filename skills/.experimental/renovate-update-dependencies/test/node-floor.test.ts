@@ -64,6 +64,22 @@ describe("node floor", () => {
     assert.match(many ?? "", /"allowedVersions": "<23"/);
   });
 
+  test("no note when the PR stays within a major the repo already uses", () => {
+    // A patch on @types/node 26 in a repo whose floor is 24: the gap predates the PR.
+    const floor = { major: 24, source: "engines.node" } as const;
+    const patch = [{ package: "@types/node", from: "26.6.6", to: "26.6.11" }];
+    assert.equal(typesNodeAheadNote(patch, floor), undefined);
+    const ranged = [{ package: "@types/node", from: "^25.0.0", to: "^25.3.0" }];
+    assert.equal(typesNodeAheadNote(ranged, floor), undefined);
+    // A new major still gets one, also when the old one was already above the floor.
+    const major = [{ package: "@types/node", from: "^25.0.0", to: "^26.0.0" }];
+    assert.match(typesNodeAheadNote(major, floor) ?? "", /Node 25–26 APIs/);
+    // Unknown `from` (unparsed body): keep the note rather than drop it.
+    assert.ok(typesNodeAheadNote([{ package: "@types/node", to: "^26.0.0" }], floor));
+    // refresh drops a note discovery added before this rule.
+    assert.deepEqual(refreshTypesNodeNote(["`@types/node` stale"], patch, floor), []);
+  });
+
   test("the report lists notes for PRs it worked, not for skipped ones", () => {
     const entry = (prNumber: number, phase: ReportPrEntry["state"]["phase"]): ReportPrEntry => ({
       state: { repo: "acme/app", prNumber, phase, notes: [`note for #${prNumber}`], proofFiles: [], updatedAt: "x" },

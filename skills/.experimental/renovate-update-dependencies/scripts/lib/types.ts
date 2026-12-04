@@ -1,3 +1,4 @@
+import type { WorkflowCoverage } from "./workflow-coverage.ts";
 export type ExecutionMode = "plan-only" | "dry-run" | "pr-only" | "autonomous";
 
 export type MergeStrategy = "squash" | "merge" | "rebase" | "auto";
@@ -282,6 +283,10 @@ export interface DiscoveredPr {
   requiresHumanMerge: boolean;
   /** Facts for the owner that don't block the PR (e.g. `@types/node` above the repo's oldest Node). */
   notes?: string[];
+  /** Changed `.github/workflows/` files and whether each ran on the PR head (D5). */
+  workflowCoverage?: WorkflowCoverage[];
+  /** Why discovery couldn't tell which changed workflows ran (safe-merge checks again). */
+  workflowCoverageError?: string;
 }
 
 export interface DiscoveredRepoSummary {
@@ -454,6 +459,8 @@ export interface RunUsageRecord {
    * (`Worker: owner/repo#123 …`), keyed `owner/repo#123`. Claude Code hosts only.
    */
   nativeWorkers?: Record<string, AgentUsageRecord>;
+  /** Claude Code subagents in the run window that could be a Worker (unnamed, or a `Worker…` description) but no PR claimed. */
+  uncreditedSubagents?: number;
 }
 
 export interface DiffScopeRecord {
@@ -519,6 +526,10 @@ export interface PrStateRecord {
   requiresHumanMerge?: boolean;
   baselineFailingChecks?: string[];
   actionAgeFindings?: ActionAgeFinding[];
+  /** Changed workflow files and whether each ran on the PR head; safe-merge refreshes it. */
+  workflowCoverage?: WorkflowCoverage[];
+  /** Discovery couldn't read workflow coverage; a dry run reports it as unknown. */
+  workflowCoverageError?: string | null;
   diffScope?: DiffScopeRecord;
   verifierVerdict?: VerifierVerdict | null;
   verifierApprovedSha?: string | null;

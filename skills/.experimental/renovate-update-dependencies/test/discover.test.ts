@@ -17,6 +17,7 @@ import {
   readDiscoveryResult,
   readPrState,
   recordLocalHold,
+  upsertPrState,
 } from "../scripts/lib/state.ts";
 import { claimRepoLease } from "../scripts/lib/leases.ts";
 import type { CommandRunner } from "../scripts/lib/types.ts";
@@ -1178,6 +1179,83 @@ describe("runDiscover", () => {
     assert.equal(pr13?.notes, undefined);
     assert.deepEqual(readPrState(runDir, "acme/app", 12)?.notes, pr12!.notes);
     assert.match(formatDiscoverHuman(result), /note: `@types\/node` 26/);
+  });
+
+  test("notes a changed workflow that never ran on the PR (D5)", async () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({ stateRoot, mode: "dry-run", repos: ["acme/app"], configSources: [], keepRuns: 5 });
+    const pr = { ...renovatePr(14, "chore(deps): update dependency node to v26"), autoMergeRequest: null, files: { nodes: [{ path: ".github/workflows/nightly.yml" }] } };
+    const plain = { ...renovatePr(16, "chore(deps): update dependency vitest to v5"), autoMergeRequest: null, files: { nodes: [{ path: "package.json" }] } };
+    const runner: CommandRunner = async (cmd, args) => {
+      if (cmd === "git") return { stdout: "", stderr: "not a git repo", exitCode: 128 };
+      if (args[1] === "graphql") return { stdout: repoPayload([pr, plain]), stderr: "", exitCode: 0 };
+      if (args[1] === "repos/acme/app/pulls/14/files") {
+        return { stdout: JSON.stringify([{ filename: ".github/workflows/nightly.yml", patch: "-          node-version: 24\n+          node-version: 26" }]), stderr: "", exitCode: 0 };
+      }
+      if (args[1]?.endsWith("/files")) return { stdout: "[]", stderr: "", exitCode: 0 };
+      if (args[1]?.includes("/actions/runs?head_sha=")) {
+        return { stdout: JSON.stringify({ workflow_runs: [{ path: ".github/workflows/ci.yml", event: "pull_request" }] }), stderr: "", exitCode: 0 };
+      }
+      if (args.some((a) => a.includes("/contents/.github/workflows/nightly.yml"))) {
+        return { stdout: "on:\n  schedule:\n    - cron: '0 3 * * *'\n", stderr: "", exitCode: 0 };
+      }
+      if (args[1]?.includes("/commits/")) return { stdout: "{}", stderr: "", exitCode: 0 };
+      throw new Error(`Unexpected command: ${cmd} ${args.join(" ")}`);
+    };
+
+    const result = await runDiscover({
+      repo: "acme/app",
+      runDir,
+      env: { XDG_CONFIG_HOME: mkTemp(), RENOVATE_UPDATE_DEPENDENCIES_STATE_DIR: stateRoot },
+      runner,
+    });
+    const pr14 = result.repos[0].prs.find((p) => p.number === 14);
+    assert.match(pr14?.notes?.[0] ?? "", /^Workflow not run on this PR: `nightly\.yml` changed/);
+    assert.deepEqual(pr14?.workflowCoverage, [{ path: ".github/workflows/nightly.yml", ran: false, publishSignals: [], versionOnly: true }]);
+    assert.equal(readPrState(runDir, "acme/app", 14)?.workflowCoverage?.length, 1);
+    assert.equal(result.repos[0].prs.find((p) => p.number === 16)?.notes, undefined);
+  });
+
+  test("workflow coverage: checks PRs with more than 100 files, records lookup errors, and replaces stale coverage", async () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({ stateRoot, mode: "dry-run", repos: ["acme/app"], configSources: [], keepRuns: 5 });
+    // 120 changed files; the first 100 the query returns include no workflow.
+    const big = {
+      ...renovatePr(21, "chore(deps): update all non-major dependencies"),
+      autoMergeRequest: null,
+      files: { totalCount: 120, nodes: Array.from({ length: 100 }, (_, i) => ({ path: `src/f${i}.ts` })) },
+    };
+    let runsFail = true;
+    const runner: CommandRunner = async (cmd, args) => {
+      if (cmd === "git") return { stdout: "", stderr: "not a git repo", exitCode: 128 };
+      if (args[1] === "graphql") return { stdout: repoPayload([big]), stderr: "", exitCode: 0 };
+      if (args[1] === "repos/acme/app/pulls/21/files") {
+        return { stdout: JSON.stringify([{ filename: ".github/workflows/nightly.yml", patch: "-  node-version: 24\n+  node-version: 26" }]), stderr: "", exitCode: 0 };
+      }
+      if (args[1]?.endsWith("/files")) return { stdout: "[]", stderr: "", exitCode: 0 };
+      if (args[1]?.includes("/actions/runs?head_sha=")) {
+        return runsFail
+          ? { stdout: "", stderr: "HTTP 403: Resource not accessible", exitCode: 1 }
+          : { stdout: JSON.stringify([{ workflow_runs: [{ path: ".github/workflows/nightly.yml", event: "push" }] }]), stderr: "", exitCode: 0 };
+      }
+      if (args[1]?.includes("/commits/")) return { stdout: "{}", stderr: "", exitCode: 0 };
+      throw new Error(`Unexpected command: ${cmd} ${args.join(" ")}`);
+    };
+    const env = { XDG_CONFIG_HOME: mkTemp(), RENOVATE_UPDATE_DEPENDENCIES_STATE_DIR: stateRoot };
+
+    const first = await runDiscover({ repo: "acme/app", runDir, env, runner });
+    assert.match(first.repos[0].prs[0].workflowCoverageError ?? "", /workflow runs: HTTP 403/);
+    assert.match(readPrState(runDir, "acme/app", 21)?.workflowCoverageError ?? "", /HTTP 403/);
+
+    // Seed stale coverage, then rediscover: it is replaced, not kept.
+    upsertPrState(runDir, "acme/app", 21, {
+      workflowCoverage: [{ path: ".github/workflows/deploy.yml", ran: false, publishSignals: ["x"], versionOnly: false }],
+    });
+    runsFail = false;
+    await runDiscover({ repo: "acme/app", runDir, env, runner });
+    const state = readPrState(runDir, "acme/app", 21);
+    assert.deepEqual(state?.workflowCoverage, [{ path: ".github/workflows/nightly.yml", ran: true, publishSignals: [], versionOnly: true }]);
+    assert.equal(state?.workflowCoverageError, null);
   });
 
   test("handles multi-page --slurp PR file lists (>30 files) and fails closed on missing workflow patch", async () => {

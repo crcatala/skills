@@ -267,9 +267,9 @@ export function readClaudeSubagentStats(
       const meta = obj(JSON.parse(readFileSync(file.replace(/\.jsonl$/, ".meta.json"), "utf8")));
       description = str(meta?.description) ?? "";
     } catch {
-      // No meta file: the subagent can't be matched to a PR.
+      // No meta file: kept with an empty description, so it counts as a
+      // subagent no PR claimed rather than vanishing.
     }
-    if (!description) continue;
     const entries = readLines(file);
     if (typeof entries === "string") continue;
     const scanner = claudeScanner(window, mainIds);

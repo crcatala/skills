@@ -304,6 +304,50 @@ describe("report: agent usage", () => {
     assert.match(md, /\| acme\/app#5 \| 1\.2k tokens · 2 tool calls · 1 response \(1\/1 runs\) \| — \|/);
   });
 
+  test("marks PRs the host worked without a Worker subagent, only when every subagent is credited", () => {
+    const transcript = writeClaudeSession(mkTemp());
+    const subDir = join(transcript.replace(/\.jsonl$/, ""), "subagents");
+    writeFileSync(join(subDir, "agent-a1.meta.json"), JSON.stringify({ description: "Worker: acme/app#5 bump x" }));
+    const setup = () => {
+      const { runDir } = initRun({
+        stateRoot: mkTemp(),
+        mode: "dry-run",
+        repos: ["acme/app"],
+        configSources: [],
+        keepRuns: 5,
+        now: new Date("2026-12-02T09:59:00Z"),
+        agents: { worker: { harness: "native", preflight: "native", host: { name: "claude-code", sessionFile: transcript } } },
+      });
+      upsertPrState(runDir, "acme/app", 5, { phase: "dry-run-verified", title: "chore(deps): bump x" });
+      upsertPrState(runDir, "acme/app", 6, { phase: "dry-run-verified", title: "chore(deps): bump y" });
+      upsertPrState(runDir, "acme/app", 7, { phase: "skipped", title: "chore(deps): bump z" });
+      // Still queued (an interrupted run): not worked, so not "inline".
+      upsertPrState(runDir, "acme/app", 8, { phase: "queued", title: "chore(deps): bump w" });
+      return runDir;
+    };
+    const runDir = setup();
+    const res = generateReport({ runDir, finalize: true, now: new Date("2026-12-02T11:00:00Z") });
+    const md = readFileSync(res.mdPath, "utf8");
+    assert.match(md, /\| acme\/app#6 \| inline \(host session, no Worker subagent\) \| — \|/);
+    assert.doesNotMatch(md.slice(md.indexOf("| PR | Worker |")), /acme\/app#[78]/);
+    assert.match(readFileSync(res.htmlPath, "utf8"), /inline \(host session, no Worker subagent\)/);
+    assert.equal(readRunMeta(runDir)?.usage?.uncreditedSubagents, undefined);
+
+    // A subagent no PR claimed could be #6's Worker under another name: claim nothing.
+    writeFileSync(join(subDir, "agent-a1.meta.json"), JSON.stringify({ description: "Worker for the y bump" }));
+    const runDir2 = setup();
+    const md2 = readFileSync(generateReport({ runDir: runDir2, finalize: true, now: new Date("2026-12-02T11:00:00Z") }).mdPath, "utf8");
+    assert.equal(readRunMeta(runDir2)?.usage?.uncreditedSubagents, 1);
+    assert.doesNotMatch(md2, /inline \(host session/);
+
+    // A Verifier or helper subagent is not a possible Worker: the marker stays.
+    writeFileSync(join(subDir, "agent-a1.meta.json"), JSON.stringify({ description: "Verifier: acme/app#5 round 1" }));
+    const runDir3 = setup();
+    const md3 = readFileSync(generateReport({ runDir: runDir3, finalize: true, now: new Date("2026-12-02T11:00:00Z") }).mdPath, "utf8");
+    assert.equal(readRunMeta(runDir3)?.usage?.uncreditedSubagents, undefined);
+    assert.match(md3, /\| acme\/app#6 \| inline \(host session, no Worker subagent\) \|/);
+  });
+
   test("matches Worker descriptions to run PRs, full slug first, short name only when unique", () => {
     const st = (repo: string, prNumber: number) => ({ repo, prNumber, phase: "queued" as const, proofFiles: [], updatedAt: "x" });
     const states = [st("acme/app", 5), st("acme/cli", 5), st("other/app", 7), st("acme/web", 9), st("other/web", 9)];

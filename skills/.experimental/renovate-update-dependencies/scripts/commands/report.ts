@@ -6,6 +6,7 @@ import { formatUnrecognizedBodies } from "./discover.ts";
 import { addSpawnUsage, collectHostStats, mergeStats, readClaudeSubagentStats } from "../lib/session-stats.ts";
 import { releaseRunLeases, stateRootForRunDir } from "../lib/leases.ts";
 import { formatSkillBuild } from "../lib/skill-build.ts";
+import { workflowsNeedingHuman } from "../lib/workflow-coverage.ts";
 import {
   finishRun,
   listPrStates,
@@ -307,14 +308,18 @@ export function computeRunUsage(
     });
     usage.host = { name: host.name, ...("stats" in outcome ? { stats: outcome.stats } : { unavailable: outcome.unavailable }) };
     if (host.name === "claude-code" && host.sessionFile) {
-      const workers = creditNativeWorkers(
-        readClaudeSubagentStats(host.sessionFile, {
-          ...(Number.isFinite(since) ? { since } : {}),
-          ...(Number.isFinite(until) ? { until } : {}),
-        }),
-        states,
-      );
+      const subagents = readClaudeSubagentStats(host.sessionFile, {
+        ...(Number.isFinite(since) ? { since } : {}),
+        ...(Number.isFinite(until) ? { until } : {}),
+      });
+      const workers = creditNativeWorkers(subagents, states);
       if (Object.keys(workers).length > 0) usage.nativeWorkers = workers;
+      // Only subagents that could be a Worker count: unnamed ones, or `Worker…`
+      // descriptions no PR matched. A Verifier or helper subagent doesn't.
+      const uncredited = subagents.filter(
+        (sub) => (sub.description === "" || /^worker\b/i.test(sub.description)) && !prKeyForWorkerDescription(sub.description, states),
+      ).length;
+      if (uncredited > 0) usage.uncreditedSubagents = uncredited;
     }
   }
   const spawns: Partial<Record<SpawnRole, AgentUsageRecord>> = {};
@@ -379,8 +384,40 @@ function workerUsage(meta: RunMeta | null, state: PrStateRecord): AgentUsageReco
   return state.usage?.worker ?? meta?.usage?.nativeWorkers?.[`${state.repo}#${state.prNumber}`];
 }
 
+/** Phases a PR only reaches once its Worker step is done (queued, in-flight and skipped PRs are not). */
+const WORKED_PHASES = new Set<PrStateRecord["phase"]>([
+  "dry-run-verified",
+  "merged-clean",
+  "migrated-merged",
+  "ready-for-human-merge",
+  "held",
+  "failed",
+]);
+
+/**
+ * A PR the host worked itself instead of in a Worker subagent. Only claimed
+ * where subagents are readable (a Claude Code host with stats) and no
+ * Worker-like subagent went unclaimed; then a finished PR with no Worker
+ * usage ran inline, by config or by the orchestrator's choice, and the
+ * report says so instead of leaving the PR out.
+ */
+function workedInline(meta: RunMeta | null, state: PrStateRecord): boolean {
+  return (
+    meta?.agents?.worker?.harness === "native" &&
+    meta.mode !== "plan-only" &&
+    meta.usage?.host?.name === "claude-code" &&
+    Boolean(meta.usage.host.stats) &&
+    // An unclaimed `Worker…` (or unnamed) subagent may be this PR's Worker.
+    !meta.usage.uncreditedSubagents &&
+    WORKED_PHASES.has(state.phase) &&
+    !workerUsage(meta, state)
+  );
+}
+
+const INLINE_WORKER = "inline (host session, no Worker subagent)";
+
 function hasPrUsage(meta: RunMeta | null, state: PrStateRecord): boolean {
-  return Boolean(workerUsage(meta, state) || state.usage?.verifier);
+  return Boolean(workerUsage(meta, state) || state.usage?.verifier || workedInline(meta, state));
 }
 
 export function formatTokenCount(n: number): string {
@@ -490,7 +527,8 @@ function renderUsageMarkdown(meta: RunMeta | null, entries: ReportPrEntry[]): st
     for (const e of perPr) {
       const cell = (u?: AgentUsageRecord) =>
         !u ? "—" : u.stats ? `${formatStatsLine(u.stats)} (${u.measured}/${u.spawns} runs)` : `no stats (${u.gaps?.[0] ?? "unknown"})`;
-      lines.push(`| ${formatPrLinkMd(e.state)} | ${escapeMdCell(cell(workerUsage(meta, e.state)))} | ${escapeMdCell(cell(e.state.usage?.verifier))} |`);
+      const worker = workedInline(meta, e.state) ? INLINE_WORKER : cell(workerUsage(meta, e.state));
+      lines.push(`| ${formatPrLinkMd(e.state)} | ${escapeMdCell(worker)} | ${escapeMdCell(cell(e.state.usage?.verifier))} |`);
     }
     lines.push("");
   }
@@ -517,7 +555,7 @@ function renderUsageHtml(meta: RunMeta | null, entries: ReportPrEntry[]): string
     perPr.length === 0
       ? ""
       : `<table><thead><tr><th>PR</th><th>Worker</th><th>Verifier</th></tr></thead><tbody>${perPr
-          .map((e) => `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${cell(workerUsage(meta, e.state))}</td><td>${cell(e.state.usage?.verifier)}</td></tr>`)
+          .map((e) => `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${workedInline(meta, e.state) ? escapeHtml(INLINE_WORKER) : cell(workerUsage(meta, e.state))}</td><td>${cell(e.state.usage?.verifier)}</td></tr>`)
           .join("")}</tbody></table>`;
   const orchestratorNote = meta?.usage?.host
     ? ""
@@ -725,6 +763,12 @@ function computeCounts(
   };
 }
 
+/** What a dry-run PR would have become; a publishing workflow that didn't run goes to a human (D5). */
+function dryRunWouldOutcome(state: PrStateRecord): string {
+  if (workflowsNeedingHuman(state.workflowCoverage).length > 0) return "ready-for-human-merge";
+  return state.edited ? "migrated-merged" : "merged-clean";
+}
+
 /** PRs carrying discovery notes, except ones this run skipped. */
 function entriesWithNotes(entries: ReportPrEntry[]): ReportPrEntry[] {
   return entries.filter((e) => (e.state.notes?.length ?? 0) > 0 && e.state.phase !== "skipped");
@@ -871,7 +915,7 @@ export function renderReportMarkdown(
               })
               .join(", ")
           : "—";
-      const wouldOutcome = s.edited ? "migrated-merged" : "merged-clean";
+      const wouldOutcome = dryRunWouldOutcome(s);
       lines.push(
         `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | \`${wouldOutcome}\` | ${escapeMdCell(s.refactorSummary ?? s.message ?? "Dry-run verified")} | ${verifierCellMd(entry)} | ${proofs} |`,
       );
@@ -1236,7 +1280,7 @@ export function renderReportHtml(
       <table><thead><tr><th>PR</th><th>Dependency / Title</th><th>Would Outcome</th><th>Summary</th><th>Blind Verifier</th><th>Proof</th></tr></thead><tbody>${dryRunVerified
           .map(
             (e) =>
-              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td><code>${e.state.edited ? "migrated-merged" : "merged-clean"}</code></td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "Dry-run verified")}</td><td>${verifierCellHtml(e)}</td><td>${renderProofGalleryHtml(e)}</td></tr>`,
+              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td><code>${dryRunWouldOutcome(e.state)}</code></td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "Dry-run verified")}</td><td>${verifierCellHtml(e)}</td><td>${renderProofGalleryHtml(e)}</td></tr>`,
           )
           .join("")}</tbody></table>
     </section>`;

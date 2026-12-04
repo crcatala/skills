@@ -22,6 +22,22 @@ Work through these autonomously (Worker + Blind Verifier + CI):
   `@mswjs/interceptors`, which `msw` already installs) to a direct
   dependency. Pin it to the version the lockfile already resolves, and say in
   `research.md` which package brought it in.
+- A Renovate PR that itself changes `.github/workflows/**` (a `node-version`,
+  an Action bump). `policy.forbid_paths` limits only the agent's own edits;
+  it doesn't make a PR need a human merge. Pinned Action ages are checked by
+  `discover` and `safe-merge`.
+- A changed workflow that **never ran on the PR** (a deploy, release or
+  scheduled workflow; the green checks come from other workflows). Merge it;
+  `discover` and `safe-merge` add a note naming the file, since its first
+  real run comes after merge. One exception, handled by `safe-merge`, not by
+  you: a workflow that publishes or deploys (secrets beyond `GITHUB_TOKEN`, a
+  deployment `environment`, write permissions, a publish or deploy command)
+  whose change is more than an Action ref or a version value ends as
+  `ready-for-human-merge`. That is not a hold; the PR is still verified.
+  The check works per run: a workflow that ran on the PR counts as run even
+  if a job inside it was skipped by an `if:` (a deploy job gated on
+  `refs/heads/main`). When the change is in such a job, say so in
+  `research.md` and the summary.
 - 1:1 API renames, import path moves, option restructurings, or type signature
   updates with clear behavioral equivalents.
 - Test updates required because internal mocks/fixtures changed (while
@@ -66,7 +82,8 @@ or after retry/review caps) when **any** of these six boundaries is crossed:
    is boundary 1.
 3. **Supply-chain or security red flag**: Unaged release or SHA-pinned Action
    violation, unexpected lifecycle script escalation (`preinstall`/`postinstall`),
-   maintainer/tarball anomaly, retracted version, or a new unresolved CVE
+   maintainer/tarball anomaly, lost npm provenance that Sigstore's log
+   doesn't account for (`supply-chain.md` §2), retracted version, or a new unresolved CVE
    introduced by the bump. Also a migration that adds a direct dependency on a
    package **not in the lockfile at the diff base** (a commit from an earlier
    round doesn't make it pre-existing): in `autonomous` mode hold it and
