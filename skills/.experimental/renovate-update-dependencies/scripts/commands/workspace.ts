@@ -408,12 +408,14 @@ async function countCommits(worktreeDir: string, range: string): Promise<number>
 }
 
 /**
- * A commit's identity as a rebase keeps it: author, author date and message.
+ * A commit's identity as a rebase keeps it: author, author date and subject.
  * Rebasing (also by hand, also through a resolved conflict) rewrites the SHA
- * but not these, so they find Renovate's commit again afterwards.
+ * but not these, so they find Renovate's commit again afterwards. Matching the
+ * subject (`%s`) rather than the full body (`%B`) also tolerates hooks that
+ * append trailers such as `Co-authored-by:` during a manual `git rebase`.
  */
 async function commitIdentity(worktreeDir: string, sha: string): Promise<string> {
-  const args = ["log", "-1", "--format=%an%x00%ae%x00%ad%x00%B", "--date=raw", sha];
+  const args = ["log", "-1", "--format=%an%x00%ae%x00%ad%x00%s", "--date=raw", sha];
   const res = await defaultCommandRunner("git", args, { cwd: worktreeDir });
   if (res.exitCode !== 0) {
     throw new Error(
@@ -448,7 +450,7 @@ async function placeDiffBase(
   const ancestor = await defaultCommandRunner("git", ["merge-base", "--is-ancestor", anchorSha, "HEAD"], { cwd: worktreeDir });
   let base = anchorSha;
   if (ancestor.exitCode !== 0) {
-    const args = ["log", "--format=%H%x00%an%x00%ae%x00%ad%x00%B%x01", "--date=raw", `${upstream}..HEAD`];
+    const args = ["log", "--format=%H%x00%an%x00%ae%x00%ad%x00%s%x01", "--date=raw", `${upstream}..HEAD`];
     const res = await defaultCommandRunner("git", args, { cwd: worktreeDir });
     const matches = assertCommandOk("git", args, res)
       .split("\x01")

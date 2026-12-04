@@ -59,10 +59,11 @@ with a crisp Decision Brief only when a real Hold boundary is crossed.
   - If a lockfile or mechanical rebase conflict occurs, resolve it cleanly
     (`workspace rebase --no-abort-on-conflict` leaves the rebase open for
     you) and regenerate the lockfile with `ignoreScripts: true`. Resolve only
-    the conflict inside Renovate's commit and keep its message; any other
-    change goes in your own commit on top. Then run `workspace rebase` again
-    to record the new base. Do **not** hold solely for a resolvable rebase
-    conflict.
+    the conflict inside Renovate's commit, keep its message, and continue with
+    `git -c core.hooksPath=/dev/null rebase --continue` so user hooks don't
+    rewrite Renovate's commit; any other change goes in your own commit on top.
+    Then run `workspace rebase` again to record the new base. Do **not** hold
+    solely for a resolvable rebase conflict.
 - Record the post-rebase `baseSha` (needed later for `workspace diff-scope`).
 
 ### Step 2: Deep Upstream Research (`prs/<id>/research.md`)
@@ -83,9 +84,15 @@ Never rely only on Renovate's truncated PR body. Gather:
   `hold-policy.md` says how to handle each.
 - Supply-chain anomalies: unexpected `preinstall`/`postinstall` additions,
   sudden maintainer transfer, retracted release, license change (e.g.
-  MIT → BSL/AGPL), or provenance the previous version had and this one lacks
+  MIT → BSL/AGPL), provenance the previous version had and this one lacks
   (compare the registry's attestations for the old and new version of each
-  changed package; `supply-chain.md` §2 says how and what to do).
+  changed package; `supply-chain.md` §2 says how and what to do), or
+  **unaged lockfile versions** on non-security PRs when the repo configures
+  `minimumReleaseAge`/`stabilityDays` (`renovate/stability-days` checks only
+  the PR table, not resolved transitives or lock-file maintenance; check
+  registry publish dates—and re-check or use `--before=<cutoff>` after any
+  lockfile regeneration—and hold under boundary 3 rather than rolling back
+  individual versions; `[security]`/OSV PRs are exempt from this Worker check).
 
 Write a concise breaking-change inventory to `prs/<id>/research.md` citing the
 exact upstream items that could affect this repository.

@@ -316,9 +316,15 @@ export async function rebaseWorktreeOntoBase(
   const fetchRes = commonDir ? await withMirrorLock(commonDir, fetch) : await fetch();
   assertCommandOk("git", ["fetch", "origin", baseRef], fetchRes);
 
-  const rebaseRes = await runner("git", ["rebase", `origin/${baseRef}`], {
-    cwd: worktreeDir,
-  });
+  // Disable user git hooks during rebase so hooks like prepare-commit-msg or
+  // commit-msg cannot rewrite Renovate's replayed commits (e.g. appending
+  // Co-authored-by trailers or invoking formatters).
+  const nullHooksPath = process.platform === "win32" ? "NUL" : "/dev/null";
+  const rebaseRes = await runner(
+    "git",
+    ["-c", `core.hooksPath=${nullHooksPath}`, "rebase", `origin/${baseRef}`],
+    { cwd: worktreeDir },
+  );
   if (rebaseRes.exitCode === 0) {
     const shaRes = await runner("git", ["rev-parse", "HEAD"], {
       cwd: worktreeDir,

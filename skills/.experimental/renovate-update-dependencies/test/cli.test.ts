@@ -537,6 +537,90 @@ describe("cli.ts", () => {
     assert.match(sneaky.stderr, /Renovate's commits change `\.github\/workflows\/ci\.yml`, which they didn't before/);
   });
 
+  test("rebase ignores trailer-adding git hooks and keeps the anchor even after a hooked manual rebase (D53)", () => {
+    const tmp = mkTemp();
+    const hooksDir = join(tmp, "hooks");
+    mkdirSync(hooksDir);
+    const hook = join(hooksDir, "prepare-commit-msg");
+    writeFileSync(hook, "#!/bin/sh\nprintf '\\nCo-authored-by: Hook User <hook@example.com>\\n' >> \"$1\"\n");
+    chmodSync(hook, 0o755);
+    const gitconfig = join(tmp, "gitconfig");
+    writeFileSync(gitconfig, `[core]\n\thooksPath = ${hooksDir}\n`);
+
+    const env = {
+      ...isolatedEnv(tmp),
+      GIT_CONFIG_GLOBAL: gitconfig,
+      GIT_AUTHOR_NAME: "renovate[bot]",
+      GIT_AUTHOR_EMAIL: "renovate[bot]@users.noreply.github.com",
+      GIT_COMMITTER_NAME: "T",
+      GIT_COMMITTER_EMAIL: "t@e.x",
+    };
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, env: { ...process.env, ...env }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const seed = join(tmp, "seed");
+    const origin = join(tmp, "origin.git");
+    mkdirSync(seed);
+    git(seed, "init", "-q", "-b", "main");
+    writeFileSync(join(seed, "package.json"), "{\"v\":1}\n");
+    git(seed, "add", "-A");
+    git(seed, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "init");
+    git(seed, "clone", "--bare", "-q", seed, origin);
+    git(seed, "remote", "add", "origin", origin);
+    git(seed, "checkout", "-q", "-b", "renovate/minimatch");
+    writeFileSync(join(seed, "package.json"), "{\"v\":2}\n");
+    git(seed, "add", "-A");
+    git(seed, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "chore(deps): update minimatch to v11 [security]");
+    git(seed, "push", "-q", "origin", "renovate/minimatch");
+
+    // Advance main so the rebase must replay Renovate's commit.
+    git(seed, "checkout", "-q", "main");
+    writeFileSync(join(seed, "README.md"), "# moved\n");
+    git(seed, "add", "-A");
+    git(seed, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "docs: update readme");
+    git(seed, "push", "-q", "origin", "main");
+
+    const init = runCli(["init-run", "--mode", "dry-run", "--repos", "acme/app"], env);
+    const { runDir, runId } = JSON.parse(init.stdout) as { runDir: string; runId: string };
+    upsertPrState(runDir, "acme/app", 185, { headRef: "renovate/minimatch", baseRef: "main" });
+    const ws = (...args: string[]) => runCli(["workspace", ...args, "--run-dir", runDir, "--repo", "acme/app", "--pr", "185"], env);
+    const wt = (JSON.parse(ws("prepare", "--run-id", runId, "--head-ref", "renovate/minimatch", "--remote-url", origin).stdout) as { worktreeDir: string }).worktreeDir;
+
+    // 1. workspace rebase suppresses user hooks: Renovate's message stays untouched and anchor matches.
+    const reb = ws("rebase", "--worktree", wt, "--base-ref", "main");
+    assert.equal(reb.status, 0, reb.stderr);
+    const rebased = JSON.parse(reb.stdout) as { headSha: string; diffBaseSha: string; ownCommits: number; anchorMissing?: boolean };
+    assert.equal(rebased.anchorMissing, undefined);
+    assert.equal(rebased.ownCommits, 0);
+    assert.equal(rebased.diffBaseSha, rebased.headSha);
+    assert.doesNotMatch(git(wt, "log", "-1", "--format=%B"), /Co-authored-by: Hook User/);
+    const scope = JSON.parse(ws("diff-scope", "--worktree", wt, "--base-sha", rebased.diffBaseSha).stdout) as { hasEdits: boolean; changedFiles: string[] };
+    assert.equal(scope.hasEdits, false);
+    assert.deepEqual(scope.changedFiles, []);
+
+    // 2. Even if a manual git rebase runs WITH the hook enabled (appending a trailer to Renovate's commit),
+    // subject-based anchoring still finds Renovate's commit below the Worker's edit.
+    writeFileSync(join(wt, "fix.ts"), "export {};\n");
+    git(wt, "add", "-A");
+    git(wt, "commit", "-q", "-m", "fix: adapt");
+    git(seed, "checkout", "-q", "main");
+    writeFileSync(join(seed, "NOTES.md"), "moved again\n");
+    git(seed, "add", "-A");
+    git(seed, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "docs: notes");
+    git(seed, "push", "-q", "origin", "main");
+    git(wt, "fetch", "-q", "origin", "main");
+    git(wt, "rebase", "-q", "origin/main");
+    assert.match(git(wt, "log", "-1", "--format=%B", "HEAD~1"), /Co-authored-by: Hook User/);
+
+    const afterManual = ws("rebase", "--worktree", wt, "--base-ref", "main");
+    assert.equal(afterManual.status, 0, afterManual.stderr);
+    const parsedManual = JSON.parse(afterManual.stdout) as { diffBaseSha: string; ownCommits: number; anchorMissing?: boolean };
+    assert.equal(parsedManual.anchorMissing, undefined);
+    assert.equal(parsedManual.ownCommits, 1);
+    assert.equal(parsedManual.diffBaseSha, git(wt, "rev-parse", "HEAD~1"));
+    const scope2 = JSON.parse(ws("diff-scope", "--worktree", wt, "--base-sha", parsedManual.diffBaseSha).stdout) as { changedFiles: string[] };
+    assert.deepEqual(scope2.changedFiles, ["fix.ts"]);
+  });
+
   test("pr-only never pushes a rebase without edits", () => {
     const tmp = mkTemp();
     const env = { ...isolatedEnv(tmp), GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@e.x", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@e.x" };

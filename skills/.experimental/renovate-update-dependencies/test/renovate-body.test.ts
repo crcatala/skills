@@ -9,7 +9,8 @@ import {
   renovateVersionFromBody,
   versionCore,
 } from "../scripts/lib/github.ts";
-import type { DiscoverResult, DiscoveredPr } from "../scripts/lib/types.ts";
+import { describeDependency } from "../scripts/commands/report.ts";
+import type { DiscoverResult, DiscoveredPr, PrStateRecord } from "../scripts/lib/types.ts";
 
 // Real Renovate bodies (trimmed after the table, debug comment kept). When
 // Renovate changes its format, add the new body here rather than editing these.
@@ -87,6 +88,11 @@ describe("Renovate update table", () => {
     assert.deepEqual(versionCore("0.2.x"), [0, 2]);
     assert.deepEqual(versionCore("1.x"), [1, undefined]);
     assert.deepEqual(versionCore("^1.0.0 || ^2.0.0"), [2, 0]);
+    assert.deepEqual(versionCore('"~> 4.0"'), [4, 0]);
+    assert.deepEqual(versionCore('"2.21.2"'), [2, 21]);
+    assert.deepEqual(versionCore("'~> 4.2'"), [4, 2]);
+    assert.deepEqual(versionCore('"~> 4.0", ">= 4.0.1"'), [4, 0]);
+    assert.equal(versionCore("<3,>=2.28"), null);
     assert.equal(versionCore("abc1234"), null);
     assert.equal(versionCore("1a2b3c4"), null);
     assert.equal(versionCore(undefined), null);
@@ -178,6 +184,107 @@ describe("classifyPr with real Renovate bodies", () => {
     assert.equal(c.bodyFormat, "table");
     assert.equal(c.isZeroX, false);
     assert.equal(c.priority, "other");
+  });
+
+  test("parses quoted Bundler Gemfile ranges/pins and strips changelog links (D54)", () => {
+    const ranged = parseRenovateUpdateTable(fixture("ruby-gemfile-quoted-range"));
+    assert.deepEqual(ranged, [{ package: "js_from_routes", from: "~> 4.0", to: "~> 5.0" }]);
+    const cRange = classify(
+      "chore(deps): update dependency js_from_routes to v5",
+      "renovate/js_from_routes-5.x",
+      fixture("ruby-gemfile-quoted-range"),
+    );
+    assert.equal(cRange.bodyFormat, "table");
+    assert.equal(cRange.isMajor, true);
+    assert.equal(cRange.priority, "major");
+
+    const pinned = parseRenovateUpdateTable(fixture("ruby-gemfile-quoted-pin"));
+    assert.deepEqual(pinned, [{ package: "json", from: "2.21.2", to: "3.2.0" }]);
+    const cPin = classify(
+      "chore(deps): update dependency json to v3",
+      "renovate/json-3.x",
+      fixture("ruby-gemfile-quoted-pin"),
+    );
+    assert.equal(cPin.bodyFormat, "table");
+    assert.equal(cPin.isMajor, true);
+    assert.equal(cPin.priority, "major");
+
+    const grouped = parseRenovateUpdateTable(fixture("ruby-dependencies-grouped"));
+    assert.deepEqual(
+      grouped?.map((r) => r.package),
+      ["bootsnap", "brakeman", "puma", "rails", "solid_queue"],
+    );
+
+    // Compound quoted Bundler constraints stay balanced in both parser and report display.
+    const compoundBody =
+      '| Package | Change |\n|---|---|\n| [foo](https://example.com/foo) | `"~> 4.0", ">= 4.0.1"` → `"~> 5.0", ">= 5.0.1"` |\n';
+    const compoundRows = parseRenovateUpdateTable(compoundBody);
+    assert.deepEqual(compoundRows, [
+      { package: "foo", from: '"~> 4.0", ">= 4.0.1"', to: '"~> 5.0", ">= 5.0.1"' },
+    ]);
+    const cCompound = classify("chore(deps): update dependency foo to v5", "renovate/foo-5.x", compoundBody);
+    assert.equal(cCompound.bodyFormat, "table");
+    assert.equal(cCompound.isMajor, true);
+    const label = describeDependency(
+      { title: "chore(deps): update dependency foo to v5" } as PrStateRecord,
+      { updates: compoundRows } as DiscoveredPr,
+    );
+    assert.deepEqual(label, {
+      name: "foo",
+      from: '"~> 4.0", ">= 4.0.1"',
+      to: '"~> 5.0", ">= 5.0.1"',
+    });
+    const singleLabel = describeDependency(
+      { title: "chore(deps): update dependency js_from_routes to v5" } as PrStateRecord,
+      { updates: [{ package: "js_from_routes", from: '"~> 4.0"', to: '"~> 5.0"' }] } as DiscoveredPr,
+    );
+    assert.deepEqual(singleLabel, { name: "js_from_routes", from: "4.0", to: "5.0" });
+  });
+
+  test("grouped ecosystem PRs do not classify as runtime (D55)", () => {
+    const rubyDeps = classify(
+      "chore(deps): update ruby dependencies",
+      "renovate/ruby-dependencies",
+      fixture("ruby-dependencies-grouped"),
+    );
+    assert.equal(rubyDeps.bodyFormat, "table");
+    assert.equal(rubyDeps.isRuntime, false);
+    assert.equal(rubyDeps.isGrouped, true);
+    assert.equal(rubyDeps.priority, "grouped");
+
+    // Even a custom group titled "update ruby" with non-runtime packages stays grouped.
+    const customRubyGroup = classify(
+      "chore(deps): update ruby",
+      "renovate/ruby",
+      fixture("ruby-dependencies-grouped"),
+    );
+    assert.equal(customRubyGroup.isRuntime, false);
+    assert.equal(customRubyGroup.priority, "grouped");
+
+    // Plural ecosystem nouns in the title also fail closed when the body is unparsed.
+    const pythonPackages = classify("chore(deps): update python packages", "renovate/python-packages", "");
+    assert.equal(pythonPackages.isRuntime, false);
+
+    // An actual Ruby runtime bump still classifies as runtime.
+    const rubyRuntime = classify(
+      "chore(deps): update dependency ruby to v4.0.10",
+      "renovate/ruby-version",
+      "| Package | Update | Change |\n|---|---|---|\n| ruby | patch | `4.0.6` -> `4.0.10` |\n",
+    );
+    assert.equal(rubyRuntime.isRuntime, true);
+    assert.equal(rubyRuntime.priority, "runtime");
+
+    // Registry-prefixed official runtime images stay runtime too.
+    for (const image of ["public.ecr.aws/docker/library/node", "docker.io/node"]) {
+      const regNode = classify(
+        "chore(deps): update node.js to v24",
+        "renovate/node-24.x",
+        `| Package | Change |\n|---|---|\n| ${image} | \`22-slim\` → \`24-slim\` |\n`,
+      );
+      assert.equal(regNode.bodyFormat, "table");
+      assert.equal(regNode.isRuntime, true, image);
+      assert.equal(regNode.priority, "runtime", image);
+    }
   });
 
   test("an unrecognized body falls back to title/branch hints and says so", () => {
