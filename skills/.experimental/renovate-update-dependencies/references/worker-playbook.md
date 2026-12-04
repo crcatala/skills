@@ -146,7 +146,7 @@ tests that pass in CI.
 | **Web / Frontend / UI** | Boot app locally (using repo `verify.start` / `verify.url` if configured), exercise affected routes/flows with headless browser tooling (use `agent-browser` if installed, otherwise Playwright or available browser CLI), assert zero console/page/5xx errors, and save screenshots to `prs/<id>/proof/*.png`. |
 | **CLI / TUI** | Build and run representative end-to-end commands exercising the upgraded dependency; save command/output traces (or terminal SVG captures for TUI apps) to `prs/<id>/proof/`. |
 | **Backend / API / Library** | Run strict install, build, typecheck, lint, unit + integration tests, and local endpoint or consumer-import smoke checks where runnable; save summary output to `prs/<id>/proof/`. |
-| **Infra / Runtime / GH Actions** | Build container/runtime target, run suite on bumped runtime, verify pinned SHAs, and rely on live CI. |
+| **Infra / Runtime / GH Actions** | Build container/runtime target, run suite on bumped runtime, verify pinned SHAs, and rely on live CI. A changed workflow that doesn't run on pull requests can't be proven here: say so in `research.md` (discovery already notes it), and cite another workflow that does run the same runtime or Action version if there is one. |
 
 **Graceful degradation**: If local verification cannot boot an external
 database or secret-backed service, explicitly document what **was** and **was

@@ -244,6 +244,7 @@ export async function runDiscover(
           baselineFailingChecks: pr.baselineFailingChecks,
           actionAgeFindings: pr.actionAgeFindings,
           notes: pr.notes ?? [],
+          ...(pr.workflowCoverage ? { workflowCoverage: pr.workflowCoverage } : {}),
           skipReason: pr.skipReason,
           phase: existing ? existing.phase : pr.skipReason ? "skipped" : "queued",
           ...(pr.skipReason && !existing

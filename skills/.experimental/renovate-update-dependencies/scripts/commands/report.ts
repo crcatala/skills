@@ -6,6 +6,7 @@ import { formatUnrecognizedBodies } from "./discover.ts";
 import { addSpawnUsage, collectHostStats, mergeStats, readClaudeSubagentStats } from "../lib/session-stats.ts";
 import { releaseRunLeases, stateRootForRunDir } from "../lib/leases.ts";
 import { formatSkillBuild } from "../lib/skill-build.ts";
+import { workflowsNeedingHuman } from "../lib/workflow-coverage.ts";
 import {
   finishRun,
   listPrStates,
@@ -747,6 +748,12 @@ function computeCounts(
   };
 }
 
+/** What a dry-run PR would have become; a publishing workflow that didn't run goes to a human (D5). */
+function dryRunWouldOutcome(state: PrStateRecord): string {
+  if (workflowsNeedingHuman(state.workflowCoverage).length > 0) return "ready-for-human-merge";
+  return state.edited ? "migrated-merged" : "merged-clean";
+}
+
 /** PRs carrying discovery notes, except ones this run skipped. */
 function entriesWithNotes(entries: ReportPrEntry[]): ReportPrEntry[] {
   return entries.filter((e) => (e.state.notes?.length ?? 0) > 0 && e.state.phase !== "skipped");
@@ -893,7 +900,7 @@ export function renderReportMarkdown(
               })
               .join(", ")
           : "—";
-      const wouldOutcome = s.edited ? "migrated-merged" : "merged-clean";
+      const wouldOutcome = dryRunWouldOutcome(s);
       lines.push(
         `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | \`${wouldOutcome}\` | ${escapeMdCell(s.refactorSummary ?? s.message ?? "Dry-run verified")} | ${verifierCellMd(entry)} | ${proofs} |`,
       );
@@ -1258,7 +1265,7 @@ export function renderReportHtml(
       <table><thead><tr><th>PR</th><th>Dependency / Title</th><th>Would Outcome</th><th>Summary</th><th>Blind Verifier</th><th>Proof</th></tr></thead><tbody>${dryRunVerified
           .map(
             (e) =>
-              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td><code>${e.state.edited ? "migrated-merged" : "merged-clean"}</code></td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "Dry-run verified")}</td><td>${verifierCellHtml(e)}</td><td>${renderProofGalleryHtml(e)}</td></tr>`,
+              `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${escapeHtml(e.state.title ?? "—")}</td><td><code>${dryRunWouldOutcome(e.state)}</code></td><td>${escapeHtml(e.state.refactorSummary ?? e.state.message ?? "Dry-run verified")}</td><td>${verifierCellHtml(e)}</td><td>${renderProofGalleryHtml(e)}</td></tr>`,
           )
           .join("")}</tbody></table>
     </section>`;

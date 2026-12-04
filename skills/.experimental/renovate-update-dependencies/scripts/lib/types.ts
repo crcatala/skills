@@ -1,3 +1,4 @@
+import type { WorkflowCoverage } from "./workflow-coverage.ts";
 export type ExecutionMode = "plan-only" | "dry-run" | "pr-only" | "autonomous";
 
 export type MergeStrategy = "squash" | "merge" | "rebase" | "auto";
@@ -282,6 +283,8 @@ export interface DiscoveredPr {
   requiresHumanMerge: boolean;
   /** Facts for the owner that don't block the PR (e.g. `@types/node` above the repo's oldest Node). */
   notes?: string[];
+  /** Changed `.github/workflows/` files and whether each ran on the PR head (D5). */
+  workflowCoverage?: WorkflowCoverage[];
 }
 
 export interface DiscoveredRepoSummary {
@@ -521,6 +524,8 @@ export interface PrStateRecord {
   requiresHumanMerge?: boolean;
   baselineFailingChecks?: string[];
   actionAgeFindings?: ActionAgeFinding[];
+  /** Changed workflow files and whether each ran on the PR head; safe-merge refreshes it. */
+  workflowCoverage?: WorkflowCoverage[];
   diffScope?: DiffScopeRecord;
   verifierVerdict?: VerifierVerdict | null;
   verifierApprovedSha?: string | null;

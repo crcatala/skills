@@ -720,4 +720,82 @@ describe("runSafeMerge", () => {
       }
     }
   });
+
+  describe("workflow files that never ran on the PR (D5)", () => {
+    const DEPLOY = "on:\n  push:\n    branches: [main]\njobs:\n  d:\n    environment: production\n    steps:\n      - run: npx wrangler deploy\n";
+    const runnerFor = (patch: string, opts: { runsFail?: boolean } = {}) => {
+      let merged = false;
+      const runner: CommandRunner = async (_cmd, args) => {
+        const joined = args.join(" ");
+        if (args[0] === "api" && args[1] === "graphql") return { stdout: makePrStatus(), stderr: "", exitCode: 0 };
+        if (joined.includes("/files")) {
+          return { stdout: JSON.stringify([{ filename: ".github/workflows/deploy.yml", patch }]), stderr: "", exitCode: 0 };
+        }
+        if (joined.includes("/actions/runs")) {
+          return opts.runsFail
+            ? { stdout: "", stderr: "HTTP 403: Resource not accessible", exitCode: 1 }
+            : { stdout: JSON.stringify({ workflow_runs: [{ path: ".github/workflows/ci.yml", event: "pull_request" }] }), stderr: "", exitCode: 0 };
+        }
+        if (joined.includes("/contents/.github/workflows/deploy.yml")) return { stdout: DEPLOY, stderr: "", exitCode: 0 };
+        if (args[0] === "pr" && args[1] === "merge") merged = true;
+        return { stdout: "", stderr: "", exitCode: 0 };
+      };
+      return { runner, merged: () => merged };
+    };
+    const autonomousRun = () => {
+      const { runDir } = initRun({ stateRoot: mkTemp(), mode: "autonomous", repos: ["acme/app"], configSources: [], keepRuns: 5 });
+      upsertPrState(runDir, "acme/app", 5, { phase: "verifying", headSha: SHA, notes: ["kept note"] });
+      return runDir;
+    };
+
+    test("a publishing workflow changed beyond a version goes to a human, with a note", async () => {
+      const runDir = autonomousRun();
+      const { runner, merged } = runnerFor("-      - run: npx wrangler deploy\n+      - run: npx wrangler deploy --minify");
+      const res = await runSafeMerge({ ...baseOptions, runDir, runner });
+      assert.equal(res.action, "ready-for-human-merge");
+      assert.match(res.reason ?? "", /deploy\.yml \(targets a deployment environment/);
+      assert.equal(merged(), false);
+      const state = readPrState(runDir, "acme/app", 5);
+      assert.equal(state?.phase, "ready-for-human-merge");
+      assert.equal(state?.notes?.[0], "kept note");
+      assert.match(state?.notes?.[1] ?? "", /^Workflow not run on this PR: `deploy\.yml`.*leaves the merge to a human/);
+      assert.equal(state?.workflowCoverage?.[0]?.ran, false);
+    });
+
+    test("a version-only bump of the same workflow merges, with a note", async () => {
+      const runDir = autonomousRun();
+      const { runner, merged } = runnerFor("-          node-version: 24\n+          node-version: 26");
+      const res = await runSafeMerge({ ...baseOptions, runDir, runner });
+      assert.equal(res.action, "merged");
+      assert.equal(merged(), true);
+      assert.match(readPrState(runDir, "acme/app", 5)?.notes?.[1] ?? "", /first real run comes after merge/);
+    });
+
+    test("if GitHub can't say which workflows ran, nothing merges", async () => {
+      const { runner, merged } = runnerFor("-          node-version: 24\n+          node-version: 26", { runsFail: true });
+      const res = await runSafeMerge({ ...baseOptions, runner });
+      assert.equal(res.action, "rejected");
+      assert.match(res.reason ?? "", /Could not check which changed workflows ran.*HTTP 403/);
+      assert.equal(merged(), false);
+    });
+
+    test("dry-run reports a human merge from discovery's coverage, without GitHub calls", async () => {
+      const { runDir } = initRun({ stateRoot: mkTemp(), mode: "dry-run", repos: ["acme/app"], configSources: [], keepRuns: 5 });
+      upsertPrState(runDir, "acme/app", 5, {
+        phase: "verifying",
+        headSha: SHA,
+        workflowCoverage: [{ path: ".github/workflows/deploy.yml", ran: false, publishSignals: ["targets a deployment environment"], versionOnly: false }],
+      });
+      const calls: string[] = [];
+      const runner: CommandRunner = async (_cmd, args) => {
+        calls.push(args.join(" "));
+        return { stdout: "", stderr: "", exitCode: 0 };
+      };
+      const res = await runSafeMerge({ ...baseOptions, mode: "dry-run", runDir, runner });
+      assert.equal(res.action, "dry-run-verified");
+      assert.equal(res.outcome, "ready-for-human-merge");
+      assert.match(readPrState(runDir, "acme/app", 5)?.message ?? "", /would go to a human/);
+      assert.deepEqual(calls, []);
+    });
+  });
 });

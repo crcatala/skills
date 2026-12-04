@@ -84,7 +84,7 @@ the user asks to loosen one, tell them it's a `config.json` change.
 | `plan-only` | `--plan-only` | Discovery, preflight, and read-only research/classification only. No edits, pushes, comments, or merges. |
 | `dry-run` *(default)* | `--dry-run` | Full local loop in ephemeral worktrees (research, migration, local tests/proof, blind Verifier, reports). Blocks all GitHub writes. |
 | `pr-only` | `--mode pr-only` | Full loop including pushing verified commits and waiting for real GitHub CI; stops at `ready-for-human-merge`. |
-| `autonomous` | `--mode autonomous` | Full end-to-end execution through `safe-merge` once all gates pass (still yields `ready-for-human-merge` when branch protection requires human approval). |
+| `autonomous` | `--mode autonomous` | Full end-to-end execution through `safe-merge` once all gates pass (still yields `ready-for-human-merge` when branch protection requires human approval, or when a publishing workflow the PR changes beyond a version never ran on it). |
 
 The default remains `dry-run` until Dogfooding Checkpoint 2 passes (then revisit
 flipping to `autonomous`). The mode recorded by `init-run` in `run.json` is

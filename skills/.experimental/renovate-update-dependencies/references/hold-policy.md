@@ -26,6 +26,14 @@ Work through these autonomously (Worker + Blind Verifier + CI):
   an Action bump). `policy.forbid_paths` limits only the agent's own edits;
   it doesn't make a PR need a human merge. Pinned Action ages are checked by
   `discover` and `safe-merge`.
+- A changed workflow that **never ran on the PR** (a deploy, release or
+  scheduled workflow; the green checks come from other workflows). Merge it;
+  `discover` and `safe-merge` add a note naming the file, since its first
+  real run comes after merge. One exception, handled by `safe-merge`, not by
+  you: a workflow that publishes or deploys (secrets beyond `GITHUB_TOKEN`, a
+  deployment `environment`, write permissions, a publish or deploy command)
+  whose change is more than an Action ref or a version value ends as
+  `ready-for-human-merge`. That is not a hold; the PR is still verified.
 - 1:1 API renames, import path moves, option restructurings, or type signature
   updates with clear behavioral equivalents.
 - Test updates required because internal mocks/fixtures changed (while

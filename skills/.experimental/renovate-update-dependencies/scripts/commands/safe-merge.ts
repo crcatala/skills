@@ -18,6 +18,7 @@ import {
   verifyPinnedActionAges,
 } from "../lib/github.ts";
 import { publishReviewComment } from "../lib/pr-comment.ts";
+import { fetchWorkflowCoverage, refreshWorkflowNote, workflowsNeedingHuman } from "../lib/workflow-coverage.ts";
 import { isFullCommitSha, parseVerifierOutput } from "../lib/security.ts";
 import {
   readDiscoveryResult,
@@ -308,20 +309,25 @@ export async function runSafeMerge(
   // Gate 2: Dry-run never mutates GitHub (no comment, no merge), even if checks would pass.
   // Persist dry-run-verified phase so report.md/report.html capture dry-run outcomes.
   if (options.mode === "dry-run") {
+    // Discovery's workflow coverage stands in for the live check (no GitHub calls here).
+    const humanWorkflows = workflowsNeedingHuman(state?.workflowCoverage);
+    const wouldHuman = humanWorkflows.length > 0;
     if (options.runDir) {
       upsertPrState(options.runDir, options.repo, options.prNumber, {
         phase: "dry-run-verified",
         headSha: options.expectedHeadSha,
         edited: localEdited,
-        message: localEdited
-          ? "Dry-run verified (would migrate-merge)"
-          : "Dry-run verified (would merge cleanly)",
+        message: wouldHuman
+          ? `Dry-run verified (would go to a human: ${humanWorkflows.map((w) => w.path).join(", ")} publishes or deploys, didn't run on the PR, and changes more than a version)`
+          : localEdited
+            ? "Dry-run verified (would migrate-merge)"
+            : "Dry-run verified (would merge cleanly)",
       });
     }
     return {
       ...base,
       action: "dry-run-verified",
-      outcome: localEdited ? "migrated-merged" : "merged-clean",
+      outcome: wouldHuman ? "ready-for-human-merge" : localEdited ? "migrated-merged" : "merged-clean",
       reason: "Dry-run mode: all local gates passed; skipped GitHub comment and merge.",
       commentPosted: false,
     };
@@ -486,7 +492,22 @@ export async function runSafeMerge(
     );
   }
 
+  // Changed workflow files that never ran on this head (D5). Fail closed: if
+  // GitHub can't say which workflows ran, don't merge yet.
+  const coverage = await fetchWorkflowCoverage(options.repo, options.prNumber, live.headSha, runner);
+  if ("error" in coverage) {
+    return reject(`Could not check which changed workflows ran on the PR: ${coverage.error}`);
+  }
+  const humanWorkflows = workflowsNeedingHuman(coverage.coverage);
+  if (options.runDir && (coverage.coverage.length > 0 || state?.workflowCoverage)) {
+    upsertPrState(options.runDir, options.repo, options.prNumber, {
+      workflowCoverage: coverage.coverage,
+      notes: refreshWorkflowNote(state?.notes, coverage.coverage),
+    });
+  }
+
   const blockedByHumanPolicy =
+    humanWorkflows.length > 0 ||
     options.mode === "pr-only" ||
     (live.branchProtection.requiresApprovingReviews &&
       live.branchProtection.requiredApprovingReviewCount > 0) ||
@@ -549,7 +570,9 @@ export async function runSafeMerge(
         message:
           options.mode === "pr-only"
             ? "Mode is pr-only; verified & CI-green, ready for human merge."
-            : "Branch protection requires human approval/signing; verified & CI-green.",
+            : humanWorkflows.length > 0
+              ? `Verified & CI-green, but ${humanWorkflows.map((w) => w.path).join(", ")} publishes or deploys, didn't run on the PR, and changes more than a version; a human merges it.`
+              : "Branch protection requires human approval/signing; verified & CI-green.",
       });
     }
     return {
@@ -559,7 +582,9 @@ export async function runSafeMerge(
       reason:
         options.mode === "pr-only"
           ? "Execution mode is pr-only."
-          : `Blocked by branch protection (mergeStateStatus=${live.mergeStateStatus}).`,
+          : humanWorkflows.length > 0
+            ? `Unexercised publishing workflow changed beyond a version bump: ${humanWorkflows.map((w) => `${w.path} (${w.publishSignals.join("; ")})`).join(", ")}.`
+            : `Blocked by branch protection (mergeStateStatus=${live.mergeStateStatus}).`,
       observedHeadSha: live.headSha,
       ...(await postReviewComment()),
     };

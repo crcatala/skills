@@ -1,6 +1,7 @@
 import { assertCommandOk, defaultCommandRunner } from "./exec.ts";
 import { matchGlob } from "./git.ts";
 import { detectNodeFloor, typesNodeAheadNote } from "./node-floor.ts";
+import { fetchWorkflowCoverage, isWorkflowPath, workflowCoverageNote, type WorkflowCoverage } from "./workflow-coverage.ts";
 import { getLocalHold, parseHoldMarker } from "./state.ts";
 import type {
   ActionAgeFinding,
@@ -1233,6 +1234,11 @@ query($owner: String!, $name: String!) {
             name
           }
         }
+        files(first: 100) {
+          nodes {
+            path
+          }
+        }
         commits(last: 20) {
           nodes {
             commit {
@@ -1321,6 +1327,7 @@ interface GraphQlRepoResponse {
           autoMergeRequest?: { mergeMethod?: string } | null;
           author?: { login?: string } | null;
           labels?: { nodes?: Array<{ name: string }> };
+          files?: { nodes?: Array<{ path: string }> };
           commits?: {
             nodes?: Array<{
               commit?: {
@@ -1545,6 +1552,16 @@ export async function discoverRepoPrs(
       );
     }
 
+    // Changed workflow files that never ran on the PR (D5): a note, and for a
+    // publishing workflow changed beyond a version bump, a human merge.
+    // safe-merge recomputes this on the head it merges; an error here only
+    // means no note yet.
+    let workflowCoverage: WorkflowCoverage[] | undefined;
+    if ((node.files?.nodes ?? []).some((f) => isWorkflowPath(f.path))) {
+      const outcome = await fetchWorkflowCoverage(repo, node.number, node.headRefOid, runner);
+      if ("coverage" in outcome) workflowCoverage = outcome.coverage;
+    }
+
     const skipReason = evaluateSkipReason({
       headSha: node.headRefOid,
       autoMergeEnabled,
@@ -1596,7 +1613,8 @@ export async function discoverRepoPrs(
       skipReason,
       holdMarker,
       requiresHumanMerge,
-      ...notesField(typesNodeAheadNote(classified.updates, nodeFloor)),
+      ...(workflowCoverage && workflowCoverage.length > 0 ? { workflowCoverage } : {}),
+      ...notesField(typesNodeAheadNote(classified.updates, nodeFloor), workflowCoverageNote(workflowCoverage)),
     });
   }
 
