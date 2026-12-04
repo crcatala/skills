@@ -61,6 +61,13 @@ describe("workflow coverage", () => {
     assert.equal(isVersionOnlyPatch("-          - 24\n+          - 26\n+  # renovate: datasource=node"), true);
     assert.equal(isVersionOnlyPatch("-      - run: npm publish\n+      - run: npm publish --provenance"), false);
     assert.equal(isVersionOnlyPatch("+      node-version: 26\n+      - run: echo hi"), false);
+    // Swapping or adding an Action is not a version bump.
+    assert.equal(isVersionOnlyPatch("-      - uses: actions/checkout@aaa\n+      - uses: evil/checkout@bbb"), false);
+    assert.equal(isVersionOnlyPatch("+      - uses: some/new-action@v1"), false);
+    assert.equal(isVersionOnlyPatch("-      - uses: actions/checkout@v4\n+      - uses: Actions/Checkout@v5"), true);
+    // A version value is a token or a list of tokens, not free text.
+    assert.equal(isVersionOnlyPatch("-          version: latest\n+          version: run anything here"), false);
+    assert.equal(isVersionOnlyPatch("-          node-version: '>=22'\n+          node-version: lts/*"), true);
     assert.equal(isVersionOnlyPatch(undefined), false);
     assert.equal(isVersionOnlyPatch(""), false);
   });
@@ -73,20 +80,36 @@ describe("workflow coverage", () => {
     assert.deepEqual(publishSignals(NIGHTLY), []);
     assert.deepEqual(publishSignals("permissions:\n  id-token: write\n"), ["has `id-token: write`"]);
     assert.deepEqual(publishSignals("jobs:\n  r:\n    secrets: inherit\n"), ["passes all secrets to a called workflow"]);
+    assert.deepEqual(publishSignals("permissions: { contents: write }\n"), ["has `contents: write`"]);
+    assert.deepEqual(publishSignals("permissions: { contents: read, packages: write }\n"), ["has `packages: write`"]);
+    assert.deepEqual(publishSignals("env:\n  T: ${{ secrets['NPM_TOKEN'] }}\n"), ["uses secrets (NPM_TOKEN)"]);
+    assert.deepEqual(publishSignals("      - uses: softprops/action-gh-release@v2\n"), ["uses `softprops/action-gh-release`"]);
+    assert.deepEqual(publishSignals("      - uses: peaceiris/actions-gh-pages@v4\n        with:\n          github_token: ${{ secrets.GITHUB_TOKEN }}\n"), ["uses `peaceiris/actions-gh-pages`"]);
+    assert.deepEqual(publishSignals("      - uses: docker/build-push-action@v6\n"), ["uses `docker/build-push-action`"]);
+    assert.deepEqual(publishSignals("      - run: npx semantic-release\n"), ["runs `semantic-release`"]);
+    assert.deepEqual(publishSignals("      - run: npx changeset publish\n"), ["runs `changeset publish`"]);
     assert.deepEqual(publishSignals(undefined), []);
   });
 
   test("only runs that use the head's copy count, plus this repo's reusable workflows they called", () => {
+    const head = "h".repeat(40);
     const ran = ranWorkflowPaths(
       [
-        { path: ".github/workflows/ci.yml", event: "pull_request", referenced_workflows: [
-          { path: "acme/app/.github/workflows/reusable-test.yml@refs/heads/renovate/x" },
-          { path: "other/shared/.github/workflows/lint.yml@v1" },
+        { path: ".github/workflows/ci.yml", event: "pull_request", conclusion: "success", referenced_workflows: [
+          { path: "acme/app/.github/workflows/reusable-test.yml@refs/heads/renovate/x", sha: head },
+          // Same repo, but called at `@main`: the old copy ran, not the PR's.
+          { path: "acme/app/.github/workflows/release.yml@main", sha: "m".repeat(40) },
+          { path: "other/shared/.github/workflows/lint.yml@v1", sha: head },
         ] },
         { path: ".github/workflows/labeler.yml", event: "pull_request_target" },
-        { path: ".github/workflows/branch.yml@refs/heads/renovate/x", event: "push" },
+        { path: ".github/workflows/branch.yml@refs/heads/renovate/x", event: "push", conclusion: null },
+        // Never executed its jobs: a broken file is exactly what this is for.
+        { path: ".github/workflows/broken.yml", event: "pull_request", conclusion: "startup_failure" },
+        { path: ".github/workflows/gated.yml", event: "pull_request", conclusion: "skipped" },
+        { path: ".github/workflows/approval.yml", event: "pull_request", conclusion: "action_required" },
       ],
       "acme/app",
+      head,
     );
     assert.deepEqual([...ran].sort(), [
       ".github/workflows/branch.yml",
@@ -140,7 +163,15 @@ describe("workflow coverage", () => {
         };
       }
       if (joined.includes("/actions/runs?head_sha=abc")) {
-        return { stdout: JSON.stringify({ workflow_runs: [{ path: ".github/workflows/ci.yml", event: "pull_request" }] }), stderr: "", exitCode: 0 };
+        assert.ok(args.includes("--paginate") && args.includes("--slurp"));
+        return {
+          stdout: JSON.stringify([
+            { workflow_runs: [{ path: ".github/workflows/lint.yml", event: "pull_request" }] },
+            { workflow_runs: [{ path: ".github/workflows/ci.yml", event: "pull_request" }] },
+          ]),
+          stderr: "",
+          exitCode: 0,
+        };
       }
       if (joined.includes("/contents/.github/workflows/deploy.yml?ref=abc")) return { stdout: DEPLOY, stderr: "", exitCode: 0 };
       return { stdout: "", stderr: "unexpected", exitCode: 1 };

@@ -285,6 +285,8 @@ export interface DiscoveredPr {
   notes?: string[];
   /** Changed `.github/workflows/` files and whether each ran on the PR head (D5). */
   workflowCoverage?: WorkflowCoverage[];
+  /** Why discovery couldn't tell which changed workflows ran (safe-merge checks again). */
+  workflowCoverageError?: string;
 }
 
 export interface DiscoveredRepoSummary {
@@ -457,7 +459,7 @@ export interface RunUsageRecord {
    * (`Worker: owner/repo#123 …`), keyed `owner/repo#123`. Claude Code hosts only.
    */
   nativeWorkers?: Record<string, AgentUsageRecord>;
-  /** Claude Code subagents in the run window that no PR claimed (a Worker without the `Worker: owner/repo#n` description, or a helper). */
+  /** Claude Code subagents in the run window that could be a Worker (unnamed, or a `Worker…` description) but no PR claimed. */
   uncreditedSubagents?: number;
 }
 
@@ -526,6 +528,8 @@ export interface PrStateRecord {
   actionAgeFindings?: ActionAgeFinding[];
   /** Changed workflow files and whether each ran on the PR head; safe-merge refreshes it. */
   workflowCoverage?: WorkflowCoverage[];
+  /** Discovery couldn't read workflow coverage; a dry run reports it as unknown. */
+  workflowCoverageError?: string | null;
   diffScope?: DiffScopeRecord;
   verifierVerdict?: VerifierVerdict | null;
   verifierApprovedSha?: string | null;

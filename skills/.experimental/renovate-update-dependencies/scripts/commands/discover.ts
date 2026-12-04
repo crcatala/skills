@@ -244,7 +244,9 @@ export async function runDiscover(
           baselineFailingChecks: pr.baselineFailingChecks,
           actionAgeFindings: pr.actionAgeFindings,
           notes: pr.notes ?? [],
-          ...(pr.workflowCoverage ? { workflowCoverage: pr.workflowCoverage } : {}),
+          // Always written, so a second discover into the same run replaces stale coverage.
+          workflowCoverage: pr.workflowCoverage ?? [],
+          workflowCoverageError: pr.workflowCoverageError ?? null,
           skipReason: pr.skipReason,
           phase: existing ? existing.phase : pr.skipReason ? "skipped" : "queued",
           ...(pr.skipReason && !existing

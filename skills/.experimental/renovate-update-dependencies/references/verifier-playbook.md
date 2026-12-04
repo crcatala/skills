@@ -74,10 +74,10 @@ block.
    - Verify `engines`, lockfile integrity, `ignoreScripts` preservation,
      runtime constraints (`production_node`, etc.), and absence of suspicious
      lifecycle script additions or license changes.
-   - If the proof or `npm audit signatures` shows provenance lost since the
-     previous version, the Worker's `supply-chain.txt` must show a Sigstore
-     (Rekor) entry for the new tarball from the same repository and release
-     workflow; without it, `blocking`.
+   - If the proof or your own check of the registry's attestations shows
+     provenance lost since the previous version, the Worker's
+     `supply-chain.txt` must show a Sigstore (Rekor) entry for the new tarball
+     from the same repository and release workflow; without it, `blocking`.
    - Any new direct dependency the diff adds must already be in the lockfile
      at the diff base (Renovate's last commit, before any of the skill's
      commits), as a dependency of the upgraded package, at the version now

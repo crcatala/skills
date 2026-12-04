@@ -1235,6 +1235,7 @@ query($owner: String!, $name: String!) {
           }
         }
         files(first: 100) {
+          totalCount
           nodes {
             path
           }
@@ -1327,7 +1328,7 @@ interface GraphQlRepoResponse {
           autoMergeRequest?: { mergeMethod?: string } | null;
           author?: { login?: string } | null;
           labels?: { nodes?: Array<{ name: string }> };
-          files?: { nodes?: Array<{ path: string }> };
+          files?: { totalCount?: number; nodes?: Array<{ path: string }> };
           commits?: {
             nodes?: Array<{
               commit?: {
@@ -1557,9 +1558,13 @@ export async function discoverRepoPrs(
     // safe-merge recomputes this on the head it merges; an error here only
     // means no note yet.
     let workflowCoverage: WorkflowCoverage[] | undefined;
-    if ((node.files?.nodes ?? []).some((f) => isWorkflowPath(f.path))) {
+    let workflowCoverageError: string | undefined;
+    const fileNodes = node.files?.nodes ?? [];
+    const moreFiles = (node.files?.totalCount ?? 0) > fileNodes.length;
+    if (fileNodes.some((f) => isWorkflowPath(f.path)) || moreFiles) {
       const outcome = await fetchWorkflowCoverage(repo, node.number, node.headRefOid, runner);
       if ("coverage" in outcome) workflowCoverage = outcome.coverage;
+      else workflowCoverageError = outcome.error;
     }
 
     const skipReason = evaluateSkipReason({
@@ -1614,6 +1619,7 @@ export async function discoverRepoPrs(
       holdMarker,
       requiresHumanMerge,
       ...(workflowCoverage && workflowCoverage.length > 0 ? { workflowCoverage } : {}),
+      ...(workflowCoverageError ? { workflowCoverageError } : {}),
       ...notesField(typesNodeAheadNote(classified.updates, nodeFloor), workflowCoverageNote(workflowCoverage)),
     });
   }

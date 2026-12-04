@@ -34,6 +34,10 @@ Work through these autonomously (Worker + Blind Verifier + CI):
   deployment `environment`, write permissions, a publish or deploy command)
   whose change is more than an Action ref or a version value ends as
   `ready-for-human-merge`. That is not a hold; the PR is still verified.
+  The check works per run: a workflow that ran on the PR counts as run even
+  if a job inside it was skipped by an `if:` (a deploy job gated on
+  `refs/heads/main`). When the change is in such a job, say so in
+  `research.md` and the summary.
 - 1:1 API renames, import path moves, option restructurings, or type signature
   updates with clear behavioral equivalents.
 - Test updates required because internal mocks/fixtures changed (while

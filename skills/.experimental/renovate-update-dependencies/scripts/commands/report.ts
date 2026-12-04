@@ -314,7 +314,11 @@ export function computeRunUsage(
       });
       const workers = creditNativeWorkers(subagents, states);
       if (Object.keys(workers).length > 0) usage.nativeWorkers = workers;
-      const uncredited = subagents.filter((sub) => !prKeyForWorkerDescription(sub.description, states)).length;
+      // Only subagents that could be a Worker count: unnamed ones, or `Worker…`
+      // descriptions no PR matched. A Verifier or helper subagent doesn't.
+      const uncredited = subagents.filter(
+        (sub) => (sub.description === "" || /^worker\b/i.test(sub.description)) && !prKeyForWorkerDescription(sub.description, states),
+      ).length;
       if (uncredited > 0) usage.uncreditedSubagents = uncredited;
     }
   }
@@ -380,11 +384,22 @@ function workerUsage(meta: RunMeta | null, state: PrStateRecord): AgentUsageReco
   return state.usage?.worker ?? meta?.usage?.nativeWorkers?.[`${state.repo}#${state.prNumber}`];
 }
 
+/** Phases a PR only reaches once its Worker step is done (queued, in-flight and skipped PRs are not). */
+const WORKED_PHASES = new Set<PrStateRecord["phase"]>([
+  "dry-run-verified",
+  "merged-clean",
+  "migrated-merged",
+  "ready-for-human-merge",
+  "held",
+  "failed",
+]);
+
 /**
  * A PR the host worked itself instead of in a Worker subagent. Only claimed
- * where subagents are readable (a Claude Code host with stats) and every
- * subagent was credited to a PR; then a worked PR with no Worker usage ran inline, whether by config or by the orchestrator's
- * choice, and the report says so instead of leaving the PR out.
+ * where subagents are readable (a Claude Code host with stats) and no
+ * Worker-like subagent went unclaimed; then a finished PR with no Worker
+ * usage ran inline, by config or by the orchestrator's choice, and the
+ * report says so instead of leaving the PR out.
  */
 function workedInline(meta: RunMeta | null, state: PrStateRecord): boolean {
   return (
@@ -392,9 +407,9 @@ function workedInline(meta: RunMeta | null, state: PrStateRecord): boolean {
     meta.mode !== "plan-only" &&
     meta.usage?.host?.name === "claude-code" &&
     Boolean(meta.usage.host.stats) &&
-    // A subagent no PR claimed may be a Worker launched without the description.
+    // An unclaimed `Worker…` (or unnamed) subagent may be this PR's Worker.
     !meta.usage.uncreditedSubagents &&
-    state.phase !== "skipped" &&
+    WORKED_PHASES.has(state.phase) &&
     !workerUsage(meta, state)
   );
 }

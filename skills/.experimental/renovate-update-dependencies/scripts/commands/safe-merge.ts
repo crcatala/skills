@@ -319,9 +319,11 @@ export async function runSafeMerge(
         edited: localEdited,
         message: wouldHuman
           ? `Dry-run verified (would go to a human: ${humanWorkflows.map((w) => w.path).join(", ")} publishes or deploys, didn't run on the PR, and changes more than a version)`
-          : localEdited
-            ? "Dry-run verified (would migrate-merge)"
-            : "Dry-run verified (would merge cleanly)",
+          : `${localEdited ? "Dry-run verified (would migrate-merge)" : "Dry-run verified (would merge cleanly)"}${
+              state?.workflowCoverageError
+                ? `; unknown whether its changed workflows ran (${state.workflowCoverageError}), a real run checks before merging`
+                : ""
+            }`,
       });
     }
     return {
@@ -496,7 +498,7 @@ export async function runSafeMerge(
   // GitHub can't say which workflows ran, don't merge yet.
   const coverage = await fetchWorkflowCoverage(options.repo, options.prNumber, live.headSha, runner);
   if ("error" in coverage) {
-    return reject(`Could not check which changed workflows ran on the PR: ${coverage.error}`);
+    return reject(`Could not check which changed workflows ran on the PR: ${coverage.error}. Nothing was merged; retrying later is safe.`);
   }
   const humanWorkflows = workflowsNeedingHuman(coverage.coverage);
   if (options.runDir && (coverage.coverage.length > 0 || state?.workflowCoverage)) {

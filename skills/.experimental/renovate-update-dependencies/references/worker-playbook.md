@@ -76,7 +76,8 @@ Never rely only on Renovate's truncated PR body. Gather:
 - Supply-chain anomalies: unexpected `preinstall`/`postinstall` additions,
   sudden maintainer transfer, retracted release, license change (e.g.
   MIT → BSL/AGPL), or provenance the previous version had and this one lacks
-  (`npm audit signatures` after install; `supply-chain.md` §2 says what to do).
+  (compare the registry's attestations for the old and new version of each
+  changed package; `supply-chain.md` §2 says how and what to do).
 
 Write a concise breaking-change inventory to `prs/<id>/research.md` citing the
 exact upstream items that could affect this repository.
