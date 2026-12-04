@@ -1,9 +1,10 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative } from "node:path";
 import { getBoolFlag, getStringFlag, parseArgs, UsageError } from "../lib/args.ts";
 import { formatAgentLabel } from "../lib/harnesses.ts";
 import { formatUnrecognizedBodies } from "./discover.ts";
 import { collectHostStats, mergeStats } from "../lib/session-stats.ts";
+import { releaseRunLeases, stateRootForRunDir } from "../lib/leases.ts";
 import {
   finishRun,
   listPrStates,
@@ -470,6 +471,34 @@ function renderUsageHtml(meta: RunMeta | null, entries: ReportPrEntry[]): string
   return `<section><h2>6. Agent Usage</h2><table><thead><tr><th>Agent</th><th>Sessions</th><th>Responses</th><th>Tool calls</th><th>Input</th><th>Output</th><th>Cache read</th><th>Cache write</th><th>Models</th><th>Notes</th></tr></thead><tbody>${body}</tbody></table>${orchestratorNote}${perPrHtml}</section>`;
 }
 
+/**
+ * Emitted proof first (in emit order), then any other file in `prs/<id>/proof/`
+ * the run left unemitted, so the local report never hides proof that exists.
+ * (PR comments still attach only emitted screenshots.)
+ */
+export function listProofFiles(prDir: string, emitted: string[]): string[] {
+  const out = [...emitted];
+  const seen = new Set(emitted.map((p) => (isAbsolute(p) ? p : join(prDir, p))));
+  const proofDir = join(prDir, "proof");
+  let names: string[] = [];
+  try {
+    names = readdirSync(proofDir).sort();
+  } catch {
+    return out;
+  }
+  for (const name of names) {
+    const abs = join(proofDir, name);
+    if (seen.has(abs)) continue;
+    try {
+      if (!lstatSync(abs).isFile()) continue;
+    } catch {
+      continue;
+    }
+    out.push(abs);
+  }
+  return out;
+}
+
 function collectPrEntries(runDir: string): ReportPrEntry[] {
   const states = listPrStates(runDir);
   return states.map((state) => {
@@ -500,7 +529,7 @@ function collectPrEntries(runDir: string): ReportPrEntry[] {
       : undefined;
 
     const proofItems: ReportPrEntry["proofItems"] = [];
-    for (const rawProof of state.proofFiles ?? []) {
+    for (const rawProof of listProofFiles(dir, state.proofFiles ?? [])) {
       const absPath = isAbsolute(rawProof) ? rawProof : join(dir, rawProof);
       const relPath = existsSync(absPath)
         ? relative(runDir, absPath)
@@ -1348,6 +1377,8 @@ export function generateReport(options: {
   }
   if (options.finalize) {
     meta = finishRun(options.runDir, now) ?? meta;
+    const leaseRoot = stateRootForRunDir(options.runDir);
+    if (leaseRoot) releaseRunLeases(leaseRoot, meta.runId);
   }
 
   const discovery = readDiscoveryResult(options.runDir);

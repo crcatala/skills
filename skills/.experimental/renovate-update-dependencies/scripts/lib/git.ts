@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { assertCommandOk, defaultCommandRunner } from "./exec.ts";
 import { buildGitNetworkConfig } from "./security.ts";
-import { prKey } from "./state.ts";
+import { prKey, withFileLockAsync } from "./state.ts";
 import type { CommandRunner } from "./types.ts";
 
 export function parseGitHubRepoSlug(remoteUrl: string): string | null {
@@ -109,7 +109,29 @@ export function isStrictlyInside(root: string, target: string): boolean {
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
+/**
+ * Sessions on one machine share a repo's bare mirror. Clone, fetch and
+ * worktree add/remove on it run under this lock, so two runs (or two repos'
+ * Workers racing on one mirror) never hit git's ref locks mid-fetch.
+ */
+const MIRROR_LOCK = { timeoutMs: 15 * 60_000, staleMs: 15 * 60_000 };
+
+export function withMirrorLock<T>(mirrorDir: string, fn: () => Promise<T>): Promise<T> {
+  return withFileLockAsync(`${mirrorDir}.lock`, fn, MIRROR_LOCK);
+}
+
 export async function ensureMirror(
+  repo: string,
+  options: {
+    cacheRoot: string;
+    remoteUrl?: string;
+    runner?: CommandRunner;
+  },
+): Promise<{ mirrorDir: string; created: boolean }> {
+  return withMirrorLock(mirrorPath(options.cacheRoot, repo), () => ensureMirrorUnlocked(repo, options));
+}
+
+async function ensureMirrorUnlocked(
   repo: string,
   options: {
     cacheRoot: string;
@@ -168,8 +190,27 @@ export async function prepareWorktree(
   branchName: string;
   headSha: string;
 }> {
+  return withMirrorLock(mirrorPath(options.cacheRoot, repo), () => prepareWorktreeUnlocked(repo, options));
+}
+
+async function prepareWorktreeUnlocked(
+  repo: string,
+  options: {
+    cacheRoot: string;
+    runId: string;
+    prNumber: number;
+    headRef: string;
+    remoteUrl?: string;
+    runner?: CommandRunner;
+  },
+): Promise<{
+  mirrorDir: string;
+  worktreeDir: string;
+  branchName: string;
+  headSha: string;
+}> {
   const runner = options.runner ?? defaultCommandRunner;
-  const { mirrorDir } = await ensureMirror(repo, {
+  const { mirrorDir } = await ensureMirrorUnlocked(repo, {
     cacheRoot: options.cacheRoot,
     remoteUrl: options.remoteUrl,
     runner,
@@ -252,10 +293,13 @@ export async function rebaseWorktreeOntoBase(
   const originUrl = await getOriginUrl(worktreeDir, runner);
   const net = buildGitNetworkConfig(originUrl);
   const fetchArgs = [...net.argsPrefix, "fetch", "origin", baseRef];
-  const fetchRes = await runner("git", fetchArgs, {
+  // The worktree shares the mirror's refs, so its fetch takes the mirror lock.
+  const commonRes = await runner("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
     cwd: worktreeDir,
-    env: net.env,
   });
+  const commonDir = commonRes.exitCode === 0 ? commonRes.stdout.trim() : "";
+  const fetch = () => runner("git", fetchArgs, { cwd: worktreeDir, env: net.env });
+  const fetchRes = commonDir ? await withMirrorLock(commonDir, fetch) : await fetch();
   assertCommandOk("git", ["fetch", "origin", baseRef], fetchRes);
 
   const rebaseRes = await runner("git", ["rebase", `origin/${baseRef}`], {
@@ -328,27 +372,23 @@ export async function cleanupWorktree(
     );
   }
   if (existsSync(mirrorDir)) {
-    await runner("git", [
-      "--git-dir",
-      mirrorDir,
-      "worktree",
-      "remove",
-      "--force",
-      worktreeDir,
-    ]);
-    await runner("git", ["--git-dir", mirrorDir, "worktree", "prune"]);
-    if (options.branchName) {
-      await runner("git", [
-        "--git-dir",
-        mirrorDir,
-        "branch",
-        "-D",
-        options.branchName,
-      ]);
-    }
+    await withMirrorLock(mirrorDir, () => removeWorktreeUnlocked(mirrorDir, worktreeDir, options.branchName, runner));
   }
   if (existsSync(worktreeDir)) {
     rmSync(worktreeDir, { recursive: true, force: true });
+  }
+}
+
+async function removeWorktreeUnlocked(
+  mirrorDir: string,
+  worktreeDir: string,
+  branchName: string | undefined,
+  runner: CommandRunner,
+): Promise<void> {
+  await runner("git", ["--git-dir", mirrorDir, "worktree", "remove", "--force", worktreeDir]);
+  await runner("git", ["--git-dir", mirrorDir, "worktree", "prune"]);
+  if (branchName) {
+    await runner("git", ["--git-dir", mirrorDir, "branch", "-D", branchName]);
   }
 }
 

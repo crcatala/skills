@@ -5,6 +5,7 @@
  */
 import { getBoolFlag, getNumberFlag, getStringFlag, parseArgs, UsageError } from "../lib/args.ts";
 import { loadConfig } from "../lib/config.ts";
+import { assertRepoLease } from "../lib/leases.ts";
 import { detectRepoFromCwd, repoRootForTarget } from "../lib/git.ts";
 import { type CommentOutcome, publishReviewComment } from "../lib/pr-comment.ts";
 import { readPrState, readRunMeta } from "../lib/state.ts";
@@ -60,10 +61,12 @@ export async function cliComment(argv: string[]): Promise<void> {
   const detected = await detectRepoFromCwd(process.cwd());
   const cfg = loadConfig({
     configPath: getStringFlag(flags, "config"),
+    runDir,
     repo,
     repoRoot: repoRootForTarget(detected, repo),
   });
   const preview = getBoolFlag(flags, "print") ?? false;
+  if (!preview) assertRepoLease(runDir, repo, meta.mode);
   const res = await publishReviewComment({
     runDir,
     repo,

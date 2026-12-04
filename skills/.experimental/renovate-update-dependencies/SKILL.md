@@ -60,6 +60,15 @@ Decide from the invocation text before anything else:
 - **Anything else** (a mode, a scope flag, `--recheck`, or notes): start
   straight away as described below. Don't ask for confirmation.
 
+**Settings named in the invocation** ("post_comments all", "attach
+screenshots", "verifier on codex") apply to this run only. Pass each to
+`init-run` (and to `config summary` when previewing) as `--set key=value`;
+`node {baseDir}/scripts/cli.ts config keys` lists the keys. Never edit
+`config.json` for them: other sessions on this machine share it, and the
+change would outlive this run. Edit it only when the user asks to change their
+saved settings. `--set` can tighten safety settings but never loosen them; if
+the user asks to loosen one, tell them it's a `config.json` change.
+
 ## Scope & Execution Modes
 
 ### Default Scope
@@ -134,14 +143,24 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
    verifiers are never spawned, and `init-run` records the problem in
    `run.json`.
 
-2. Initialize a run directory and immediately print the run path plus the exact
-   copy-paste live monitor commands returned by `init-run` (and the localhost
-   URL if `monitor.auto_launch: "web"` started one):
+2. Initialize a run directory:
 
    ```bash
    node {baseDir}/scripts/cli.ts init-run --mode <plan-only|dry-run|pr-only|autonomous> [--repos <a,b> | --owner <owner>] \
-     [--host-model <your model id>] [--host-effort <your effort level>]
+     [--set <key=value> ...] [--host-model <your model id>] [--host-effort <your effort level>]
    ```
+
+   Its JSON starts with `runId`, `runDir` and `showUser`. **Send `showUser` to
+   the user verbatim in your next message, before any other step**: it holds
+   the results path and the copy-paste monitor commands (and the localhost URL
+   if `monitor.auto_launch: "web"` started one). Don't truncate the output
+   before reading it.
+
+   `init-run` copies the global config to `<runDir>/config.json` and records
+   `--set` overrides in `run.json`. Every later command given `--run-dir`
+   reads that copy, so config edits made elsewhere (another session, the user)
+   never change a run in progress. Pass `--run-dir` to every command that
+   takes it.
 
    `init-run` reads the host agent (Claude Code, Codex, pi) from its
    environment and session file. Pass `--host-model` / `--host-effort` only
@@ -159,16 +178,6 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
    not retry with `--skip-preflight` unless the user asks. The resolved agent
    settings are recorded in `run.json` (`agents`) and shown in the reports.
 
-   Show the user both optional live-watch commands before proceeding:
-
-   ```bash
-   # Terminal live dashboard (ANSI TUI)
-   node {baseDir}/scripts/cli.ts monitor --run <runId>
-
-   # Localhost web dashboard (127.0.0.1 SSE + log drawer + proof viewer)
-   node {baseDir}/scripts/cli.ts monitor --web --run <runId>
-   ```
-
    (`monitor.auto_launch` stays `"none"` by default; only when explicitly set to
    `"web"` in config does `init-run` launch a detached `127.0.0.1` dashboard,
    stoppable later with `monitor --stop`. See `references/config-schema.md` for
@@ -182,6 +191,12 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
    ```
 
    If `queue` is empty, jump straight to Phase 4 (`report --finalize`).
+
+   In `pr-only` and `autonomous`, discovery claims each repo for this run. A
+   repo another live writing run on this machine holds is skipped (its PRs are
+   `repo-busy`, and `--human` prints a `Busy:` line naming the run); tell the
+   user. `report --finalize` releases the claims; an abandoned run's lapse
+   after 2 hours idle. Never work around a busy repo.
 
    Priorities come from Renovate's update table (versions per package, row
    count for groups), with title and branch hints as fallback. Before
@@ -203,6 +218,24 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
   PRs of one repo together (for example in one shell loop), or merges will
   cascade lockfile conflicts and each PR's proof stops matching the base it
   will merge onto.
+- **Native Worker dispatch** (`orchestration.worker_dispatch`, default
+  `subagents`): invoking this skill is the user's explicit request to use
+  subagents for its native roles, so instructions that allow subagents only
+  when asked are satisfied. Give each PR a fresh Worker subagent and keep up
+  to `max_parallel_repos` of them running at once, one per repo (a batch of
+  up to 3 by default; start a repo's next PR as soon as its previous one is
+  finished). You prepare and rebase the worktree (Phase 3 step 1); the Worker
+  does step 2 there (research, migration, proof, commit, its emits) and
+  returns a short summary: track, edits yes/no, proof paths, any hold,
+  caveats. You keep every gate: `diff-scope`, the Blind Verifier (built from
+  the diff, never the Worker's summary), push, `ci-wait`, `safe-merge`,
+  comments and cleanup. While Workers run, carry other repos' PRs through
+  their gates. On
+  `CHANGES_REQUESTED` or red CI, send the findings to that PR's Worker (or a
+  new one given the worktree and findings). With `worker_dispatch: "inline"`,
+  or when the user says not to use subagents, or your host has none, do the
+  Worker's part yourself, one repo at a time, and say so in your final
+  message.
 
 ### Phase 3: Per-PR Execution Loop
 
@@ -233,8 +266,9 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
      body/release notes, repo `runtime_constraints` & `verify` config, worktree
      path, and `prs/<id>/` artifact paths (`research.md`, `assessment.md`,
      `proof/`).
-   - **Native harness (`harness: "native"`)**: dispatch via the host harness's
-     built-in subagent/delegation tool pointing at the ephemeral worktree.
+   - **Native harness (`harness: "native"`)**: dispatch a Worker subagent via
+     the host's subagent/delegation tool, pointing at the ephemeral worktree
+     (Phase 2), or do the work yourself when `worker_dispatch` is `inline`.
    - **External CLI harness (`codex`, `claude`, `pi`, `antigravity`)**: write
      the prompt file and invoke:
 
@@ -344,7 +378,7 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
      2. Poll SHA-pinned CI checks:
 
         ```bash
-        node {baseDir}/scripts/cli.ts ci-wait \
+        node {baseDir}/scripts/cli.ts ci-wait --run-dir <runDir> \
           --repo <repo> --pr <num> --expected-sha <currentHeadSha>
         ```
 

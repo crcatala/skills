@@ -6,11 +6,19 @@ import { fileURLToPath } from "node:url";
 import {
   getBoolFlag,
   getListFlag,
+  getMultiFlag,
   getStringFlag,
   parseArgs,
   UsageError,
 } from "./lib/args.ts";
-import { getConfigPath, getStateRoot, loadConfig } from "./lib/config.ts";
+import {
+  getConfigPath,
+  getStateRoot,
+  loadConfig,
+  parseConfigOverrides,
+  readJsonFile,
+  settableConfigKeys,
+} from "./lib/config.ts";
 import { detectRepoFromCwd, repoRootForTarget } from "./lib/git.ts";
 import { initRun } from "./lib/state.ts";
 import { cliCiWait } from "./commands/ci-wait.ts";
@@ -228,23 +236,31 @@ function printRootHelp(): void {
 async function cliConfig(argv: string[]): Promise<void> {
   const { positionals, flags } = parseArgs(argv, {
     booleanFlags: ["help", "all", "json", "plan-only", "dry-run"],
-    multiFlags: ["repos"],
+    multiFlags: ["repos", "set"],
     valueFlags: ["repo", "owner", "mode", "config"],
   });
   if (getBoolFlag(flags, "help")) {
     console.log(
       [
-        "Usage: cli.ts config [show|path|validate] [--repo <owner/repo>] [--config <path>]",
+        "Usage: cli.ts config [show|path|validate] [--repo <owner/repo>] [--config <path>] [--set <key=value> ...]",
         "       cli.ts config summary [--repo <o/r> | --repos <a,b> | --owner <owner> | --all]",
-        "                             [--mode <mode> | --plan-only | --dry-run] [--json] [--config <path>]",
+        "                             [--mode <mode> | --plan-only | --dry-run] [--set <key=value> ...] [--json] [--config <path>]",
+        "       cli.ts config keys",
         "",
         "summary: one screen describing what a run would do with these settings (mode and where it",
         "comes from, scope, open Renovate PRs, agents, verifier isolation, PR comments). Read-only.",
+        "--set: the same per-run overrides init-run takes, so the preview matches the run.",
+        "keys: every key --set accepts.",
       ].join("\n"),
     );
     return;
   }
   const sub = positionals[0] ?? "show";
+  if (sub === "keys") {
+    console.log(settableConfigKeys().join("\n"));
+    return;
+  }
+  const overrides = parseConfigOverrides(getMultiFlag(flags, "set"));
   if (sub === "path") {
     console.log(getStringFlag(flags, "config") ?? getConfigPath());
     return;
@@ -269,6 +285,7 @@ async function cliConfig(argv: string[]): Promise<void> {
       },
       mode,
       configPath: getStringFlag(flags, "config"),
+      overrides,
       repoRootFor: (repo) => repoRootForTarget(detected, repo),
     });
     console.log(getBoolFlag(flags, "json") ? JSON.stringify(summary, null, 2) : formatRunSummary(summary));
@@ -277,6 +294,7 @@ async function cliConfig(argv: string[]): Promise<void> {
   const repo = getStringFlag(flags, "repo") ?? detected?.repo;
   const resolved = loadConfig({
     configPath: getStringFlag(flags, "config"),
+    overrides,
     repo,
     // The cwd's repo-local file applies only when it belongs to the target repo.
     repoRoot: repoRootForTarget(detected, repo),
@@ -300,13 +318,20 @@ async function cliInitRun(argv: string[]): Promise<void> {
       "fresh-preflight",
       "help",
     ],
-    multiFlags: ["repos"],
+    multiFlags: ["repos", "set"],
     valueFlags: ["owner", "mode", "config", "state-root", "host-model", "host-effort"],
   });
   if (getBoolFlag(flags, "help")) {
     console.log(
       [
-        "Usage: cli.ts init-run [--repos <a,b>] [--owner <owner>] [--mode <plan-only|dry-run|pr-only|autonomous>] [--config <path>] [--state-root <path>] [--no-auto-launch] [--skip-preflight | --fresh-preflight] [--host-model <id>] [--host-effort <level>]",
+        "Usage: cli.ts init-run [--repos <a,b>] [--owner <owner>] [--mode <plan-only|dry-run|pr-only|autonomous>] [--set <key=value> ...] [--config <path>] [--state-root <path>] [--no-auto-launch] [--skip-preflight | --fresh-preflight] [--host-model <id>] [--host-effort <level>]",
+        "",
+        "Config: the global config is copied to <runDir>/config.json, and every later",
+        "command given --run-dir reads that copy, so edits to config.json (or another",
+        "session's) never change a run in progress. --set key=value (repeatable, e.g.",
+        "--set github.post_comments=all) applies to this run only and is recorded in",
+        "run.json; it can tighten safety settings but never loosen them. `config keys`",
+        "lists the keys. Never edit config.json to apply options for one run.",
         "",
         "Agent preflight (external harnesses only): free checks every run (CLI installed,",
         "signed in, model/effort valid where the CLI can list them), plus one tiny live",
@@ -332,12 +357,16 @@ async function cliInitRun(argv: string[]): Promise<void> {
       : (getStringFlag(flags, "mode") as ExecutionMode | undefined);
 
   const configPath = getStringFlag(flags, "config");
+  const configOverrides = parseConfigOverrides(getMultiFlag(flags, "set"));
   const cfg = loadConfig({
     configPath,
+    overrides: configOverrides,
     repo: detected?.repo,
     repoRoot: detected?.repoRoot,
     cliOverrides: modeFlag ? { mode: modeFlag } : undefined,
   });
+  const globalPath = configPath ?? getConfigPath();
+  const configSnapshot = existsSync(globalPath) ? readJsonFile(globalPath) : {};
 
   const repos = getListFlag(flags, "repos");
   const effectiveRepos =
@@ -388,6 +417,8 @@ async function cliInitRun(argv: string[]): Promise<void> {
     configSources: cfg.config_sources,
     keepRuns: cfg.monitor.keep_runs,
     agents: preflight.agents,
+    configSnapshot,
+    configOverrides,
   });
 
   const stateRootArg = explicitStateRoot
@@ -436,7 +467,30 @@ async function cliInitRun(argv: string[]): Promise<void> {
     if (launchRes.launchError) monitorInfo.launchError = launchRes.launchError;
   }
 
-  console.log(JSON.stringify({ runDir, meta, monitor: monitorInfo }, null, 2));
+  // Lead with what the agent must pass on: long JSON gets truncated
+  // (`| tail`), and the monitor commands were lost that way in a dogfood run.
+  const showUser = [
+    `Run ${meta.runId} (${meta.mode}) started. Results: ${runDir}`,
+    ...(monitorInfo.launched ? [`Web dashboard: ${monitorInfo.launched.url}`] : []),
+    "Watch it live (optional):",
+    `  ${tuiCommand}`,
+    `  ${webCommand}`,
+  ].join("\n");
+  console.log(
+    JSON.stringify(
+      {
+        runId: meta.runId,
+        runDir,
+        showUser,
+        instruction:
+          "Send `showUser` to the user verbatim now, before any other step.",
+        monitor: monitorInfo,
+        meta,
+      },
+      null,
+      2,
+    ),
+  );
 }
 
 async function main(): Promise<void> {

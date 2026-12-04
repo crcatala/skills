@@ -7,6 +7,7 @@ import {
   UsageError,
 } from "../lib/args.ts";
 import { loadConfig, shouldPostCommentForOutcome } from "../lib/config.ts";
+import { assertRepoLease } from "../lib/leases.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
 import { detectRepoFromCwd, repoRootForTarget } from "../lib/git.ts";
 import {
@@ -664,6 +665,7 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
   const detected = await detectRepoFromCwd(process.cwd());
   const cfg = loadConfig({
     configPath: getStringFlag(flags, "config"),
+    runDir,
     repo,
     repoRoot: repoRootForTarget(detected, repo),
     cliOverrides: {
@@ -683,6 +685,7 @@ export async function cliSafeMerge(argv: string[]): Promise<void> {
   const effectiveMode = modeFlag
     ? mostRestrictiveMode(meta.mode, modeFlag)
     : meta.mode;
+  assertRepoLease(runDir, repo, effectiveMode);
 
   const result = await runSafeMerge({
     repo,

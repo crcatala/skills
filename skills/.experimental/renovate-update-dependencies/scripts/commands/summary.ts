@@ -30,6 +30,8 @@ export interface RunSummary {
   merge: string;
   configPath: string;
   configFound: boolean;
+  /** `--set` overrides as `key=value`, for this run only. */
+  runOverrides: string[];
 }
 
 function tilde(path: string): string {
@@ -40,6 +42,26 @@ function tilde(path: string): string {
 function describeRole(role: AgentRoleConfig | undefined): string {
   if (!role || role.harness === "native") return "native (this agent)";
   return [role.harness, role.model ?? "harness default model", role.effort].filter(Boolean).join(" / ");
+}
+
+function describeWorker(cfg: ResolvedRepoConfig): string {
+  const n = cfg.orchestration.max_parallel_repos;
+  const role = cfg.agents.roles.worker;
+  if (role && role.harness !== "native") {
+    return `${describeRole(role)}; up to ${n} repo${n === 1 ? "" : "s"} at a time, one PR per repo`;
+  }
+  return cfg.orchestration.worker_dispatch === "inline"
+    ? "native, inline: this agent does the work itself, one repo at a time"
+    : `native subagents: one per PR, up to ${n} at a time (one per repo)`;
+}
+
+/** `{github:{post_comments:"all"}}` → `["github.post_comments=all"]`. */
+export function flattenOverrides(obj: Record<string, unknown>, prefix = ""): string[] {
+  return Object.entries(obj).flatMap(([k, v]) =>
+    v !== null && typeof v === "object" && !Array.isArray(v)
+      ? flattenOverrides(v as Record<string, unknown>, `${prefix}${k}.`)
+      : [`${prefix}${k}=${typeof v === "string" ? v : JSON.stringify(v)}`],
+  );
 }
 
 function describeIsolation(cfg: ResolvedRepoConfig): string {
@@ -88,6 +110,8 @@ export async function buildRunSummary(options: {
   scope: SummaryScopeInput;
   mode?: ExecutionMode;
   configPath?: string;
+  /** `--set` overrides (nested), as init-run would apply them. */
+  overrides?: Record<string, unknown>;
   /** The checkout's repo-local config root for a target repo (only the cwd's own repo has one). */
   repoRootFor?: (repo: string) => string | undefined;
   runner?: CommandRunner;
@@ -104,6 +128,7 @@ export async function buildRunSummary(options: {
   const cfgFor = (repo: string | undefined) =>
     loadConfig({
       configPath: options.configPath,
+      overrides: options.overrides,
       env: options.env,
       repo,
       repoRoot: repo ? options.repoRootFor?.(repo) : undefined,
@@ -166,7 +191,7 @@ export async function buildRunSummary(options: {
     scope: { kind, label, repos, ...(owner ? { owner } : {}) },
     openRenovatePrs,
     agents: {
-      worker: describeRole(cfg.agents.roles.worker),
+      worker: describeWorker(cfg),
       verifier: describeRole(cfg.agents.roles.verifier),
       triage: describeRole(cfg.agents.roles.triage),
     },
@@ -175,6 +200,7 @@ export async function buildRunSummary(options: {
     merge: `${perRepo(describeMerge)}${ownerNote}`,
     configPath: tilde(configPath),
     configFound: existsSync(configPath),
+    runOverrides: flattenOverrides(options.overrides ?? {}),
   };
 }
 
@@ -200,5 +226,8 @@ export function formatRunSummary(s: RunSummary): string {
     `  Comments:  ${s.comments}`,
     `  Merge:     ${s.merge}`,
     `  Config:    ${s.configPath}${s.configFound ? "" : " (not found; built-in defaults)"}`,
+    ...(s.runOverrides.length > 0
+      ? [`  This run:  ${s.runOverrides.join(", ")} (--set; config file unchanged)`]
+      : []),
   ].join("\n");
 }

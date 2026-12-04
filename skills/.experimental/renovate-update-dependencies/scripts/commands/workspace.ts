@@ -18,6 +18,7 @@ import {
   repoRootForTarget,
 } from "../lib/git.ts";
 import { countPriorNonRenovateCommits } from "../lib/github.ts";
+import { assertRepoLease } from "../lib/leases.ts";
 import { readPrState, readRunMeta, upsertPrState } from "../lib/state.ts";
 import type { ExecutionMode } from "../lib/types.ts";
 import { mostRestrictiveMode } from "./safe-merge.ts";
@@ -84,6 +85,9 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
           "workspace prepare requires --repo, --run-id, --pr, and --head-ref",
         );
       }
+      // A repo another live writing run holds is off limits (see leases.ts).
+      const prepareMeta = runDir ? readRunMeta(runDir) : null;
+      if (runDir && prepareMeta) assertRepoLease(runDir, repo, prepareMeta.mode);
       const result = await prepareWorktree(repo, {
         cacheRoot,
         runId,
@@ -263,6 +267,7 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
         return;
       }
 
+      assertRepoLease(runDir, repo, effectiveMode);
       const pushed = await pushWorktreeBranch(worktreeDir, headRef, {
         forceWithLease: getBoolFlag(flags, "force-with-lease") ?? false,
       });
@@ -307,6 +312,7 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
       const detected = await detectRepoFromCwd(process.cwd());
       const cfg = loadConfig({
         configPath: getStringFlag(flags, "config"),
+        runDir,
         repo,
         repoRoot: repo ? repoRootForTarget(detected, repo) : undefined,
       });

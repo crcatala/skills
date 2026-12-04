@@ -47,6 +47,38 @@ describe("cli.ts", () => {
     assert.match(res.stdout, /safe-merge/);
   });
 
+  test("init-run --set applies to the run only and leads with what to show the user", () => {
+    const tmp = mkTemp();
+    const env = isolatedEnv(tmp);
+    const cfgDir = join(tmp, "cfg", "renovate-update-dependencies");
+    mkdirSync(cfgDir, { recursive: true });
+    const globalPath = join(cfgDir, "config.json");
+    const globalText = `${JSON.stringify({ github: { post_comments: "never" } })}\n`;
+    writeFileSync(globalPath, globalText);
+
+    const init = runCli(
+      ["init-run", "--mode", "dry-run", "--repos", "acme/app", "--set", "github.post_comments=all", "--set", "github.attach_screenshots=true"],
+      env,
+    );
+    assert.equal(init.status, 0, init.stderr);
+    const out = JSON.parse(init.stdout) as { runId: string; runDir: string; showUser: string; meta: { configOverrides: unknown } };
+    assert.deepEqual(Object.keys(out).slice(0, 3), ["runId", "runDir", "showUser"]);
+    assert.match(out.showUser, /monitor --run /);
+    assert.match(out.showUser, /monitor --web --run /);
+    assert.deepEqual(out.meta.configOverrides, { github: { post_comments: "all", attach_screenshots: true } });
+    // The operator's file is untouched; the run has its own copy.
+    assert.equal(readFileSync(globalPath, "utf8"), globalText);
+    assert.deepEqual(JSON.parse(readFileSync(join(out.runDir, "config.json"), "utf8")), { github: { post_comments: "never" } });
+
+    const preview = runCli(["config", "summary", "--repo", "acme/app", "--set", "github.post_comments=all"], env);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stdout, /This run:\s+github\.post_comments=all/);
+
+    const loosen = runCli(["init-run", "--mode", "dry-run", "--repos", "acme/app", "--set", "policy.ignore_scripts=false"], env);
+    assert.equal(loosen.status, 1);
+    assert.match(loosen.stderr, /only tighten/);
+  });
+
   test("validates config, initializes a run, and emits PR state + hold marker", () => {
     const tmp = mkTemp();
     const env = {

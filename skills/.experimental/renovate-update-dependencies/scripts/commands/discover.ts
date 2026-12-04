@@ -7,8 +7,10 @@ import {
   listOwnerRepos,
   type ResolvedActionTimestamp,
 } from "../lib/github.ts";
+import { claimRepoLease, stateRootForRunDir, writesToGitHub } from "../lib/leases.ts";
 import {
   readPrState,
+  readRunMeta,
   upsertPrState,
   writeDiscoveryResult,
 } from "../lib/state.ts";
@@ -69,6 +71,7 @@ export async function runDiscover(
   const baseRepo = options.repo ?? detected?.repo;
   const baseConfig = loadConfig({
     configPath: options.configPath,
+    runDir: options.runDir,
     repo: baseRepo,
     repoRoot: repoRootForTarget(detected, baseRepo),
     env,
@@ -121,6 +124,7 @@ export async function runDiscover(
     async (repo): Promise<DiscoveredRepoSummary> => {
       const repoCfg = loadConfig({
         configPath: options.configPath,
+        runDir: options.runDir,
         repo,
         repoRoot: detected?.repo === repo ? detected.repoRoot : undefined,
         env,
@@ -163,6 +167,28 @@ export async function runDiscover(
     },
   );
 
+  // A run that writes to GitHub claims each repo; a repo another live writing
+  // run holds is skipped (its PRs become `repo-busy`), the rest go ahead.
+  const meta = options.runDir ? readRunMeta(options.runDir) : null;
+  const leaseRoot = options.runDir ? stateRootForRunDir(options.runDir) : undefined;
+  if (meta && leaseRoot && writesToGitHub(meta.mode)) {
+    for (const summary of repoSummaries) {
+      if (summary.error || summary.prs.length === 0) continue;
+      const claim = claimRepoLease({
+        stateRoot: leaseRoot,
+        repo: summary.repo,
+        runId: meta.runId,
+        mode: meta.mode,
+        now,
+      });
+      if (claim.ok) continue;
+      summary.busy = { runId: claim.holder.runId, mode: claim.holder.mode, idleMinutes: claim.idleMinutes };
+      for (const pr of summary.prs) {
+        if (pr.skipReason === null) pr.skipReason = "repo-busy";
+      }
+    }
+  }
+
   const allPrs = repoSummaries.flatMap((r) => r.prs);
   const queue = allPrs
     .filter((pr) => pr.skipReason === null)
@@ -189,6 +215,7 @@ export async function runDiscover(
       skippedAlreadyHeld: allPrs.filter((p) => p.skipReason === "already-held").length,
       skippedAutomergeGreen: allPrs.filter((p) => p.skipReason === "automerge-green")
         .length,
+      skippedRepoBusy: allPrs.filter((p) => p.skipReason === "repo-busy").length,
       osvCount: allPrs.filter((p) => p.isOsv).length,
       unrecognizedBodies: allPrs.filter((p) => p.bodyFormat === "unrecognized").length,
     },
@@ -253,8 +280,13 @@ export function formatDiscoverHuman(result: DiscoverResult): string {
       .join("; ");
     lines.push(`Red default branch(es): ${red}`);
   }
+  for (const r of result.repos.filter((repo) => repo.busy)) {
+    lines.push(
+      `Busy: ${r.repo} is held by run ${r.busy!.runId} (${r.busy!.mode}, active ${r.busy!.idleMinutes} min ago); its PRs are skipped as repo-busy.`,
+    );
+  }
   lines.push(
-    `Skipped: cooldown=${t.skippedCooldown}, action-age=${t.skippedActionAge}, already-held=${t.skippedAlreadyHeld}, automerge-green=${t.skippedAutomergeGreen}`,
+    `Skipped: cooldown=${t.skippedCooldown}, action-age=${t.skippedActionAge}, already-held=${t.skippedAlreadyHeld}, automerge-green=${t.skippedAutomergeGreen}, repo-busy=${t.skippedRepoBusy ?? 0}`,
   );
   const unrecognized = result.repos
     .flatMap((r) => r.prs)

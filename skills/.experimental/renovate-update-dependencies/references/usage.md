@@ -36,6 +36,11 @@ Usual progression: plan-only, then dry-run, then pr-only, then autonomous.
   until Renovate pushes again).
 - `--ignore-cooldown`: skip the release-age and pinned-Action-age waits
   (default: honour them).
+- `--set key=value` (repeatable): a setting for this run only, e.g.
+  `--set github.post_comments=all`. Saying it in words works too ("post
+  comments on all, attach screenshots"); the agent turns it into `--set` and
+  never edits your config file. It can tighten safety settings, never loosen
+  them.
 - Free text after the flags is passed on as instructions, e.g. "skip #74" or
   "focus on runtime bumps".
 
@@ -54,7 +59,8 @@ Usual progression: plan-only, then dry-run, then pr-only, then autonomous.
 | `policy.merge_strategy` | `squash` | `merge` or `rebase` |
 | `policy.forbid_paths` | `.github/workflows/**` | add paths the agent must never edit |
 | `orchestration.max_review_rounds` / `max_ci_retries` | `2` / `3` | raise for hard migrations |
-| `orchestration.max_parallel_repos` | `3` | lower to save tokens |
+| `orchestration.max_parallel_repos` | `3` | lower to save tokens (also the number of Worker subagents at once) |
+| `orchestration.worker_dispatch` | `subagents` | `inline`: the agent works each PR itself, one repo at a time |
 | `repos.<owner/repo>.verify` | none | test commands, start command, URL and smoke flows for browser proof |
 
 ## Outside a run
@@ -63,6 +69,10 @@ Usual progression: plan-only, then dry-run, then pr-only, then autonomous.
   what a run would do with your settings.
 - `node {baseDir}/scripts/cli.ts config show --repo owner/repo`: every
   effective setting for a repo.
+- `node {baseDir}/scripts/cli.ts config keys`: the keys `--set` accepts.
+- Several sessions can run at once on different repos. Two writing runs
+  (`pr-only`/`autonomous`) never work the same repo together: the second skips
+  it as `repo-busy`.
 - `node {baseDir}/scripts/cli.ts monitor` (or `--web`): follow a live run or
   browse past runs.
 - Results: `~/.local/state/renovate-update-dependencies/runs/<id>/report.md`

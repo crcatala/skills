@@ -56,11 +56,7 @@ export interface FileLockOptions {
  * Cross-process advisory lock using atomic `O_CREAT | O_EXCL` (`wx`) lockfile
  * creation. Recovers stale locks left by crashed processes (dead PID or age > staleMs).
  */
-export function withFileLock<T>(
-  lockPath: string,
-  fn: () => T,
-  options: FileLockOptions = {},
-): T {
+function acquireFileLock(lockPath: string, options: FileLockOptions = {}): () => void {
   const timeoutMs = options.timeoutMs ?? 10_000;
   const staleMs = options.staleMs ?? 30_000;
   const retryDelayMs = options.retryDelayMs ?? 15;
@@ -129,14 +125,42 @@ export function withFileLock<T>(
     }
   }
 
-  try {
-    return fn();
-  } finally {
+  return () => {
     try {
       unlinkSync(lockPath);
     } catch {
       // Best-effort unlock.
     }
+  };
+}
+
+export function withFileLock<T>(
+  lockPath: string,
+  fn: () => T,
+  options: FileLockOptions = {},
+): T {
+  const release = acquireFileLock(lockPath, options);
+  try {
+    return fn();
+  } finally {
+    release();
+  }
+}
+
+/**
+ * `withFileLock` for async work, such as a git fetch. Waiting blocks this
+ * process (it has nothing else to do); pass a `staleMs` longer than the work.
+ */
+export async function withFileLockAsync<T>(
+  lockPath: string,
+  fn: () => Promise<T>,
+  options: FileLockOptions = {},
+): Promise<T> {
+  const release = acquireFileLock(lockPath, { retryDelayMs: 200, ...options });
+  try {
+    return await fn();
+  } finally {
+    release();
   }
 }
 
@@ -227,6 +251,10 @@ export function initRun(options: {
   configSources: string[];
   keepRuns: number;
   agents?: RunMeta["agents"];
+  /** Raw global config at start; written to `<runDir>/config.json` for every later command. */
+  configSnapshot?: Record<string, unknown>;
+  /** `--set` overrides for this run only. */
+  configOverrides?: Record<string, unknown>;
   runId?: string;
   now?: Date;
 }): { runDir: string; meta: RunMeta } {
@@ -245,9 +273,15 @@ export function initRun(options: {
     },
     stateDir: dir,
     configSources: [...options.configSources],
+    ...(options.configOverrides && Object.keys(options.configOverrides).length > 0
+      ? { configOverrides: options.configOverrides }
+      : {}),
     ...(options.agents ? { agents: options.agents } : {}),
   };
 
+  if (options.configSnapshot) {
+    writeJsonAtomic(join(dir, "config.json"), options.configSnapshot);
+  }
   writeJsonAtomic(join(dir, "run.json"), meta);
   appendEvent(dir, {
     ts: now.toISOString(),
