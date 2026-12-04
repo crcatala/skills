@@ -5,6 +5,7 @@ import { formatAgentLabel } from "../lib/harnesses.ts";
 import { formatUnrecognizedBodies } from "./discover.ts";
 import { collectHostStats, mergeStats } from "../lib/session-stats.ts";
 import { releaseRunLeases, stateRootForRunDir } from "../lib/leases.ts";
+import { formatSkillBuild } from "../lib/skill-build.ts";
 import {
   finishRun,
   listPrStates,
@@ -699,6 +700,11 @@ export function renderReportMarkdown(
     lines.push(">");
     lines.push(`> **Usage:** ${usageLine}`);
   }
+  const skillLine = formatSkillBuild(meta?.skill);
+  if (skillLine) {
+    lines.push(">");
+    lines.push(`> **Skill:** ${skillLine}`);
+  }
   lines.push("");
 
   const held = entries.filter((e) => e.state.phase === "held");
@@ -1315,6 +1321,7 @@ export function renderReportHtml(
     <div class="meta">Mode: <code>${escapeHtml(meta?.mode ?? "unknown")}</code> · ${escapeHtml(scoreboard)}</div>
     ${formatRunAgents(meta) ? `<div class="meta">Agents: ${escapeHtml(formatRunAgents(meta) ?? "")}</div>` : ""}
     ${formatRunUsageSummary(meta) ? `<div class="meta">Usage: ${escapeHtml(formatRunUsageSummary(meta) ?? "")}</div>` : ""}
+    ${meta?.skill ? `<div class="meta">Skill: ${escapeHtml(formatSkillBuild(meta.skill) ?? "")}</div>` : ""}
     <section class="scoreboard" aria-label="Run scoreboard">
       <div class="stat"><span class="val">${counts.mergedTotal}</span><span class="lbl">Merged (${counts.mergedClean} clean, ${counts.migratedMerged} migrated)</span></div>
       ${counts.dryRunVerified > 0 ? `<div class="stat"><span class="val">${counts.dryRunVerified}</span><span class="lbl">Dry-Run Verified</span></div>` : ""}

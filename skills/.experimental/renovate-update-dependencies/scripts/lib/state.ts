@@ -265,6 +265,7 @@ export function initRun(options: {
   configSnapshot?: Record<string, unknown>;
   /** `--set` overrides for this run only. */
   configOverrides?: Record<string, unknown>;
+  skill?: RunMeta["skill"];
   runId?: string;
   now?: Date;
 }): { runDir: string; meta: RunMeta } {
@@ -286,6 +287,7 @@ export function initRun(options: {
     ...(options.configOverrides && Object.keys(options.configOverrides).length > 0
       ? { configOverrides: options.configOverrides }
       : {}),
+    ...(options.skill ? { skill: options.skill } : {}),
     ...(options.agents ? { agents: options.agents } : {}),
   };
 

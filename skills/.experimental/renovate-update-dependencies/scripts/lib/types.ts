@@ -388,6 +388,8 @@ export interface RunMeta {
    * snapshot (`<runDir>/config.json`), never the live global file.
    */
   configOverrides?: Record<string, unknown>;
+  /** Which copy of the skill created the run (content hash + resolved path). */
+  skill?: { id: string; path: string; files: number };
   /** Agent role settings in effect for this run (absent on runs created before this field existed). */
   agents?: Partial<Record<SpawnRole, RunAgentRecord>>;
   /** Session stats, written by `report --finalize`. */

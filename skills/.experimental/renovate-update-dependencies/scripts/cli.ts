@@ -33,6 +33,7 @@ import { buildRunSummary, formatRunSummary } from "./commands/summary.ts";
 import { detectHostAgent } from "./lib/host.ts";
 import { preflightRunAgents } from "./lib/preflight.ts";
 import { cliWorkspace } from "./commands/workspace.ts";
+import { formatSkillBuild, tryComputeSkillBuild } from "./lib/skill-build.ts";
 import type { ExecutionMode } from "./lib/types.ts";
 
 const CLI_SCRIPT_PATH = fileURLToPath(import.meta.url);
@@ -227,6 +228,7 @@ function printRootHelp(): void {
       "  comment      Post or preview the scrubbed review comment for a held/merged PR",
       "  report       Render executive report.md and offline self-contained report.html",
       "  monitor      Live ANSI TUI or localhost (--web) SSE dashboard for runs",
+      "  version      Print this copy's build id (content hash) to compare installs",
       "",
       "Run `node scripts/cli.ts <command> --help` for command-specific options.",
     ].join("\n"),
@@ -432,6 +434,7 @@ async function cliInitRun(argv: string[]): Promise<void> {
     agents: preflight.agents,
     configSnapshot,
     configOverrides,
+    skill: tryComputeSkillBuild(),
   });
 
   const stateRootArg = explicitStateRoot
@@ -484,6 +487,7 @@ async function cliInitRun(argv: string[]): Promise<void> {
   // (`| tail`), and the monitor commands were lost that way in a dogfood run.
   const showUser = [
     `Run ${meta.runId} (${meta.mode}) started. Results: ${runDir}`,
+    ...(meta.skill ? [`Skill ${formatSkillBuild(meta.skill)}`] : []),
     ...(monitorInfo.launched ? [`Web dashboard: ${monitorInfo.launched.url}`] : []),
     "Watch it live (optional):",
     `  ${tuiCommand}`,
@@ -504,6 +508,33 @@ async function cliInitRun(argv: string[]): Promise<void> {
       2,
     ),
   );
+}
+
+function cliVersion(argv: string[]): void {
+  const { flags } = parseArgs(argv, { booleanFlags: ["help", "json"] });
+  if (getBoolFlag(flags, "help")) {
+    console.log(
+      [
+        "Usage: cli.ts version [--json]",
+        "",
+        "Prints the build id: a hash of SKILL.md, references/ and scripts/ in this copy of the",
+        "skill. Run it from the installed copy and from the source checkout; different ids mean",
+        "the install is stale (reinstall it). Every run records the id in run.json and its report.",
+      ].join("\n"),
+    );
+    return;
+  }
+  const build = tryComputeSkillBuild();
+  if (!build) {
+    console.error("error: could not read the skill's files to compute a build id");
+    process.exitCode = 1;
+    return;
+  }
+  if (getBoolFlag(flags, "json")) {
+    console.log(JSON.stringify(build, null, 2));
+  } else {
+    console.log(`renovate-update-dependencies ${formatSkillBuild(build)} · ${build.files} files`);
+  }
 }
 
 async function main(): Promise<void> {
@@ -546,6 +577,9 @@ async function main(): Promise<void> {
       return;
     case "monitor":
       await cliMonitor(rest);
+      return;
+    case "version":
+      cliVersion(rest);
       return;
     default:
       console.error(`Unknown command: ${command}`);
