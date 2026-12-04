@@ -9,7 +9,8 @@ import {
   renovateVersionFromBody,
   versionCore,
 } from "../scripts/lib/github.ts";
-import type { DiscoverResult, DiscoveredPr } from "../scripts/lib/types.ts";
+import { describeDependency } from "../scripts/commands/report.ts";
+import type { DiscoverResult, DiscoveredPr, PrStateRecord } from "../scripts/lib/types.ts";
 
 // Real Renovate bodies (trimmed after the table, debug comment kept). When
 // Renovate changes its format, add the new body here rather than editing these.
@@ -91,6 +92,7 @@ describe("Renovate update table", () => {
     assert.deepEqual(versionCore('"2.21.2"'), [2, 21]);
     assert.deepEqual(versionCore("'~> 4.2'"), [4, 2]);
     assert.deepEqual(versionCore('"~> 4.0", ">= 4.0.1"'), [4, 0]);
+    assert.equal(versionCore("<3,>=2.28"), null);
     assert.equal(versionCore("abc1234"), null);
     assert.equal(versionCore("1a2b3c4"), null);
     assert.equal(versionCore(undefined), null);
@@ -212,6 +214,31 @@ describe("classifyPr with real Renovate bodies", () => {
       grouped?.map((r) => r.package),
       ["bootsnap", "brakeman", "puma", "rails", "solid_queue"],
     );
+
+    // Compound quoted Bundler constraints stay balanced in both parser and report display.
+    const compoundBody =
+      '| Package | Change |\n|---|---|\n| [foo](https://example.com/foo) | `"~> 4.0", ">= 4.0.1"` → `"~> 5.0", ">= 5.0.1"` |\n';
+    const compoundRows = parseRenovateUpdateTable(compoundBody);
+    assert.deepEqual(compoundRows, [
+      { package: "foo", from: '"~> 4.0", ">= 4.0.1"', to: '"~> 5.0", ">= 5.0.1"' },
+    ]);
+    const cCompound = classify("chore(deps): update dependency foo to v5", "renovate/foo-5.x", compoundBody);
+    assert.equal(cCompound.bodyFormat, "table");
+    assert.equal(cCompound.isMajor, true);
+    const label = describeDependency(
+      { title: "chore(deps): update dependency foo to v5" } as PrStateRecord,
+      { updates: compoundRows } as DiscoveredPr,
+    );
+    assert.deepEqual(label, {
+      name: "foo",
+      from: '"~> 4.0", ">= 4.0.1"',
+      to: '"~> 5.0", ">= 5.0.1"',
+    });
+    const singleLabel = describeDependency(
+      { title: "chore(deps): update dependency js_from_routes to v5" } as PrStateRecord,
+      { updates: [{ package: "js_from_routes", from: '"~> 4.0"', to: '"~> 5.0"' }] } as DiscoveredPr,
+    );
+    assert.deepEqual(singleLabel, { name: "js_from_routes", from: "4.0", to: "5.0" });
   });
 
   test("grouped ecosystem PRs do not classify as runtime (D55)", () => {
@@ -246,6 +273,18 @@ describe("classifyPr with real Renovate bodies", () => {
     );
     assert.equal(rubyRuntime.isRuntime, true);
     assert.equal(rubyRuntime.priority, "runtime");
+
+    // Registry-prefixed official runtime images stay runtime too.
+    for (const image of ["public.ecr.aws/docker/library/node", "docker.io/node"]) {
+      const regNode = classify(
+        "chore(deps): update node.js to v24",
+        "renovate/node-24.x",
+        `| Package | Change |\n|---|---|\n| ${image} | \`22-slim\` → \`24-slim\` |\n`,
+      );
+      assert.equal(regNode.bodyFormat, "table");
+      assert.equal(regNode.isRuntime, true, image);
+      assert.equal(regNode.priority, "runtime", image);
+    }
   });
 
   test("an unrecognized body falls back to title/branch hints and says so", () => {

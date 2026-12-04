@@ -285,7 +285,7 @@ export function parseRenovateUpdateTable(body: string): RenovateUpdateRow[] | nu
       const change = cells[changeCol] ?? "";
       const ticks = [...change.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim());
       const unquote = (v: string | undefined): string | undefined =>
-        v?.trim().replace(/^(["'])(.*)\1$/, "$2").trim();
+        v?.trim().replace(/^"([^"]+)"$|^'([^']+)'$/, "$1$2").trim();
       const [rawFrom, rawTo] =
         ticks.length >= 2
           ? ticks
@@ -316,10 +316,15 @@ export function parseRenovateUpdateTable(body: string): RenovateUpdateRow[] | nu
  * alternative counts, since that is the one the update adds.
  */
 export function versionCore(raw: string | undefined): [number, number | undefined] | null {
-  const last = ((raw ?? "").split("||").at(-1) ?? "").trim().replace(/^["']+|["']+$/g, "");
+  const trimmed = ((raw ?? "").split("||").at(-1) ?? "").trim();
+  // Quoted Bundler constraints (`"~> 4.0"`, `"2.21.2"`, `"~> 4.0", ">= 4.0.1"`):
+  // extract the first quoted segment so unquoted PEP 440 comma ranges like
+  // `<3,>=2.28` are not misread as their upper bound.
+  const quoted = /^"([^"]+)"(?:\s*,\s*".*")?$|^'([^']+)'(?:\s*,\s*'.*')?$/.exec(trimmed);
+  const candidate = quoted ? (quoted[1] ?? quoted[2] ?? "") : trimmed;
   const m =
-    /^[\s^~=<>!v]*(\d+)(?:\.(\d+|[x*]))?(?:\.(?:\d+|[x*]))*(?:[-+][\w.-]*)?(?:["']?[\s,].*)?$/i.exec(
-      last,
+    /^[\s^~=<>!v]*(\d+)(?:\.(\d+|[x*]))?(?:\.(?:\d+|[x*]))*(?:[-+][\w.-]*)?(?:\s.*)?$/i.exec(
+      candidate,
     );
   if (!m) return null;
   return [Number(m[1]), m[2] === undefined || !/^\d+$/.test(m[2]) ? undefined : Number(m[2])];
@@ -445,7 +450,8 @@ export function classifyPr(input: {
     `\\b(?:update|bump|upgrade)\\s+(?:dependency\\s+)?${runtimeNamePattern}(?![@/._a-z0-9-])${runtimeEcosystemNounNeg}`,
     "i",
   );
-  const runtimePackageRe = new RegExp(`^${runtimeNamePattern}$`, "i");
+  const runtimePackageRe =
+    /(?:^|\/)(?:ruby|node\.?js|node|python|golang|go|rust|typescript)$/i;
   const hasRuntimeTablePackage =
     bodyFormat === "table" && updates
       ? updates.some((u) => runtimePackageRe.test(u.package.trim()))

@@ -266,11 +266,13 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
    Verifier cover those commits too (`priorCommits` says how many). If `rebase` returns `status: "conflict"`, hand the
    conflict file list to the Worker—do not hold solely for a resolvable rebase
    conflict. The Worker resolves only the conflict inside Renovate's commit
-   (keeping its message), puts any fix in its own commit on top, then runs
-   `workspace rebase` again to record the new `diffBaseSha`.
+   (continuing with `git -c core.hooksPath=/dev/null rebase --continue` so user
+   hooks don't rewrite Renovate's commit message), puts any fix in its own
+   commit on top, then runs `workspace rebase` again to record the new
+   `diffBaseSha`.
    If the target branch moves while a PR is in progress (another PR merged),
    run `workspace rebase` again too. It finds Renovate's rebased commit by
-   author, date and message and puts the diff base on it, so every commit
+   author, date and subject and puts the diff base on it, so every commit
    above it is diffed (`ownCommits` says how many); use the new `diffBaseSha`
    for `diff-scope`. It refuses if Renovate's commits now change files they
    didn't before, and if Renovate's commit is gone it diffs from the target

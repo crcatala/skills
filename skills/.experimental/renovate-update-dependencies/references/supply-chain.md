@@ -32,17 +32,24 @@ Rules:
    - **Resolved lockfile gap**: `renovate/stability-days` only checks versions
      listed in Renovate's PR update table. On grouped PRs, unpinned ranges
      (e.g. `bundle lock`), and `lockFileMaintenance`, the lockfile can still
-     resolve newer or transitive releases inside the repo's cooldown window
-     (typically 7 days, or `minimumReleaseAge` in Renovate config) while
-     `renovate/stability-days` is green.
-   - For **non-security PRs** (unless `--ignore-cooldown` is set), Workers must
-     check registry publish dates for every changed version in the lockfile and
-     record them in `prs/<id>/proof/supply-chain.txt`. If any resolved version
-     is younger than the cooldown, **hold** the PR under boundary 3 (naming the
-     unaged package(s) and when they age out); do not hand-pin or roll back
-     individual packages on Renovate's branch to work around the cooldown.
-   - **Security-alert (`[security]` / OSV) PRs** are intentionally exempt from
-     release-age cooldown so vulnerability fixes are not delayed by a week.
+     resolve newer or transitive releases inside the repo's configured
+     `minimumReleaseAge` / `stabilityDays` window (including inherited Renovate
+     presets) while `renovate/stability-days` is green.
+   - When the repo configures `minimumReleaseAge` or `stabilityDays` (and
+     `--ignore-cooldown` is not set), Workers must check registry publish dates
+     for every changed version in the lockfile and record them in
+     `prs/<id>/proof/supply-chain.txt` — and re-check (or lock with
+     `--before=<cutoff>` where supported) whenever a rebase conflict or
+     migration regenerates the lockfile before handoff. Skip this lockfile-age
+     hold when the repo configures neither setting. If any resolved version is
+     younger than the repo's configured threshold, **hold** the PR under
+     boundary 3 (naming the unaged package(s) and when they age out); do not
+     hand-pin or roll back individual packages on Renovate's branch to work
+     around the cooldown.
+   - **Security-alert (`[security]` / OSV) PRs** are exempt from this Worker
+     resolved-lockfile age check so vulnerability fixes are not delayed by the
+     cooldown (the `discover`/`ci-wait`/`safe-merge` `renovate/stability-days`
+     gate itself still applies whenever Renovate emits it).
 2. **SHA-pinned GitHub Actions (`policy.verify_pinned_action_age`)**:
    - Renovate's `timestamp-optional` skips cooldown gates for SHA-pinned
      Actions, so `discover` and `safe-merge` check every PR's changed workflow
