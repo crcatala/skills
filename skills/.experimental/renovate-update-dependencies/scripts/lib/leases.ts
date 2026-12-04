@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { readRunMeta, runDirPath, withFileLock, writeJsonAtomic } from "./state.ts";
 import type { ExecutionMode, RunMeta } from "./types.ts";
 
@@ -45,7 +45,7 @@ function leasePath(stateRoot: string, repo: string): string {
 
 /** `<stateRoot>/runs/<runId>` → `<stateRoot>`; undefined for any other layout. */
 export function stateRootForRunDir(runDir: string): string | undefined {
-  const parent = dirname(runDir);
+  const parent = dirname(resolve(runDir));
   return basename(parent) === "runs" ? dirname(parent) : undefined;
 }
 
@@ -122,7 +122,7 @@ export function assertRepoLease(runDir: string, repo: string, mode: ExecutionMod
   if (!writesToGitHub(mode)) return;
   const stateRoot = stateRootForRunDir(runDir);
   if (!stateRoot) return;
-  const claim = claimRepoLease({ stateRoot, repo, runId: basename(runDir), mode });
+  const claim = claimRepoLease({ stateRoot, repo, runId: basename(resolve(runDir)), mode });
   if (!claim.ok) throw new Error(repoBusyMessage(repo, claim));
 }
 

@@ -21,7 +21,9 @@ with a crisp Decision Brief only when a real Hold boundary is crossed.
    **Install before running any project tool**, and run tools so a missing one
    fails instead of being downloaded: `npm run <script>`, `npx --no <tool>`,
    or `npm_config_yes=false` in the environment (spawned harnesses get it
-   already). A bare `npx <tool>` in a worktree without `node_modules` fetches
+   already). The same goes for `pnpm dlx`, `yarn dlx` and `bunx`: use them
+   only for a tool the upstream docs name (an official codemod), with its full
+   scoped package name and a version. A bare `npx <tool>` in a worktree without `node_modules` fetches
    and runs whatever npm package has that name, which may be unrelated to the
    project's tool (`npx biome` is not `@biomejs/biome`). If that happens, stop,
    say so in `research.md`, and install properly before going on.

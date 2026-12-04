@@ -9,6 +9,7 @@ import {
   applyConfigOverrides,
   createDefaultConfig,
   loadConfig,
+  overriddenRepoKeys,
   parseConfigOverrides,
   REPO_CONFIG_FILENAME,
   settableConfigKeys,
@@ -20,7 +21,7 @@ import {
   releaseRunLeases,
   stateRootForRunDir,
 } from "../scripts/lib/leases.ts";
-import { finishRun, initRun } from "../scripts/lib/state.ts";
+import { finishRun, initRun, withFileLock } from "../scripts/lib/state.ts";
 
 const tempDirs: string[] = [];
 const mkTemp = (): string => {
@@ -78,6 +79,44 @@ describe("--set overrides", () => {
       () => applyConfigOverrides(base, parseConfigOverrides(["policy.min_action_age_days=1"])),
       /min_action_age_days/,
     );
+  });
+
+  test("merge-policy and scope guards can only tighten too", () => {
+    const base = createDefaultConfig();
+    base.policy.auto_merge_source_migrations = false;
+    base.policy.bias = "conservative";
+    base.scope.include_repos = ["acme/a", "acme/b"];
+    base.scope.exclude_repos = ["acme/secret"];
+    for (const set of [
+      "policy.auto_merge_source_migrations=true",
+      "policy.bias=upgrade",
+      "scope.include_repos=[]",
+      'scope.include_repos=["acme/a","acme/c"]',
+    ]) {
+      assert.throws(() => applyConfigOverrides(base, parseConfigOverrides([set])), /only tighten/, set);
+    }
+    const next = applyConfigOverrides(
+      base,
+      parseConfigOverrides(['scope.exclude_repos=["acme/other"]', 'scope.include_repos=["acme/a"]', "policy.merge_strategy=rebase"]),
+    );
+    assert.deepEqual(next.scope.exclude_repos, ["acme/secret", "acme/other"]);
+    assert.deepEqual(next.scope.include_repos, ["acme/a"]);
+    assert.equal(next.policy.merge_strategy, "rebase");
+  });
+
+  test("monitor settings are not run settings", () => {
+    assert.throws(() => parseConfigOverrides(["monitor.keep_runs=1"]), /unknown config key/);
+  });
+
+  test("names a repo's own settings that a --set replaces", () => {
+    assert.deepEqual(
+      overriddenRepoKeys(
+        { github: { post_comments: "never", hold_label: "x" }, merge_strategy: "merge" },
+        { github: { post_comments: "all", attach_screenshots: true }, policy: { merge_strategy: "squash" } },
+      ),
+      ["policy.merge_strategy", "github.post_comments"],
+    );
+    assert.deepEqual(overriddenRepoKeys(undefined, { github: { post_comments: "all" } }), []);
   });
 
   test("a role override keeps the role's other settings", () => {
@@ -169,6 +208,7 @@ describe("repo leases", () => {
     const a = newRun(stateRoot);
     const b = newRun(stateRoot);
     assert.equal(stateRootForRunDir(a.runDir), stateRoot);
+    assert.equal(stateRootForRunDir(join(a.runDir, "prs", "..")), stateRoot);
     assert.ok(claimRepoLease({ stateRoot, repo: "acme/app", runId: a.meta.runId, mode: "autonomous" }).ok);
     // Renewing your own lease is fine.
     assert.ok(claimRepoLease({ stateRoot, repo: "acme/app", runId: a.meta.runId, mode: "autonomous" }).ok);
@@ -203,6 +243,28 @@ describe("repo leases", () => {
     claimRepoLease({ stateRoot, repo: "acme/app", runId: writer.meta.runId, mode: "autonomous" });
     assert.doesNotThrow(() => assertRepoLease(reader.runDir, "acme/app", "dry-run"));
     assert.ok(!existsSync(join(stateRoot, "leases", "acme__app.json.lock")));
+  });
+});
+
+describe("file locks", () => {
+  const plantLock = (path: string, createdAt: number) =>
+    writeFileSync(path, `${JSON.stringify({ pid: process.pid, createdAt, nonce: "other" })}\n`);
+
+  test("a long-running live holder keeps its lock past staleMs when asked", () => {
+    const lock = join(mkTemp(), "m.lock");
+    plantLock(lock, Date.now() - 60_000);
+    assert.throws(
+      () => withFileLock(lock, () => 1, { staleMs: 1_000, timeoutMs: 100, expireLiveHolder: false }),
+      /Timed out/,
+    );
+    // The default still recovers a lock a hung process held too long.
+    assert.equal(withFileLock(lock, () => 2, { staleMs: 1_000, timeoutMs: 100 }), 2);
+  });
+
+  test("release never deletes a lock someone else now holds", () => {
+    const lock = join(mkTemp(), "m.lock");
+    withFileLock(lock, () => plantLock(lock, Date.now()));
+    assert.ok(existsSync(lock));
   });
 });
 

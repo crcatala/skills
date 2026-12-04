@@ -50,6 +50,12 @@ export interface FileLockOptions {
   timeoutMs?: number;
   staleMs?: number;
   retryDelayMs?: number;
+  /**
+   * Whether a lock older than `staleMs` may be taken from a holder whose PID
+   * is still alive (default true, for short locks a hung process might hold).
+   * Long-running holders such as a git clone pass false.
+   */
+  expireLiveHolder?: boolean;
 }
 
 /**
@@ -85,9 +91,11 @@ function acquireFileLock(lockPath: string, options: FileLockOptions = {}): () =>
         const raw = readFileSync(lockPath, "utf8").trim();
         if (raw) {
           const info = JSON.parse(raw) as { pid?: number; createdAt?: number };
-          if (typeof info.pid === "number" && !isPidAlive(info.pid)) {
+          const alive = typeof info.pid === "number" && isPidAlive(info.pid);
+          if (typeof info.pid === "number" && !alive) {
             stale = true;
           } else if (
+            (options.expireLiveHolder !== false || !alive) &&
             typeof info.createdAt === "number" &&
             Date.now() - info.createdAt > staleMs
           ) {
@@ -125,9 +133,11 @@ function acquireFileLock(lockPath: string, options: FileLockOptions = {}): () =>
     }
   }
 
+  // Release only our own lock: if it was declared stale and taken over, the
+  // file now belongs to the new holder.
   return () => {
     try {
-      unlinkSync(lockPath);
+      if (readFileSync(lockPath, "utf8").trim() === token) unlinkSync(lockPath);
     } catch {
       // Best-effort unlock.
     }
@@ -334,6 +344,21 @@ export function setRunUsage(runDir: string, usage: RunUsageRecord): RunMeta | nu
   });
 }
 
+export const PRUNE_PROTECT_ACTIVE_MS = 24 * 60 * 60 * 1000;
+
+function isRecentlyActiveUnfinished(runDir: string, now: number): boolean {
+  try {
+    const meta = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8")) as RunMeta;
+    if (meta.finishedAt) return false;
+    let last = Date.parse(meta.startedAt) || 0;
+    const events = join(runDir, "events.ndjson");
+    if (existsSync(events)) last = Math.max(last, statSync(events).mtimeMs);
+    return now - last < PRUNE_PROTECT_ACTIVE_MS;
+  } catch {
+    return false;
+  }
+}
+
 export function pruneOldRuns(stateRoot: string, keepRuns: number): string[] {
   if (keepRuns <= 0) return [];
   const root = runsDir(stateRoot);
@@ -345,7 +370,12 @@ export function pruneOldRuns(stateRoot: string, keepRuns: number): string[] {
     .sort(); // Lexicographic matches YYYYMMDD-HHMMSS-* chronological order.
 
   if (entries.length <= keepRuns) return [];
-  const toDelete = entries.slice(0, entries.length - keepRuns);
+  // Never delete a run another session may still be using: an unfinished run
+  // with activity in the last day is kept even past `keepRuns`.
+  const now = Date.now();
+  const toDelete = entries
+    .slice(0, entries.length - keepRuns)
+    .filter((name) => !isRecentlyActiveUnfinished(join(root, name), now));
   for (const name of toDelete) {
     rmSync(join(root, name), { recursive: true, force: true });
   }

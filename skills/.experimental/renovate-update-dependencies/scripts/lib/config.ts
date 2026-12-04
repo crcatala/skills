@@ -611,7 +611,9 @@ export function settableConfigKeys(): string[] {
   };
   const defaults = createDefaultConfig() as unknown as Record<string, unknown>;
   for (const [section, value] of Object.entries(defaults)) {
-    if (section === "repos" || section === "agents") continue;
+    // monitor.* acts at init-run (pruning, auto-launch), not during a run;
+    // a run-only keep_runs could prune another session's runs.
+    if (section === "repos" || section === "agents" || section === "monitor") continue;
     walk(value, [section]);
   }
   keys.push("agents.default_harness");
@@ -688,10 +690,14 @@ const SAFETY_TRUE_IS_SAFE = [
 
 /**
  * Applies run overrides on top of a resolved config. Safety gates can only be
- * tightened (lists such as `policy.forbid_paths` are added to, never replaced):
- * a run started from an agent's reading of untrusted text must not be able to
- * switch a guard off. Loosening throws; the operator changes config.json, or
- * passes `--ignore-cooldown`, for that.
+ * tightened: the guard switches in `policy` (`ignore_scripts`, cooldowns,
+ * blind verifier, verified Action timestamps), `min_action_age_days`,
+ * `verifier_sandbox`, `auto_merge_source_migrations`, `bias`, and the scope
+ * lists. Lists such as `policy.forbid_paths` are added to, never replaced.
+ * Preferences (merge strategy, which agent runs a role, comments) are free.
+ * A run started from an agent's reading of untrusted text must not be able to
+ * switch a guard off, so loosening throws; the operator changes config.json,
+ * or passes `--ignore-cooldown`, for that.
  */
 export function applyConfigOverrides<T extends SkillConfig>(
   cfg: T,
@@ -714,6 +720,10 @@ export function applyConfigOverrides<T extends SkillConfig>(
       }
     }
   }
+  const scope = raw.scope;
+  if (isPlainObject(scope) && Array.isArray(scope.exclude_repos)) {
+    scope.exclude_repos = Array.from(new Set([...cfg.scope.exclude_repos, ...(scope.exclude_repos as unknown[])]));
+  }
   const next = mergeGlobalConfig(cfg, raw) as T;
   if (!options.allowLoosening) {
     const loosened: string[] = [];
@@ -726,6 +736,22 @@ export function applyConfigOverrides<T extends SkillConfig>(
     if (cfg.policy.verifier_sandbox === "required" && next.policy.verifier_sandbox !== "required") {
       loosened.push("policy.verifier_sandbox");
     }
+    // Unattended merges of migrated code, and the upgrade-leaning bias, are
+    // the operator's call: a run can switch them off, never on.
+    if (!cfg.policy.auto_merge_source_migrations && next.policy.auto_merge_source_migrations) {
+      loosened.push("policy.auto_merge_source_migrations");
+    }
+    if (cfg.policy.bias === "conservative" && next.policy.bias !== "conservative") {
+      loosened.push("policy.bias");
+    }
+    // Scope lists: exclusions are added to; an include list can only shrink.
+    const included = new Set(cfg.scope.include_repos);
+    if (
+      cfg.scope.include_repos.length > 0 &&
+      (next.scope.include_repos.length === 0 || next.scope.include_repos.some((r) => !included.has(r)))
+    ) {
+      loosened.push("scope.include_repos");
+    }
     if (loosened.length > 0) {
       throw new Error(
         `--set can only tighten safety settings; it would loosen ${loosened.join(", ")}. ` +
@@ -734,6 +760,32 @@ export function applyConfigOverrides<T extends SkillConfig>(
     }
   }
   return next;
+}
+
+/**
+ * Keys a `--set` replaces in a repo's own `repos.<owner/repo>` entry of the
+ * operator's config, e.g. `["github.post_comments"]`. Shown in the summary so
+ * overriding a deliberate per-repo `never`/`false` is never silent.
+ */
+export function overriddenRepoKeys(
+  repoEntry: RepoOverride | undefined,
+  overrides: Record<string, unknown>,
+): string[] {
+  if (!repoEntry) return [];
+  const set = new Set<string>();
+  const walk = (value: unknown, path: string[]): void => {
+    if (isPlainObject(value)) {
+      for (const [k, v] of Object.entries(value)) walk(v, [...path, k]);
+    } else {
+      set.add(path.join("."));
+    }
+  };
+  walk(overrides, []);
+  const entryKeys: string[] = [];
+  if (repoEntry.merge_strategy !== undefined) entryKeys.push("policy.merge_strategy");
+  for (const [k, v] of Object.entries(repoEntry.github ?? {})) if (v !== undefined) entryKeys.push(`github.${k}`);
+  for (const [k, v] of Object.entries(repoEntry.policy ?? {})) if (v !== undefined) entryKeys.push(`policy.${k}`);
+  return entryKeys.filter((k) => set.has(k));
 }
 
 /** The `--set` overrides recorded in a run's run.json, if any. */

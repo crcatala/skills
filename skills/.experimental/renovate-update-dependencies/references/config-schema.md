@@ -39,14 +39,25 @@ node {baseDir}/scripts/cli.ts init-run --mode autonomous --repos a/b,a/c \
 
 - Values are JSON when they parse (`true`, `3`, `["infra/**"]`), otherwise
   strings. `orchestration.mode` uses `--mode`; per-repo sections (`repos.*`)
-  stay in `config.json` or the repo's own file.
+  stay in `config.json` or the repo's own file; `monitor.*` acts only at
+  `init-run` and isn't a run setting.
 - They are recorded in `run.json` `configOverrides` and apply to every repo in
-  the run, after `repos.<owner/repo>` from `config.json`. A repo-local
-  `.renovate-update-dependencies.json` can still only narrow them.
-- They can tighten safety settings but never loosen them: lists such as
-  `policy.forbid_paths` are added to, and turning off a guard (for example
-  `policy.ignore_scripts=false`) or lowering `min_action_age_days` is refused.
-  Cooldowns have `--ignore-cooldown`; anything else is a `config.json` change.
+  the run, after `repos.<owner/repo>` from `config.json` (the user asked for
+  them for this run). `config summary --set …` names each repo whose own entry
+  a `--set` replaces. A repo-local `.renovate-update-dependencies.json` can
+  still only narrow them.
+- They can tighten safety settings but never loosen them. Tighten-only: the
+  `policy` guard switches (`ignore_scripts`, `respect_stability_days`,
+  `verify_pinned_action_age`, `require_verified_action_timestamp`,
+  `require_blind_verifier_on_edits`), `min_action_age_days` (up only),
+  `verifier_sandbox` (to `required` only), `auto_merge_source_migrations` (off
+  only), `bias` (to `conservative` only), `scope.include_repos` (shrink only).
+  `policy.forbid_paths`, `policy.high_scrutiny_patterns` and
+  `scope.exclude_repos` are added to. Preferences such as `merge_strategy`,
+  role agents and comments are free. `init-run` checks the overrides against
+  every repo in scope and every repo with its own entry, so a run never fails
+  midway on one. Cooldowns have `--ignore-cooldown`; anything else is a
+  `config.json` change.
 
 Agents should never edit `config.json` to apply options from an invocation.
 
@@ -57,8 +68,9 @@ Several sessions can run the skill at once:
 - Each run has its own run directory, worktrees and config snapshot.
   `holds.json` and the preflight cache are written under file locks.
 - Runs share each repo's bare mirror under the cache root. Clone, fetch and
-  worktree add/remove on it run under `<mirror>.lock`, so concurrent runs wait
-  for each other instead of failing on git ref locks.
+  worktree add/remove on it run under `<mirror>.lock` (symlinks resolved), so
+  concurrent runs wait for each other instead of failing on git ref locks. A
+  live holder keeps the lock however long its clone takes.
 - **One writing run per repo.** In `pr-only` and `autonomous`, `discover`
   claims each repo in `<state root>/leases/`, and `workspace prepare`,
   `workspace push`, `safe-merge` and `comment` re-check the claim. A repo
@@ -66,6 +78,8 @@ Several sessions can run the skill at once:
   commands refuse it. `report --finalize` releases a run's claims; a run that
   never finalizes loses them after 2 hours without activity. `plan-only` and
   `dry-run` never claim and are never blocked.
+- Pruning (`monitor.keep_runs`) never deletes an unfinished run that was
+  active in the last day, so a new run can't remove one still in progress.
 - `monitor` without `--run` follows the latest run; pass `--run <runId>` to
   watch a specific one.
 

@@ -107,7 +107,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
         "  --head-sha <sha>               Current head SHA",
         "  --track <fast-path|migrate|hold>",
         "  --priority <osv|stuck-automerge|runtime|major|minor-0x|grouped|other>",
-        "  --skip-reason <cooldown|action-age|already-held|automerge-green>",
+        "  --skip-reason <cooldown|action-age|already-held|automerge-green|repo-busy>",
         "  --edited                       Mark PR as having agent code/config/test edits",
         "  --verifier-verdict <APPROVE|CHANGES_REQUESTED>",
         "                                 Persist blind Verifier verdict (requires --verifier-file and --head-sha)",

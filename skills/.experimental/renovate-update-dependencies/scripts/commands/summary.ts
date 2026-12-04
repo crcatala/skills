@@ -7,7 +7,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { getConfigPath, loadConfig } from "../lib/config.ts";
+import { getConfigPath, loadConfig, overriddenRepoKeys } from "../lib/config.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
 import type { AgentRoleConfig, CommandRunner, ExecutionMode, ResolvedRepoConfig } from "../lib/types.ts";
 
@@ -32,6 +32,8 @@ export interface RunSummary {
   configFound: boolean;
   /** `--set` overrides as `key=value`, for this run only. */
   runOverrides: string[];
+  /** Repos whose own config entry a `--set` replaces, with the keys. */
+  overriddenRepoSettings: Record<string, string[]>;
 }
 
 function tilde(path: string): string {
@@ -201,6 +203,11 @@ export async function buildRunSummary(options: {
     configPath: tilde(configPath),
     configFound: existsSync(configPath),
     runOverrides: flattenOverrides(options.overrides ?? {}),
+    overriddenRepoSettings: Object.fromEntries(
+      repos
+        .map((repo) => [repo, overriddenRepoKeys(cfg.repos[repo], options.overrides ?? {})] as const)
+        .filter(([, keys]) => keys.length > 0),
+    ),
   };
 }
 
@@ -229,5 +236,8 @@ export function formatRunSummary(s: RunSummary): string {
     ...(s.runOverrides.length > 0
       ? [`  This run:  ${s.runOverrides.join(", ")} (--set; config file unchanged)`]
       : []),
+    ...Object.entries(s.overriddenRepoSettings).map(
+      ([repo, keys]) => `             replaces ${repo}'s own setting for ${keys.join(", ")} in your config`,
+    ),
   ].join("\n");
 }

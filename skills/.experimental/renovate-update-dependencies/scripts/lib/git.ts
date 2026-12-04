@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { assertCommandOk, defaultCommandRunner } from "./exec.ts";
 import { buildGitNetworkConfig } from "./security.ts";
 import { prKey, withFileLockAsync } from "./state.ts";
@@ -114,10 +114,23 @@ export function isStrictlyInside(root: string, target: string): boolean {
  * worktree add/remove on it run under this lock, so two runs (or two repos'
  * Workers racing on one mirror) never hit git's ref locks mid-fetch.
  */
-const MIRROR_LOCK = { timeoutMs: 15 * 60_000, staleMs: 15 * 60_000 };
+const MIRROR_LOCK = { timeoutMs: 15 * 60_000, staleMs: 15 * 60_000, expireLiveHolder: false };
+
+/** Symlink-free path, so every caller names the same lock file. */
+function canonicalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    try {
+      return join(realpathSync(dirname(path)), basename(path));
+    } catch {
+      return resolve(path);
+    }
+  }
+}
 
 export function withMirrorLock<T>(mirrorDir: string, fn: () => Promise<T>): Promise<T> {
-  return withFileLockAsync(`${mirrorDir}.lock`, fn, MIRROR_LOCK);
+  return withFileLockAsync(`${canonicalPath(mirrorDir)}.lock`, fn, MIRROR_LOCK);
 }
 
 export async function ensureMirror(

@@ -372,6 +372,19 @@ async function cliInitRun(argv: string[]): Promise<void> {
   const effectiveRepos =
     repos.length > 0 ? repos : detected ? [detected.repo] : [];
 
+  // --set is checked per repo (a repo's own entry can be stricter than the
+  // global settings). Check every repo the run could touch now, so a run that
+  // starts never fails mid-flight on "can only tighten".
+  if (Object.keys(configOverrides).length > 0) {
+    for (const repo of new Set([...effectiveRepos, ...Object.keys(cfg.repos)])) {
+      try {
+        loadConfig({ configPath, overrides: configOverrides, repo });
+      } catch (err) {
+        throw new Error(`${repo}: ${(err as Error).message}`);
+      }
+    }
+  }
+
   const planOnly = cfg.orchestration.mode === "plan-only";
   const skipLive = getBoolFlag(flags, "skip-preflight") === true;
   const freshLive = getBoolFlag(flags, "fresh-preflight") === true;
