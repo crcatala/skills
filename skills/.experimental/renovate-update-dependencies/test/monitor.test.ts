@@ -1125,11 +1125,16 @@ describe("init-run monitor commands and opt-in auto_launch", () => {
 
   test("dashboard.html is self-contained, guards stale artifact fetches, and handles empty headings without hanging", () => {
     const html = readFileSync(dashboardPath, "utf8");
-    assert.doesNotMatch(html, /https?:\/\//i);
+    // The SVG namespace is an identifier, not a request; nothing else may name a URL.
+    assert.doesNotMatch(html.replaceAll("http://www.w3.org/2000/svg", ""), /https?:\/\//i);
+    assert.equal(html.includes("innerHTML"), false);
+    assert.doesNotMatch(html, /<link\b|@import|src=["']http/i);
     assert.match(html, /prefers-color-scheme:\s*dark/);
     assert.match(html, /EventSource/);
-    assert.match(html, /drawerRequestSeq/);
+    assert.match(html, /sheetRequestSeq/);
     assert.match(html, /AbortController/);
+    // report.html injects its data here.
+    assert.equal(html.split("<!--@renovate-run-data-->").length, 2);
 
     // Extract and run renderSafeMarkdown in a sandbox with a minimal DOM mock
     const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
@@ -1187,6 +1192,73 @@ describe("init-run monitor commands and opt-in auto_launch", () => {
     // Ensure XSS payload stayed inert text (no img tag created, no javascript: href)
     assert.doesNotMatch(serialized, /"tag":"img"/);
     assert.doesNotMatch(serialized, /"href":"javascript:/);
+  });
+
+  test("dashboard derives per-step intervals, skips and holds from phase events", () => {
+    const html = readFileSync(dashboardPath, "utf8");
+    const script = html.match(/<script>([\s\S]*?)<\/script>/)![1];
+    const domain = script.match(/(const STEPS = \[[\s\S]*?const TERMINAL = new Set\([^\n]*\n)/);
+    const since = script.match(/(const sinceStart = [\s\S]*?\n      };)/);
+    const derive = script.match(/(function deriveSteps\([\s\S]*?\n      \})/);
+    assert.ok(domain && since && derive, "Expected STEPS, sinceStart and deriveSteps in dashboard.html");
+    const sandbox: { deriveSteps?: (...args: unknown[]) => any } = {};
+    runInNewContext(`${domain[1]}\n${since[1]}\n${derive[1]}\nthis.deriveSteps = deriveSteps;`, sandbox, { timeout: 1000 });
+    const start = Date.parse("2026-12-02T10:00:00Z");
+    const at = (sec: number) => new Date(start + sec * 1000).toISOString();
+    const ev = (sec: number, phase: string, message?: string) => ({ ts: at(sec), type: "pr.phase", phase, ...(message ? { message } : {}) });
+    const ctx = { startMs: start, t: 900, active: true };
+    // Results come from another VM realm; JSON gives plain objects for deepEqual.
+    const step = (r: any, id: string) => JSON.parse(JSON.stringify(r.steps.find((s: any) => s.id === id)));
+
+    // Migrated with a verifier round-trip (verify → migrate → verify), no prove step.
+    const merged = sandbox.deriveSteps!(
+      [ev(10, "queued"), ev(40, "preflight"), ev(60, "researching"), ev(120, "planning"), ev(150, "migrating"), ev(300, "verifying"),
+        ev(360, "migrating", "Fixing verifier finding"), ev(420, "verifying"), ev(480, "ci-wait"), ev(600, "migrated-merged", "Merged")],
+      { phase: "migrated-merged", updatedAt: at(600) },
+      "migrated-merged",
+      ctx,
+    );
+    assert.equal(merged.startT, 40);
+    assert.equal(merged.endT, 600);
+    assert.equal(merged.firstSeen, 10);
+    assert.deepEqual(step(merged, "migrate").intervals, [{ start: 150, end: 300 }, { start: 360, end: 420 }]);
+    assert.equal(step(merged, "migrate").duration, 210);
+    assert.equal(step(merged, "verify").duration, 120);
+    assert.equal(step(merged, "prove").status, "skipped");
+    assert.equal(step(merged, "merge").status, "done");
+    assert.equal(step(merged, "migrate").messages[0].text, "Fixing verifier finding");
+
+    // Held at planning: the plan step is held, later steps never ran.
+    const held = sandbox.deriveSteps!([ev(5, "preflight"), ev(20, "researching"), ev(90, "planning"), ev(130, "held")], { phase: "held", updatedAt: at(130) }, "held", ctx);
+    assert.equal(step(held, "plan").status, "held");
+    assert.equal(step(held, "migrate").status, "notrun");
+    assert.equal(step(held, "merge").status, "notrun");
+
+    // Held, then resumed in the same run and merged: the hold is not the end.
+    const resumed = sandbox.deriveSteps!(
+      [ev(5, "preflight"), ev(20, "researching"), ev(90, "planning"), ev(130, "held"), ev(400, "migrating"), ev(500, "verifying"), ev(560, "ci-wait"), ev(620, "migrated-merged")],
+      { phase: "migrated-merged", updatedAt: at(620) },
+      "migrated-merged",
+      ctx,
+    );
+    assert.equal(resumed.endT, 620);
+    assert.equal(step(resumed, "plan").status, "done");
+    assert.deepEqual(step(resumed, "plan").intervals, [{ start: 90, end: 130 }]);
+    assert.deepEqual(step(resumed, "migrate").intervals, [{ start: 400, end: 500 }]);
+    assert.equal(step(resumed, "prove").status, "skipped");
+    assert.equal(step(resumed, "merge").status, "done");
+
+    // Failed, then retried and running again.
+    const retried = sandbox.deriveSteps!([ev(5, "researching"), ev(60, "failed"), ev(800, "researching")], { phase: "researching", updatedAt: at(800) }, null, ctx);
+    assert.equal(step(retried, "research").status, "running");
+    assert.deepEqual(step(retried, "research").intervals, [{ start: 5, end: 60 }, { start: 800, end: 900 }]);
+
+    // Still running: the current step runs until now; later steps are pending.
+    const running = sandbox.deriveSteps!([ev(700, "preflight"), ev(760, "researching")], { phase: "researching", updatedAt: at(760) }, null, ctx);
+    assert.equal(step(running, "research").status, "running");
+    assert.deepEqual(step(running, "research").intervals, [{ start: 760, end: 900 }]);
+    assert.equal(step(running, "plan").status, "pending");
+    assert.equal(running.endT, 900);
   });
 
   test("monitor --demo seeds multi-repo fixture with proofs, briefs, historical run, and live simulation", async () => {

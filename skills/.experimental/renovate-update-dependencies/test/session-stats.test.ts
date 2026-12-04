@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { creditNativeWorkers, generateReport, prKeyForWorkerDescription } from "../scripts/commands/report.ts";
+import { creditNativeWorkers, generateReport, prKeyForWorkerDescription, readEmbeddedReportData } from "../scripts/commands/report.ts";
 import {
   addSpawnUsage,
   codexEventStats,
@@ -275,9 +275,9 @@ describe("report: agent usage", () => {
     assert.match(md, /\| claude-code \(native: worker\) \| 1 \+ 1 subagent \| 2 \| 3 \|/);
     assert.match(md, /\| verifier via codex \| 1\/2 \|.*1 run\(s\) without stats: Codex rollout not found/);
     assert.match(md, /acme\/app#5 \| — \| 2\.1k tokens · 9 tool calls · 4 responses \(1\/2 runs\)/);
-    const html = readFileSync(res.htmlPath, "utf8");
-    assert.match(html, /<h2>6\. Agent Usage<\/h2>/);
-    assert.match(html, /Usage: claude-code: 2\.3k tokens/);
+    const view = readEmbeddedReportData(readFileSync(res.htmlPath, "utf8"))!.detail.view;
+    assert.match(view.usageSummary ?? "", /^claude-code: 2\.3k tokens/);
+    assert.deepEqual(view.usageRows.map((r) => [r.agent, r.sessions]), [["claude-code (native: worker)", "1 + 1 subagent"], ["verifier via codex", "1/2"]]);
   });
 
   test("credits native Worker subagents to their PRs by launch description", () => {
@@ -330,7 +330,8 @@ describe("report: agent usage", () => {
     const md = readFileSync(res.mdPath, "utf8");
     assert.match(md, /\| acme\/app#6 \| inline \(host session, no Worker subagent\) \| — \|/);
     assert.doesNotMatch(md.slice(md.indexOf("| PR | Worker |")), /acme\/app#[78]/);
-    assert.match(readFileSync(res.htmlPath, "utf8"), /inline \(host session, no Worker subagent\)/);
+    const embedded = readEmbeddedReportData(readFileSync(res.htmlPath, "utf8"))!.detail.prs;
+    assert.equal(embedded.find((p) => p.state.prNumber === 6)?.view.usage.worker, "inline (host session, no Worker subagent)");
     assert.equal(readRunMeta(runDir)?.usage?.uncreditedSubagents, undefined);
 
     // A subagent no PR claimed could be #6's Worker under another name: claim nothing.
@@ -420,7 +421,7 @@ describe("report: agent usage", () => {
     const md = readFileSync(res.mdPath, "utf8");
     assert.match(md, /> \*\*Usage:\*\* worker via codex: 2 tokens .* · orchestrating agent's own session not counted \(no native role\)$/m);
     assert.match(md, /^Note: the orchestrating agent's own session not counted \(no native role\)\.$/m);
-    assert.match(readFileSync(res.htmlPath, "utf8"), /Note: the orchestrating agent(&#39;|&#x27;|')s own session not counted/);
+    assert.equal(readEmbeddedReportData(readFileSync(res.htmlPath, "utf8"))!.detail.view.usageNote, "The orchestrating agent's own session not counted (no native role).");
   });
 
   test("no usage recorded renders a short note", () => {

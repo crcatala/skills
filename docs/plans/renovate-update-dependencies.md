@@ -332,9 +332,9 @@ Two-layer JSON config (zero-config defaults work out of the box):
 - **Local Web UI** (`node scripts/cli.ts monitor --web [--port <p>] [--run <id>]`):
   - Binds `127.0.0.1` (ephemeral port by default unless configured).
   - Serves `scripts/assets/dashboard.html` with `GET /api/runs`, `GET /api/runs/:id`, `GET /api/runs/:id/events` (SSE live stream), `GET /api/runs/:id/prs/:prId/log`, and `GET /api/runs/:id/prs/:prId/proof/:file`.
-  - Includes live progress cards, phase timeline, live `worker.log` drawer, rendered `research.md`/`assessment.md`/`verifier.md`, inline proof screenshots/SVGs, and a historical run switcher.
+  - Three views over the same run (Board, Stage matrix, Waterfall; switched from a settings menu with a light/dark/system theme), a sticky header with run steps and the run clock, a repo filter, and one PR modal: per-step timing bars derived from `pr.phase` events, decision briefs with options, verifier findings, CI notes, proof gallery and live `worker.log`/`verifier.log` streams. A historical run switcher sits in the header.
 - **Demo Fixture Mode** (`node scripts/cli.ts monitor [--web] --demo [--no-sim]`): Seeds an isolated temporary multi-repo fleet with historical runs, briefs, logs, and proofs (plus optional live SSE simulation) for previewing and iterating on TUI/dashboard layout without touching real state or GitHub.
-- **Static Archive (`report.html`)**: Generated at run end by `report.ts` with embedded summary + inline proof images so any run is browsable offline without starting a server.
+- **Static Archive (`report.html`)**: Generated at run end by `report.ts`: the dashboard page with the run embedded as JSON (state, events, briefs, log tails, proof images as data URIs) and a CSP that allows no network, so any run is browsable offline in the same UI without starting a server.
 
 ---
 

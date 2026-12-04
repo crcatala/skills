@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { generateReport, verifierConcerns } from "../scripts/commands/report.ts";
+import {
+  describeDependency,
+  generateReport,
+  readEmbeddedReportData,
+  renderReportHtml,
+  verifierConcerns,
+  type StaticRunData,
+} from "../scripts/commands/report.ts";
 import {
   initRun,
   prDirPath,
@@ -212,15 +219,100 @@ describe("generateReport", () => {
     assert.match(md, /worker\.log/);
 
     const html = readFileSync(result.htmlPath, "utf8");
-    assert.match(html, /<div class="verifier-concern">⚠ warning: vitest\.config\.ts:4-9 — poolOptions moved/);
+    // The monitor page with the run embedded, a CSP that allows no network, no leftover marker.
+    assert.match(html, /<title>Renovate Update Dependencies/);
+    assert.match(html, /Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'/);
+    assert.match(html, /connect-src 'none'/);
+    assert.doesNotMatch(html, /<!--@renovate-run-data-->/);
+    assert.doesNotMatch(html, /https?:\/\/cdn\./i);
     // Inline PNG data URI embedded
     assert.match(html, /data:image\/png;base64,/);
-    // XSS neutralized
+    // XSS neutralized: the title stays JSON data, escaped so it can't open a tag
     assert.doesNotMatch(html, /<script>alert/);
-    assert.match(html, /&lt;script&gt;alert/);
+    assert.match(html, /\\u003cscript\\u003ealert/);
     assert.doesNotMatch(html, /javascript:alert/);
-    // Self-contained: no external stylesheet/script links
-    assert.doesNotMatch(html, /https?:\/\/cdn\./i);
+
+    const data = readEmbeddedReportData(html);
+    assert.ok(data);
+    assert.equal(data.kind, "renovate-run-report");
+    assert.equal(data.detail.runId, "20261202-100000-rep001");
+    assert.equal(data.detail.active, false);
+    const pr = (n: number) => data.detail.prs.find((p) => p.state.prNumber === n)!;
+    assert.equal(pr(10).state.title, 'chore(deps): prisma v7 <script>alert("xss")</script>');
+    assert.match(pr(10).embedded.assessment ?? "", /Option A \(Recommended\)/);
+    assert.deepEqual(pr(30).view.verifierConcerns, ["warning: vitest.config.ts:4-9 — poolOptions moved; a later 4.x may drop the alias."]);
+    assert.match(pr(30).view.verifierLabel, /^APPROVE \(claude\/claude-fable-5-2\)/);
+    assert.equal(pr(30).proofs[0].isImage, true);
+    assert.match(pr(30).proofs[0].url, /^data:image\/png;base64,/);
+    assert.equal(pr(60).state.url, undefined, "javascript: PR URL is dropped from the embed");
+    assert.equal(pr(60).embedded.workerLog, "crash trace\n");
+    assert.deepEqual(data.detail.discovery?.redBaseBranches, [{ repo: "acme/web", checks: ["legacy-e2e"] }]);
+    // Every phase change is embedded, so the page can draw step timings offline.
+    assert.ok(data.events.some((e) => e.type === "pr.phase" && e.prNumber === 10 && e.phase === "held"));
+  });
+
+  test("report.html embeds only files inside the PR directory (no symlinks, no absolute proof paths)", () => {
+    const stateRoot = mkTemp();
+    const outside = mkTemp();
+    writeFileSync(join(outside, "secret.txt"), "TOP-SECRET-OUTSIDE");
+    writeFileSync(join(outside, "secret.png"), TINY_PNG);
+    const { runDir } = initRun({ stateRoot, mode: "autonomous", repos: ["acme/web"], configSources: [], keepRuns: 5, now: new Date("2026-12-02T10:00:00Z") });
+    const dir = prDirPath(runDir, "acme/web", 5);
+    mkdirSync(join(dir, "proof"), { recursive: true });
+    symlinkSync(join(outside, "secret.txt"), join(dir, "research.md"));
+    symlinkSync(join(outside, "secret.txt"), join(dir, "worker.log"));
+    symlinkSync(join(outside, "secret.txt"), join(dir, "proof", "linked.txt"));
+    symlinkSync(join(outside, "secret.png"), join(dir, "proof", "linked.png"));
+    writeFileSync(join(dir, "proof", "real.txt"), "inside proof");
+    writeFileSync(join(dir, "verifier.log"), "x".repeat(200 * 1024) + "TAIL-MARK");
+    upsertPrState(runDir, "acme/web", 5, {
+      phase: "migrated-merged",
+      title: "chore(deps): update dependency vite to v7",
+      proofFiles: [join(outside, "secret.txt"), "proof/real.txt"],
+    });
+    const res = generateReport({ runDir, now: new Date("2026-12-02T10:05:00Z") });
+    const html = readFileSync(res.htmlPath, "utf8");
+    assert.doesNotMatch(html, /TOP-SECRET-OUTSIDE/);
+    assert.equal(html.includes(outside), false, "no path outside the run is embedded");
+    const pr = readEmbeddedReportData(html)!.detail.prs[0];
+    assert.equal(pr.embedded.research, undefined);
+    assert.equal(pr.embedded.workerLog, undefined);
+    assert.equal(pr.artifacts.research, false);
+    assert.deepEqual(pr.state.proofFiles, ["proof/real.txt"]);
+    assert.equal(pr.proofs.find((x) => x.file === "real.txt")?.text, "inside proof");
+    assert.equal(pr.proofs.find((x) => x.file === "linked.txt")?.text, undefined);
+    assert.equal(pr.proofs.some((x) => x.isImage), false, "a symlinked image is not inlined");
+    // Logs keep their tail, read without loading the whole file.
+    assert.match(pr.embedded.verifierLog ?? "", /^… \(\d+ earlier bytes not embedded\)\n/);
+    assert.match(pr.embedded.verifierLog ?? "", /TAIL-MARK$/);
+  });
+
+  test("report.html keeps a hostile </script> in run data inside the JSON block", () => {
+    const data = {
+      kind: "renovate-run-report",
+      version: 1,
+      generatedAt: "2026-12-02T10:00:00Z",
+      detail: { runId: "r", meta: null, active: false, discovery: null, view: { agents: null, usageSummary: null, usageRows: [], skillBuild: null, warnings: [] }, prs: [] },
+      events: [{ ts: "2026-12-02T10:00:00Z", type: "pr.heartbeat", message: "</script><img src=x onerror=alert(1)> \u2028 & done" }],
+    } as unknown as StaticRunData;
+    const template = "<html><head><!--@renovate-run-data--></head><body><script>app()</script></body></html>";
+    const html = renderReportHtml(data, template);
+    assert.equal(html.split("</script>").length - 1, 2, "only the data block and the app script close");
+    assert.doesNotMatch(html, /<img/);
+    assert.equal(readEmbeddedReportData(html)?.events[0].message, "</script><img src=x onerror=alert(1)> \u2028 & done");
+    assert.throws(() => renderReportHtml(data, "<html></html>"), /marker/);
+  });
+
+  test("describeDependency prefers Renovate's update table and falls back to the title", () => {
+    const state = (title: string) => ({ repo: "a/b", prNumber: 1, phase: "queued", proofFiles: [], updatedAt: "", title }) as any;
+    assert.deepEqual(
+      describeDependency(state("x"), { updates: [{ package: "vite", from: "^6.3.5", to: "^7.0.2" }, { package: "vitest", to: "4" }] } as any),
+      { name: "vite", from: "6.3.5", to: "7.0.2", more: 1 },
+    );
+    assert.deepEqual(describeDependency(state("chore(deps): update dependency eslint to v10 (major)")), { name: "eslint", to: "v10" });
+    assert.deepEqual(describeDependency(state("chore(deps): update docker.io/library/node Docker tag to v22")), { name: "docker.io/library/node", to: "v22" });
+    assert.deepEqual(describeDependency(state("fix(deps): update actions/checkout action to v5")), { name: "actions/checkout", to: "v5" });
+    assert.deepEqual(describeDependency(state("chore(deps): lock file maintenance")), { name: "lock file maintenance" });
   });
 
   test("renders dry-run-verified and in-progress PRs and blocks javascript: proof links", () => {
@@ -265,9 +357,14 @@ describe("generateReport", () => {
     assert.doesNotMatch(md, /\]\(javascript:/i);
 
     const html = readFileSync(res.htmlPath, "utf8");
-    assert.match(html, /Dry-Run Verified \(Would Merge\)/);
-    assert.match(html, /In Progress \/ Unfinished PRs/);
-    assert.doesNotMatch(html, /href="javascript:/i);
+    assert.doesNotMatch(html, /javascript:/i);
+    const data = readEmbeddedReportData(html)!;
+    const pr7 = data.detail.prs.find((p) => p.state.prNumber === 7)!;
+    assert.equal(pr7.view.wouldOutcome, "migrated-merged");
+    assert.deepEqual(pr7.state.proofFiles, ["proof/missing-trace.txt"]);
+    assert.deepEqual(pr7.proofs.map((p) => p.file), ["missing-trace.txt"]);
+    assert.equal(data.detail.prs.find((p) => p.state.prNumber === 8)?.state.phase, "migrating");
+    assert.equal(data.detail.active, true);
   });
 
   test("plan-only: shows planning PRs as Planned verdicts, not In Progress", () => {
@@ -315,9 +412,12 @@ describe("generateReport", () => {
     assert.match(unfinished, /acme\/app#13/);
     assert.doesNotMatch(unfinished, /acme\/app#1[12]/);
 
-    const html = readFileSync(res.htmlPath, "utf8");
-    assert.match(html, /Planned \(Plan-Only Verdicts\)/);
-    assert.match(html, /<span class="lbl">Planned<\/span>/);
+    const prs = readEmbeddedReportData(readFileSync(res.htmlPath, "utf8"))!.detail.prs;
+    const view = (n: number) => prs.find((p) => p.state.prNumber === n)!.view;
+    assert.equal(view(11).planned, true);
+    assert.equal(view(11).planTrack, "fast-path (would merge as-is)");
+    assert.equal(view(12).planTrack, "migrate (would edit, verify, then merge)");
+    assert.equal(view(13).planned, false);
   });
 
   test("warns when discovery could not read a Renovate PR body", () => {
@@ -353,7 +453,8 @@ describe("generateReport", () => {
     const res = generateReport({ runDir, now: new Date("2026-12-02T10:05:00Z") });
     const md = readFileSync(res.mdPath, "utf8");
     assert.match(md, /### Discovery Warnings\n- Renovate PR body format not recognized on 1 PR \(acme\/app#7\) written by Renovate 46\.0\.0/);
-    assert.match(readFileSync(res.htmlPath, "utf8"), /<h3>Discovery Warnings<\/h3>/);
+    const warnings = readEmbeddedReportData(readFileSync(res.htmlPath, "utf8"))!.detail.view.warnings;
+    assert.match(warnings[0], /^Renovate PR body format not recognized on 1 PR \(acme\/app#7\)/);
   });
 
   test("planning outside plan-only stays In Progress", () => {

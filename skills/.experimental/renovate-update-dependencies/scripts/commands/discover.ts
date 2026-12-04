@@ -225,6 +225,9 @@ export async function runDiscover(
 
   if (options.runDir) {
     writeDiscoveryResult(options.runDir, result);
+    // `generatedAt` marks the scan's start; PR events mark its end, which the
+    // monitor uses as the Discover → Work boundary and the start of queue waits.
+    const scannedAt = options.now ?? new Date();
     for (const pr of allPrs) {
       const existing = readPrState(options.runDir, pr.repo, pr.number);
       upsertPrState(
@@ -253,7 +256,7 @@ export async function runDiscover(
             ? { message: `Skipped during discovery: ${pr.skipReason}` }
             : {}),
         },
-        now,
+        scannedAt,
       );
     }
   }
