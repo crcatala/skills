@@ -64,6 +64,11 @@ Rules:
      spawned worker/verifier and dependency-executing subprocesses.
    - Use strict lockfile installs (`pnpm install --frozen-lockfile`,
      `npm ci --ignore-scripts`, `bundle install`, `uv sync --frozen`).
+   - It also sets `npm_config_yes=false`, so `npx <tool>` refuses to download
+     a package that isn't installed. A native Worker's shell doesn't get this
+     env, so the worker playbook says to install first and use `npx --no` /
+     `npm run`: a bare `npx biome` before `npm ci` downloads and runs the
+     unrelated npm package `biome`, not `@biomejs/biome`.
 2. **Lifecycle script escalation check**:
    - Flag newly added or modified `preinstall`, `install`, `postinstall`, or
      `prepare` entries in `package.json` diffs (library helper

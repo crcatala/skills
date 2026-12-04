@@ -871,7 +871,7 @@ describe("monitor --web HTTP/SSE server & security boundaries", () => {
       "20261202-050000-run005",
     ];
     for (const id of ids) {
-      initRun({
+      const { runDir } = initRun({
         stateRoot,
         mode: "dry-run",
         repos: ["acme/app"],
@@ -879,6 +879,7 @@ describe("monitor --web HTTP/SSE server & security boundaries", () => {
         keepRuns: 3,
         runId: id,
       });
+      finishRun(runDir); // Unfinished, recently active runs are never pruned.
     }
 
     const server = await startMonitorWebServer({ stateRoot, port: 0 });

@@ -174,6 +174,7 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
   const env = options.env ?? process.env;
   const cfg = loadConfig({
     configPath: options.configPath,
+    runDir: options.runDir,
     repo: options.repo,
     repoRoot: options.repoRoot,
     env,

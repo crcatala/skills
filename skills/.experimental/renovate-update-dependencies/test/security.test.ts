@@ -36,6 +36,7 @@ describe("buildScrubbedEnv", () => {
     assert.equal(clean.HOME, "/tmp/home");
     assert.equal(clean.XDG_CONFIG_HOME, "/tmp/cfg");
     assert.equal(clean.GIT_TERMINAL_PROMPT, "0");
+    assert.equal(clean.npm_config_yes, "false");
     assert.equal(clean.npm_config_ignore_scripts, "true");
     assert.equal(clean.PNPM_CONFIG_IGNORE_SCRIPTS, "true");
     assert.equal(clean.YARN_ENABLE_SCRIPTS, "false");

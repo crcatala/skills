@@ -45,7 +45,9 @@ export type SkipReason =
   | "cooldown"
   | "action-age"
   | "already-held"
-  | "automerge-green";
+  | "automerge-green"
+  /** Another live pr-only/autonomous run on this machine holds the repo's lease. */
+  | "repo-busy";
 
 /** One row of the "This PR contains the following updates" table. */
 export interface RenovateUpdateRow {
@@ -123,6 +125,8 @@ export interface RepoOverride {
   verify?: VerifyConfig;
 }
 
+export type WorkerDispatch = "subagents" | "inline";
+
 export interface SkillConfig {
   scope: {
     default_owner: string;
@@ -139,6 +143,12 @@ export interface SkillConfig {
     worker_timeout_minutes: number;
     max_ci_retries: number;
     max_review_rounds: number;
+    /**
+     * How a `native` Worker runs: `subagents` (one fresh subagent per PR, up to
+     * `max_parallel_repos` at once, one per repo) or `inline` (the host agent
+     * does the Worker's work itself, one repo after another).
+     */
+    worker_dispatch: WorkerDispatch;
   };
   agents: {
     default_harness: string;
@@ -280,6 +290,8 @@ export interface DiscoveredRepoSummary {
   branchProtection: BranchProtectionInfo;
   prs: DiscoveredPr[];
   error?: string;
+  /** Set when another live pr-only/autonomous run holds this repo (its PRs are `repo-busy`). */
+  busy?: { runId: string; mode: ExecutionMode; idleMinutes: number };
 }
 
 export interface DiscoverResult {
@@ -298,6 +310,8 @@ export interface DiscoverResult {
     skippedActionAge: number;
     skippedAlreadyHeld: number;
     skippedAutomergeGreen: number;
+    /** PRs in repos another live writing run holds (absent on older results). */
+    skippedRepoBusy?: number;
     osvCount: number;
     /** PR bodies without a Renovate update table (optional for older discovery.json). */
     unrecognizedBodies?: number;
@@ -368,6 +382,12 @@ export interface RunMeta {
   };
   stateDir: string;
   configSources: string[];
+  /**
+   * `init-run --set` overrides for this run only (nested like config.json).
+   * Every command given `--run-dir` applies them on top of the run's config
+   * snapshot (`<runDir>/config.json`), never the live global file.
+   */
+  configOverrides?: Record<string, unknown>;
   /** Agent role settings in effect for this run (absent on runs created before this field existed). */
   agents?: Partial<Record<SpawnRole, RunAgentRecord>>;
   /** Session stats, written by `report --finalize`. */

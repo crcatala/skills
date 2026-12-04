@@ -9,6 +9,7 @@ import type {
   RepoOverride,
   ResolvedRepoConfig,
   SkillConfig,
+  WorkerDispatch,
 } from "./types.ts";
 
 export const SKILL_SLUG = "renovate-update-dependencies";
@@ -63,6 +64,7 @@ export function createDefaultConfig(): SkillConfig {
       worker_timeout_minutes: 45,
       max_ci_retries: 3,
       max_review_rounds: 2,
+      worker_dispatch: "subagents",
     },
     agents: {
       default_harness: "native",
@@ -134,7 +136,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function readJsonFile(path: string): Record<string, unknown> {
+export function readJsonFile(path: string): Record<string, unknown> {
   let raw: string;
   try {
     raw = readFileSync(path, "utf8");
@@ -231,6 +233,14 @@ function mergeGlobalConfig(
     }
     if (o.max_review_rounds !== undefined) {
       cfg.orchestration.max_review_rounds = assertPositiveInt(o.max_review_rounds, "orchestration.max_review_rounds", true);
+    }
+    if (o.worker_dispatch !== undefined) {
+      if (o.worker_dispatch !== "subagents" && o.worker_dispatch !== "inline") {
+        throw new Error(
+          `Invalid orchestration.worker_dispatch: ${String(o.worker_dispatch)} (expected "subagents" or "inline")`,
+        );
+      }
+      cfg.orchestration.worker_dispatch = o.worker_dispatch as WorkerDispatch;
     }
   }
 
@@ -574,11 +584,235 @@ function applyRepoOverride(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Per-run overrides (`init-run --set key=value`) and the run's config snapshot
+// ---------------------------------------------------------------------------
+
+/** `init-run` copies the global config here, so a run never sees later edits. */
+export const RUN_CONFIG_SNAPSHOT = "config.json";
+
+const ROLE_NAMES = ["worker", "verifier", "triage"] as const;
+const ROLE_FIELDS = ["harness", "model", "effort"] as const;
+
+/** Keys `--set` refuses, with the flag or file to use instead. */
+const NOT_SETTABLE: Record<string, string> = {
+  "orchestration.mode": "use --mode (or --plan-only / --dry-run)",
+};
+
+/** Every dotted key `--set` accepts: config leaves except per-repo sections. */
+export function settableConfigKeys(): string[] {
+  const keys: string[] = [];
+  const walk = (value: unknown, path: string[]): void => {
+    if (isPlainObject(value)) {
+      for (const [k, v] of Object.entries(value)) walk(v, [...path, k]);
+      return;
+    }
+    keys.push(path.join("."));
+  };
+  const defaults = createDefaultConfig() as unknown as Record<string, unknown>;
+  for (const [section, value] of Object.entries(defaults)) {
+    // monitor.* acts at init-run (pruning, auto-launch), not during a run;
+    // a run-only keep_runs could prune another session's runs.
+    if (section === "repos" || section === "agents" || section === "monitor") continue;
+    walk(value, [section]);
+  }
+  keys.push("agents.default_harness");
+  for (const role of ROLE_NAMES) {
+    for (const field of ROLE_FIELDS) keys.push(`agents.roles.${role}.${field}`);
+  }
+  return keys.filter((k) => !(k in NOT_SETTABLE)).sort();
+}
+
+function parseOverrideValue(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw; // Bare words such as `all` or `codex` are strings.
+  }
+}
+
+function deepMerge(
+  target: Record<string, unknown>,
+  source: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...target };
+  for (const [k, v] of Object.entries(source)) {
+    out[k] = isPlainObject(v) && isPlainObject(out[k])
+      ? deepMerge(out[k] as Record<string, unknown>, v)
+      : v;
+  }
+  return out;
+}
+
+/**
+ * Parses repeated `--set key=value` flags into a nested override object. Values
+ * are JSON when they parse (`true`, `3`, `["a"]`), otherwise plain strings.
+ * Throws on unknown keys and on values of the wrong type.
+ */
+export function parseConfigOverrides(sets: string[]): Record<string, unknown> {
+  const allowed = new Set(settableConfigKeys());
+  let out: Record<string, unknown> = {};
+  for (const entry of sets) {
+    const eq = entry.indexOf("=");
+    if (eq <= 0) {
+      throw new Error(`--set expects key=value, got "${entry}"`);
+    }
+    const key = entry.slice(0, eq).trim();
+    if (NOT_SETTABLE[key]) {
+      throw new Error(`--set cannot change ${key}: ${NOT_SETTABLE[key]}`);
+    }
+    if (key.startsWith("repos.") || key === "repos") {
+      throw new Error(
+        "--set applies to every repo in the run; per-repo settings live in config.json (repos.<owner/repo>) or the repo's own file",
+      );
+    }
+    if (!allowed.has(key)) {
+      throw new Error(`--set: unknown config key "${key}" (run \`config keys\` for the list)`);
+    }
+    const nested = key
+      .split(".")
+      .reverse()
+      .reduce<unknown>((acc, part) => ({ [part]: acc }), parseOverrideValue(entry.slice(eq + 1)));
+    out = deepMerge(out, nested as Record<string, unknown>);
+  }
+  // Type-check the values the same way config.json is checked.
+  applyConfigOverrides(createDefaultConfig(), out, { allowLoosening: true });
+  return out;
+}
+
+const SAFETY_TRUE_IS_SAFE = [
+  "require_blind_verifier_on_edits",
+  "respect_stability_days",
+  "verify_pinned_action_age",
+  "require_verified_action_timestamp",
+  "ignore_scripts",
+] as const;
+
+/**
+ * Applies run overrides on top of a resolved config. Safety gates can only be
+ * tightened: the guard switches in `policy` (`ignore_scripts`, cooldowns,
+ * blind verifier, verified Action timestamps), `min_action_age_days`,
+ * `verifier_sandbox`, `auto_merge_source_migrations`, `bias`, and the scope
+ * lists. Lists such as `policy.forbid_paths` are added to, never replaced.
+ * Preferences (merge strategy, which agent runs a role, comments) are free.
+ * A run started from an agent's reading of untrusted text must not be able to
+ * switch a guard off, so loosening throws; the operator changes config.json,
+ * or passes `--ignore-cooldown`, for that.
+ */
+export function applyConfigOverrides<T extends SkillConfig>(
+  cfg: T,
+  overrides: Record<string, unknown>,
+  options: { allowLoosening?: boolean } = {},
+): T {
+  const raw = structuredClone(overrides);
+  const agents = raw.agents;
+  if (isPlainObject(agents) && isPlainObject(agents.roles)) {
+    for (const [role, entry] of Object.entries(agents.roles)) {
+      const current = cfg.agents.roles[role as (typeof ROLE_NAMES)[number]];
+      if (isPlainObject(entry) && current) agents.roles[role] = { ...current, ...entry };
+    }
+  }
+  const policy = raw.policy;
+  if (isPlainObject(policy)) {
+    for (const key of ["forbid_paths", "high_scrutiny_patterns"] as const) {
+      if (Array.isArray(policy[key])) {
+        policy[key] = Array.from(new Set([...cfg.policy[key], ...(policy[key] as unknown[])]));
+      }
+    }
+  }
+  const scope = raw.scope;
+  if (isPlainObject(scope) && Array.isArray(scope.exclude_repos)) {
+    scope.exclude_repos = Array.from(new Set([...cfg.scope.exclude_repos, ...(scope.exclude_repos as unknown[])]));
+  }
+  const next = mergeGlobalConfig(cfg, raw) as T;
+  if (!options.allowLoosening) {
+    const loosened: string[] = [];
+    for (const key of SAFETY_TRUE_IS_SAFE) {
+      if (cfg.policy[key] && !next.policy[key]) loosened.push(`policy.${key}`);
+    }
+    if (next.policy.min_action_age_days < cfg.policy.min_action_age_days) {
+      loosened.push("policy.min_action_age_days");
+    }
+    if (cfg.policy.verifier_sandbox === "required" && next.policy.verifier_sandbox !== "required") {
+      loosened.push("policy.verifier_sandbox");
+    }
+    // Unattended merges of migrated code, and the upgrade-leaning bias, are
+    // the operator's call: a run can switch them off, never on.
+    if (!cfg.policy.auto_merge_source_migrations && next.policy.auto_merge_source_migrations) {
+      loosened.push("policy.auto_merge_source_migrations");
+    }
+    if (cfg.policy.bias === "conservative" && next.policy.bias !== "conservative") {
+      loosened.push("policy.bias");
+    }
+    // Scope lists: exclusions are added to; an include list can only shrink.
+    const included = new Set(cfg.scope.include_repos);
+    if (
+      cfg.scope.include_repos.length > 0 &&
+      (next.scope.include_repos.length === 0 || next.scope.include_repos.some((r) => !included.has(r)))
+    ) {
+      loosened.push("scope.include_repos");
+    }
+    if (loosened.length > 0) {
+      throw new Error(
+        `--set can only tighten safety settings; it would loosen ${loosened.join(", ")}. ` +
+          "Use --ignore-cooldown for cooldowns, or change config.json if the operator wants this permanently.",
+      );
+    }
+  }
+  return next;
+}
+
+/**
+ * Keys a `--set` replaces in a repo's own `repos.<owner/repo>` entry of the
+ * operator's config, e.g. `["github.post_comments"]`. Shown in the summary so
+ * overriding a deliberate per-repo `never`/`false` is never silent.
+ */
+export function overriddenRepoKeys(
+  repoEntry: RepoOverride | undefined,
+  overrides: Record<string, unknown>,
+): string[] {
+  if (!repoEntry) return [];
+  const set = new Set<string>();
+  const walk = (value: unknown, path: string[]): void => {
+    if (isPlainObject(value)) {
+      for (const [k, v] of Object.entries(value)) walk(v, [...path, k]);
+    } else {
+      set.add(path.join("."));
+    }
+  };
+  walk(overrides, []);
+  const entryKeys: string[] = [];
+  if (repoEntry.merge_strategy !== undefined) entryKeys.push("policy.merge_strategy");
+  for (const [k, v] of Object.entries(repoEntry.github ?? {})) if (v !== undefined) entryKeys.push(`github.${k}`);
+  for (const [k, v] of Object.entries(repoEntry.policy ?? {})) if (v !== undefined) entryKeys.push(`policy.${k}`);
+  return entryKeys.filter((k) => set.has(k));
+}
+
+/** The `--set` overrides recorded in a run's run.json, if any. */
+export function readRunConfigOverrides(runDir: string): Record<string, unknown> | undefined {
+  const metaPath = join(runDir, "run.json");
+  if (!existsSync(metaPath)) return undefined;
+  try {
+    const meta = JSON.parse(readFileSync(metaPath, "utf8")) as { configOverrides?: unknown };
+    return isPlainObject(meta.configOverrides) ? meta.configOverrides : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface LoadConfigOptions {
   configPath?: string;
   repo?: string;
   repoRoot?: string;
   env?: NodeJS.ProcessEnv;
+  /**
+   * The run directory, for commands acting inside a run: its config snapshot
+   * replaces the live global file (unless `configPath` is given) and its
+   * recorded `--set` overrides apply.
+   */
+  runDir?: string;
+  /** `--set` overrides (nested), applied after the run's recorded ones. */
+  overrides?: Record<string, unknown>;
   cliOverrides?: {
     mode?: ExecutionMode;
     mergeStrategy?: MergeStrategy;
@@ -592,7 +826,16 @@ export function loadConfig(options: LoadConfigOptions = {}): ResolvedRepoConfig 
   const sources: string[] = ["built-in defaults"];
   let base = createDefaultConfig();
 
-  const globalPath = options.configPath ?? getConfigPath(env);
+  let globalPath = options.configPath ?? getConfigPath(env);
+  let overrides: Record<string, unknown> | undefined;
+  if (options.runDir) {
+    const snapshot = join(options.runDir, RUN_CONFIG_SNAPSHOT);
+    if (!options.configPath && existsSync(snapshot)) globalPath = snapshot;
+    overrides = readRunConfigOverrides(options.runDir);
+  }
+  if (options.overrides && Object.keys(options.overrides).length > 0) {
+    overrides = deepMerge(overrides ?? {}, options.overrides);
+  }
   if (existsSync(globalPath)) {
     base = mergeGlobalConfig(base, readJsonFile(globalPath));
     sources.push(globalPath);
@@ -611,6 +854,13 @@ export function loadConfig(options: LoadConfigOptions = {}): ResolvedRepoConfig 
   if (options.repo && base.repos[options.repo]) {
     applyRepoOverride(resolved, base.repos[options.repo], false);
     sources.push(`global.repos["${options.repo}"]`);
+  }
+
+  // Run overrides beat the operator's per-repo entries (the operator asked for
+  // them for this run); the repo's own file below can still only narrow.
+  if (overrides && Object.keys(overrides).length > 0) {
+    Object.assign(resolved, applyConfigOverrides(resolved, overrides), { config_sources: sources });
+    sources.push("run overrides (--set)");
   }
 
   if (options.repoRoot) {

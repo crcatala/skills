@@ -272,6 +272,7 @@ export async function cliCiWait(argv: string[]): Promise<void> {
       "timeout-minutes",
       "tail-lines",
       "config",
+      "run-dir",
     ],
   });
 
@@ -288,6 +289,7 @@ export async function cliCiWait(argv: string[]): Promise<void> {
         "  --tail-lines <n>           Lines of failing job log tail to fetch (default 80)",
         "  --ignore-cooldown          Do not stop on pending renovate/stability-days",
         "  --allow-no-checks          Treat 0 checks after grace window as green even on protected branches",
+        "  --run-dir <path>           Read the run's config snapshot and --set overrides",
         "  --config <path>            Explicit config JSON path",
       ].join("\n"),
     );
@@ -304,6 +306,7 @@ export async function cliCiWait(argv: string[]): Promise<void> {
   const detected = await detectRepoFromCwd(process.cwd());
   const cfg = loadConfig({
     configPath: getStringFlag(flags, "config"),
+    runDir: getStringFlag(flags, "run-dir"),
     repo,
     repoRoot: repoRootForTarget(detected, repo),
     cliOverrides: {

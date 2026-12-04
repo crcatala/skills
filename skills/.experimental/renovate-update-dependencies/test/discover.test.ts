@@ -18,6 +18,7 @@ import {
   readPrState,
   recordLocalHold,
 } from "../scripts/lib/state.ts";
+import { claimRepoLease } from "../scripts/lib/leases.ts";
 import type { CommandRunner } from "../scripts/lib/types.ts";
 
 const tempDirs: string[] = [];
@@ -1104,6 +1105,39 @@ describe("runDiscover", () => {
     const prState = readPrState(runDir, "acme/app", 11);
     assert.equal(prState?.phase, "skipped");
     assert.equal(prState?.skipReason, "automerge-green");
+  });
+
+  test("skips a repo another live writing run holds as repo-busy", async () => {
+    const stateRoot = mkTemp();
+    const other = initRun({ stateRoot, mode: "autonomous", repos: ["acme/app"], configSources: [], keepRuns: 5 });
+    claimRepoLease({ stateRoot, repo: "acme/app", runId: other.meta.runId, mode: "autonomous" });
+    const { runDir } = initRun({ stateRoot, mode: "autonomous", repos: ["acme/app"], configSources: [], keepRuns: 5 });
+    const payload = repoPayload([
+      renovatePr(11, "chore(deps): update dependency vitest to v4 (major)", [
+        { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE" },
+      ]),
+    ]);
+    const runner: CommandRunner = async (cmd, args) => {
+      if (cmd === "git") return { stdout: "", stderr: "not a git repo", exitCode: 128 };
+      if (args[1] === "graphql") return { stdout: payload, stderr: "", exitCode: 0 };
+      if (args[1]?.endsWith("/files")) return { stdout: "[]", stderr: "", exitCode: 0 };
+      if (args[1]?.includes("/actions/runs") || args[1]?.includes("/commits/")) {
+        return { stdout: "{}", stderr: "", exitCode: 0 };
+      }
+      throw new Error(`Unexpected command: ${cmd} ${args.join(" ")}`);
+    };
+
+    const result = await runDiscover({
+      repo: "acme/app",
+      runDir,
+      env: { XDG_CONFIG_HOME: mkTemp(), RENOVATE_UPDATE_DEPENDENCIES_STATE_DIR: stateRoot },
+      runner,
+    });
+
+    assert.equal(result.queue.length, 0);
+    assert.equal(result.totals.skippedRepoBusy, 1);
+    assert.equal(result.repos[0].busy?.runId, other.meta.runId);
+    assert.equal(readPrState(runDir, "acme/app", 11)?.skipReason, "repo-busy");
   });
 
   test("handles multi-page --slurp PR file lists (>30 files) and fails closed on missing workflow patch", async () => {

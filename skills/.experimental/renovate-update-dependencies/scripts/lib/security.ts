@@ -159,6 +159,10 @@ export function buildScrubbedEnv(
 
   // Always disable interactive git credential prompts in automated subprocesses.
   out.GIT_TERMINAL_PROMPT = "0";
+  // `npx <tool>` must never download a package that is not installed: before
+  // `npm ci`, `npx biome` fetched and ran an unrelated npm package named
+  // `biome` (dogfood D26). Equivalent to `npx --no`.
+  out.npm_config_yes = "false";
 
   if (options.ignoreScripts !== false) {
     out.npm_config_ignore_scripts = "true";

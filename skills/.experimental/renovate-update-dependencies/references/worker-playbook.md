@@ -18,6 +18,15 @@ with a crisp Decision Brief only when a real Hold boundary is crossed.
 3. **Preserve `ignoreScripts: true`**: Keep lifecycle scripts disabled during
    package installs and use strict CI-equivalent lockfile installs (never
    `--legacy-peer-deps` or `--force` hacks to hide peer incompatibilities).
+   **Install before running any project tool**, and run tools so a missing one
+   fails instead of being downloaded: `npm run <script>`, `npx --no <tool>`,
+   or `npm_config_yes=false` in the environment (spawned harnesses get it
+   already). The same goes for `pnpm dlx`, `yarn dlx` and `bunx`: use them
+   only for a tool the upstream docs name (an official codemod), with its full
+   scoped package name and a version. A bare `npx <tool>` in a worktree without `node_modules` fetches
+   and runs whatever npm package has that name, which may be unrelated to the
+   project's tool (`npx biome` is not `@biomejs/biome`). If that happens, stop,
+   say so in `research.md`, and install properly before going on.
 4. **No shortcuts**: Never delete/skip tests, weaken assertions, add
    `@ts-ignore` / `@ts-expect-error` / `any` / lint-disable comments, or
    silently downgrade a dependency just to make CI green.
@@ -45,6 +54,10 @@ Never rely only on Renovate's truncated PR body. Gather:
   support, TypeScript version) checked against `.node-version`,
   `.ruby-version`, `package.json`, `Dockerfile`, CI matrices, and repo
   `runtime_constraints`.
+- Related PRs in the same repo, such as one PR moving CI to a new runtime and
+  another widening `engines` to it. Proof claimed from another PR counts only
+  once that PR has actually run: merge the one whose CI exercises the new
+  runtime first, or say in `research.md` that the claim is unproven.
 - Supply-chain anomalies: unexpected `preinstall`/`postinstall` additions,
   sudden maintainer transfer, retracted release, or license change (e.g.
   MIT → BSL/AGPL).

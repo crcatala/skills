@@ -50,17 +50,19 @@ export interface FileLockOptions {
   timeoutMs?: number;
   staleMs?: number;
   retryDelayMs?: number;
+  /**
+   * Whether a lock older than `staleMs` may be taken from a holder whose PID
+   * is still alive (default true, for short locks a hung process might hold).
+   * Long-running holders such as a git clone pass false.
+   */
+  expireLiveHolder?: boolean;
 }
 
 /**
  * Cross-process advisory lock using atomic `O_CREAT | O_EXCL` (`wx`) lockfile
  * creation. Recovers stale locks left by crashed processes (dead PID or age > staleMs).
  */
-export function withFileLock<T>(
-  lockPath: string,
-  fn: () => T,
-  options: FileLockOptions = {},
-): T {
+function acquireFileLock(lockPath: string, options: FileLockOptions = {}): () => void {
   const timeoutMs = options.timeoutMs ?? 10_000;
   const staleMs = options.staleMs ?? 30_000;
   const retryDelayMs = options.retryDelayMs ?? 15;
@@ -89,9 +91,11 @@ export function withFileLock<T>(
         const raw = readFileSync(lockPath, "utf8").trim();
         if (raw) {
           const info = JSON.parse(raw) as { pid?: number; createdAt?: number };
-          if (typeof info.pid === "number" && !isPidAlive(info.pid)) {
+          const alive = typeof info.pid === "number" && isPidAlive(info.pid);
+          if (typeof info.pid === "number" && !alive) {
             stale = true;
           } else if (
+            (options.expireLiveHolder !== false || !alive) &&
             typeof info.createdAt === "number" &&
             Date.now() - info.createdAt > staleMs
           ) {
@@ -129,14 +133,44 @@ export function withFileLock<T>(
     }
   }
 
-  try {
-    return fn();
-  } finally {
+  // Release only our own lock: if it was declared stale and taken over, the
+  // file now belongs to the new holder.
+  return () => {
     try {
-      unlinkSync(lockPath);
+      if (readFileSync(lockPath, "utf8").trim() === token) unlinkSync(lockPath);
     } catch {
       // Best-effort unlock.
     }
+  };
+}
+
+export function withFileLock<T>(
+  lockPath: string,
+  fn: () => T,
+  options: FileLockOptions = {},
+): T {
+  const release = acquireFileLock(lockPath, options);
+  try {
+    return fn();
+  } finally {
+    release();
+  }
+}
+
+/**
+ * `withFileLock` for async work, such as a git fetch. Waiting blocks this
+ * process (it has nothing else to do); pass a `staleMs` longer than the work.
+ */
+export async function withFileLockAsync<T>(
+  lockPath: string,
+  fn: () => Promise<T>,
+  options: FileLockOptions = {},
+): Promise<T> {
+  const release = acquireFileLock(lockPath, { retryDelayMs: 200, ...options });
+  try {
+    return await fn();
+  } finally {
+    release();
   }
 }
 
@@ -227,6 +261,10 @@ export function initRun(options: {
   configSources: string[];
   keepRuns: number;
   agents?: RunMeta["agents"];
+  /** Raw global config at start; written to `<runDir>/config.json` for every later command. */
+  configSnapshot?: Record<string, unknown>;
+  /** `--set` overrides for this run only. */
+  configOverrides?: Record<string, unknown>;
   runId?: string;
   now?: Date;
 }): { runDir: string; meta: RunMeta } {
@@ -245,9 +283,15 @@ export function initRun(options: {
     },
     stateDir: dir,
     configSources: [...options.configSources],
+    ...(options.configOverrides && Object.keys(options.configOverrides).length > 0
+      ? { configOverrides: options.configOverrides }
+      : {}),
     ...(options.agents ? { agents: options.agents } : {}),
   };
 
+  if (options.configSnapshot) {
+    writeJsonAtomic(join(dir, "config.json"), options.configSnapshot);
+  }
   writeJsonAtomic(join(dir, "run.json"), meta);
   appendEvent(dir, {
     ts: now.toISOString(),
@@ -300,6 +344,21 @@ export function setRunUsage(runDir: string, usage: RunUsageRecord): RunMeta | nu
   });
 }
 
+export const PRUNE_PROTECT_ACTIVE_MS = 24 * 60 * 60 * 1000;
+
+function isRecentlyActiveUnfinished(runDir: string, now: number): boolean {
+  try {
+    const meta = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8")) as RunMeta;
+    if (meta.finishedAt) return false;
+    let last = Date.parse(meta.startedAt) || 0;
+    const events = join(runDir, "events.ndjson");
+    if (existsSync(events)) last = Math.max(last, statSync(events).mtimeMs);
+    return now - last < PRUNE_PROTECT_ACTIVE_MS;
+  } catch {
+    return false;
+  }
+}
+
 export function pruneOldRuns(stateRoot: string, keepRuns: number): string[] {
   if (keepRuns <= 0) return [];
   const root = runsDir(stateRoot);
@@ -311,7 +370,12 @@ export function pruneOldRuns(stateRoot: string, keepRuns: number): string[] {
     .sort(); // Lexicographic matches YYYYMMDD-HHMMSS-* chronological order.
 
   if (entries.length <= keepRuns) return [];
-  const toDelete = entries.slice(0, entries.length - keepRuns);
+  // Never delete a run another session may still be using: an unfinished run
+  // with activity in the last day is kept even past `keepRuns`.
+  const now = Date.now();
+  const toDelete = entries
+    .slice(0, entries.length - keepRuns)
+    .filter((name) => !isRecentlyActiveUnfinished(join(root, name), now));
   for (const name of toDelete) {
     rmSync(join(root, name), { recursive: true, force: true });
   }

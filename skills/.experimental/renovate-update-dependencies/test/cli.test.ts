@@ -47,6 +47,83 @@ describe("cli.ts", () => {
     assert.match(res.stdout, /safe-merge/);
   });
 
+  test("init-run --set applies to the run only and leads with what to show the user", () => {
+    const tmp = mkTemp();
+    const env = isolatedEnv(tmp);
+    const cfgDir = join(tmp, "cfg", "renovate-update-dependencies");
+    mkdirSync(cfgDir, { recursive: true });
+    const globalPath = join(cfgDir, "config.json");
+    const globalText = `${JSON.stringify({ github: { post_comments: "never" } })}\n`;
+    writeFileSync(globalPath, globalText);
+
+    const init = runCli(
+      ["init-run", "--mode", "dry-run", "--repos", "acme/app", "--set", "github.post_comments=all", "--set", "github.attach_screenshots=true"],
+      env,
+    );
+    assert.equal(init.status, 0, init.stderr);
+    const out = JSON.parse(init.stdout) as { runId: string; runDir: string; showUser: string; meta: { configOverrides: unknown } };
+    assert.deepEqual(Object.keys(out).slice(0, 3), ["runId", "runDir", "showUser"]);
+    assert.match(out.showUser, /monitor --run /);
+    assert.match(out.showUser, /monitor --web --run /);
+    assert.deepEqual(out.meta.configOverrides, { github: { post_comments: "all", attach_screenshots: true } });
+    // The operator's file is untouched; the run has its own copy.
+    assert.equal(readFileSync(globalPath, "utf8"), globalText);
+    assert.deepEqual(JSON.parse(readFileSync(join(out.runDir, "config.json"), "utf8")), { github: { post_comments: "never" } });
+
+    const preview = runCli(["config", "summary", "--repo", "acme/app", "--set", "github.post_comments=all"], env);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stdout, /This run:\s+github\.post_comments=all/);
+
+    const loosen = runCli(["init-run", "--mode", "dry-run", "--repos", "acme/app", "--set", "policy.ignore_scripts=false"], env);
+    assert.equal(loosen.status, 1);
+    assert.match(loosen.stderr, /only tighten/);
+  });
+
+  test("init-run checks --set against every repo's own settings up front", () => {
+    const tmp = mkTemp();
+    const env = isolatedEnv(tmp);
+    const cfgDir = join(tmp, "cfg", "renovate-update-dependencies");
+    mkdirSync(cfgDir, { recursive: true });
+    writeFileSync(
+      join(cfgDir, "config.json"),
+      JSON.stringify({
+        policy: { min_action_age_days: 3 },
+        repos: { "acme/tight": { policy: { min_action_age_days: 10 } }, "acme/quiet": { github: { post_comments: "never" } } },
+      }),
+    );
+    const res = runCli(
+      ["init-run", "--mode", "dry-run", "--repos", "acme/app,acme/tight", "--set", "policy.min_action_age_days=5"],
+      env,
+    );
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /acme\/tight: .*min_action_age_days/);
+
+    const preview = runCli(["config", "summary", "--repos", "acme/app,acme/quiet", "--set", "github.post_comments=all"], env);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stdout, /replaces acme\/quiet's own setting for github\.post_comments/);
+  });
+
+  test("write commands refuse a repo another live run holds; finalize releases it", () => {
+    const tmp = mkTemp();
+    const env = isolatedEnv(tmp);
+    const first = JSON.parse(runCli(["init-run", "--mode", "autonomous", "--repos", "acme/app", "--skip-preflight"], env).stdout) as { runDir: string };
+    const second = JSON.parse(runCli(["init-run", "--mode", "autonomous", "--repos", "acme/app", "--skip-preflight"], env).stdout) as { runDir: string };
+    const merge = (runDir: string) =>
+      runCli(["safe-merge", "--run-dir", runDir, "--repo", "acme/app", "--pr", "7", "--expected-sha", "a".repeat(40)], env, tmp);
+
+    // The first run's merge attempt claims the repo (and then fails for lack of PR state).
+    const ownMerge = merge(first.runDir);
+    assert.doesNotMatch(ownMerge.stderr, /being worked on/);
+    const blocked = merge(second.runDir);
+    assert.notEqual(blocked.status, 0);
+    assert.match(blocked.stderr, /acme\/app is being worked on by run/);
+
+    const fin = runCli(["report", "--run-dir", first.runDir, "--finalize"], env);
+    assert.equal(fin.status, 0, fin.stderr);
+    assert.ok(!existsSync(join(tmp, "state", "renovate-update-dependencies", "leases", "acme__app.json")));
+    assert.doesNotMatch(merge(second.runDir).stderr, /being worked on/);
+  });
+
   test("validates config, initializes a run, and emits PR state + hold marker", () => {
     const tmp = mkTemp();
     const env = {

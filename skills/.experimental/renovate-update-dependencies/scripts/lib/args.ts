@@ -163,3 +163,13 @@ export function getListFlag(
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
 }
+
+/** Every value of a repeatable flag, unsplit (values may contain commas). */
+export function getMultiFlag(
+  flags: ParsedArgs["flags"],
+  name: string,
+): string[] {
+  const val = flags[name];
+  if (val === undefined || typeof val === "boolean") return [];
+  return Array.isArray(val) ? [...val] : [val];
+}

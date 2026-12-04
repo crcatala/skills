@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  finishRun,
   clearLocalHold,
   formatHoldMarker,
   getLocalHold,
@@ -85,7 +86,7 @@ describe("run store and events.ndjson", () => {
       "20261201-040000-000004",
     ];
     for (const runId of ids) {
-      initRun({
+      const { runDir } = initRun({
         stateRoot,
         mode: "plan-only",
         repos: ["acme/app"],
@@ -93,10 +94,14 @@ describe("run store and events.ndjson", () => {
         keepRuns: 0,
         runId,
       });
+      if (runId !== ids[1]) finishRun(runDir);
     }
+    // ids[1] is unfinished and was active just now: another session may be
+    // using it, so it survives past keepRuns.
     const removed = pruneOldRuns(stateRoot, 2);
-    assert.deepEqual(removed, [ids[0], ids[1]]);
+    assert.deepEqual(removed, [ids[0]]);
     assert.equal(existsSync(join(stateRoot, "runs", ids[0])), false);
+    assert.equal(existsSync(join(stateRoot, "runs", ids[1])), true);
     assert.equal(existsSync(join(stateRoot, "runs", ids[3])), true);
   });
 });

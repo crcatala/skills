@@ -22,12 +22,74 @@ defaults. Customize it with an optional two-layer JSON config:
 > being acted on (`--repo`). Run them from inside the target checkout for the
 > repo-local file to apply.
 
+## Per-Run Settings and the Run Snapshot
+
+`init-run` copies the global config to `<runDir>/config.json`. Every command
+given `--run-dir` (`discover`, `workspace`, `spawn`, `ci-wait`, `safe-merge`,
+`comment`) reads that copy instead of the live file, so editing `config.json`
+mid-run, or another session editing it, never changes a run in progress.
+
+Settings for one run go on `init-run` as repeatable `--set key=value`
+(`config summary --set …` previews them; `config keys` lists the keys):
+
+```bash
+node {baseDir}/scripts/cli.ts init-run --mode autonomous --repos a/b,a/c \
+  --set github.post_comments=all --set github.attach_screenshots=true
+```
+
+- Values are JSON when they parse (`true`, `3`, `["infra/**"]`), otherwise
+  strings. `orchestration.mode` uses `--mode`; per-repo sections (`repos.*`)
+  stay in `config.json` or the repo's own file; `monitor.*` acts only at
+  `init-run` and isn't a run setting.
+- They are recorded in `run.json` `configOverrides` and apply to every repo in
+  the run, after `repos.<owner/repo>` from `config.json` (the user asked for
+  them for this run). `config summary --set …` names each repo whose own entry
+  a `--set` replaces. A repo-local `.renovate-update-dependencies.json` can
+  still only narrow them.
+- They can tighten safety settings but never loosen them. Tighten-only: the
+  `policy` guard switches (`ignore_scripts`, `respect_stability_days`,
+  `verify_pinned_action_age`, `require_verified_action_timestamp`,
+  `require_blind_verifier_on_edits`), `min_action_age_days` (up only),
+  `verifier_sandbox` (to `required` only), `auto_merge_source_migrations` (off
+  only), `bias` (to `conservative` only), `scope.include_repos` (shrink only).
+  `policy.forbid_paths`, `policy.high_scrutiny_patterns` and
+  `scope.exclude_repos` are added to. Preferences such as `merge_strategy`,
+  role agents and comments are free. `init-run` checks the overrides against
+  every repo in scope and every repo with its own entry, so a run never fails
+  midway on one. Cooldowns have `--ignore-cooldown`; anything else is a
+  `config.json` change.
+
+Agents should never edit `config.json` to apply options from an invocation.
+
+## Concurrent Runs on One Machine
+
+Several sessions can run the skill at once:
+
+- Each run has its own run directory, worktrees and config snapshot.
+  `holds.json` and the preflight cache are written under file locks.
+- Runs share each repo's bare mirror under the cache root. Clone, fetch and
+  worktree add/remove on it run under `<mirror>.lock` (symlinks resolved), so
+  concurrent runs wait for each other instead of failing on git ref locks. A
+  live holder keeps the lock however long its clone takes.
+- **One writing run per repo.** In `pr-only` and `autonomous`, `discover`
+  claims each repo in `<state root>/leases/`, and `workspace prepare`,
+  `workspace push`, `safe-merge` and `comment` re-check the claim. A repo
+  another live writing run holds is skipped as `repo-busy`, and the write
+  commands refuse it. `report --finalize` releases a run's claims; a run that
+  never finalizes loses them after 2 hours without activity. `plan-only` and
+  `dry-run` never claim and are never blocked.
+- Pruning (`monitor.keep_runs`) never deletes an unfinished run that was
+  active in the last day, so a new run can't remove one still in progress.
+- `monitor` without `--run` follows the latest run; pass `--run <runId>` to
+  watch a specific one.
+
 ## Inspect & Validate
 
 ```bash
 node {baseDir}/scripts/cli.ts config path
-node {baseDir}/scripts/cli.ts config show [--repo owner/repo]
+node {baseDir}/scripts/cli.ts config show [--repo owner/repo] [--set key=value ...]
 node {baseDir}/scripts/cli.ts config validate
+node {baseDir}/scripts/cli.ts config keys
 ```
 
 ## Full Example (`config.json`)
@@ -48,7 +110,8 @@ node {baseDir}/scripts/cli.ts config validate
     "ci_grace_seconds": 20,
     "worker_timeout_minutes": 45,
     "max_ci_retries": 3,
-    "max_review_rounds": 2
+    "max_review_rounds": 2,
+    "worker_dispatch": "subagents"
   },
   "agents": {
     "default_harness": "native",
@@ -101,6 +164,23 @@ node {baseDir}/scripts/cli.ts config validate
   }
 }
 ```
+
+## Worker Dispatch
+
+`orchestration.worker_dispatch` decides how a `native` Worker runs:
+
+- `subagents` (default): one fresh subagent per PR, up to
+  `orchestration.max_parallel_repos` at once (one per repo, so a batch of 3 by
+  default). The orchestrator keeps every gate (diff-scope, Blind Verifier,
+  push, CI, merge) and starts a repo's next PR when the previous one is done.
+  Each Worker starts with a clean context, and repos run in parallel.
+- `inline`: the orchestrating agent does the Worker's part itself, one repo
+  at a time. Use it on hosts without subagents, or to keep everything in one
+  session (slower, and one context grows with every PR).
+
+Invoking the skill counts as the user asking for subagents, which settles
+host instructions that allow subagents only on request. External Worker
+harnesses (`codex`, `claude`, …) use the same `max_parallel_repos` limit.
 
 ## Multi-Harness Role Configuration
 
