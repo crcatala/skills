@@ -111,7 +111,8 @@ Before editing code, decide the track and write a short plan in `research.md`:
      cleanly naming the exact culprit package**—never silently downgrade one
      package on Renovate's branch.
 4. **New dependencies**: a migration may promote a package already in the
-   lockfile (installed because the upgraded package depends on it) to a
+   lockfile at the diff base (Renovate's last commit, before any of the
+   skill's commits; installed because the upgraded package depends on it) to a
    direct dependency, pinned to the resolved version; name the package that
    brought it in. A package that isn't in the lockfile yet is a hold in
    `autonomous` mode (`hold-policy.md`, boundary 3).

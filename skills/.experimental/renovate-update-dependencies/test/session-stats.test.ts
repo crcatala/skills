@@ -285,7 +285,8 @@ describe("report: agent usage", () => {
     const subDir = join(transcript.replace(/\.jsonl$/, ""), "subagents");
     writeFileSync(join(subDir, "agent-a1.meta.json"), JSON.stringify({ description: "Worker: app #5 bump x" }));
     const subs = readClaudeSubagentStats(transcript);
-    assert.deepEqual(subs.map((s) => [s.description, s.stats.toolCalls]), [["Worker: app #5 bump x", 3]]);
+    // msg_1 is a copy of an orchestrator response: it stays with the orchestrator.
+    assert.deepEqual(subs.map((s) => [s.description, s.stats.toolCalls, s.stats.tokens.total]), [["Worker: app #5 bump x", 2, 1177]]);
 
     const { runDir } = initRun({
       stateRoot: mkTemp(),
@@ -300,19 +301,22 @@ describe("report: agent usage", () => {
     const res = generateReport({ runDir, finalize: true, now: new Date("2026-12-02T11:00:00Z") });
     assert.equal(readRunMeta(runDir)?.usage?.nativeWorkers?.["acme/app#5"]?.measured, 1);
     const md = readFileSync(res.mdPath, "utf8");
-    assert.match(md, /\| acme\/app#5 \| 2\.3k tokens · 3 tool calls · 2 responses \(1\/1 runs\) \| — \|/);
+    assert.match(md, /\| acme\/app#5 \| 1\.2k tokens · 2 tool calls · 1 response \(1\/1 runs\) \| — \|/);
   });
 
   test("matches Worker descriptions to run PRs, full slug first, short name only when unique", () => {
     const st = (repo: string, prNumber: number) => ({ repo, prNumber, phase: "queued" as const, proofFiles: [], updatedAt: "x" });
-    const states = [st("acme/app", 5), st("acme/cli", 5), st("other/app", 7), st("acme/web", 9)];
+    const states = [st("acme/app", 5), st("acme/cli", 5), st("other/app", 7), st("acme/web", 9), st("other/web", 9)];
     assert.equal(prKeyForWorkerDescription("Worker: acme/app#5 vitest v5", states), "acme/app#5");
     assert.equal(prKeyForWorkerDescription("Worker: ACME/App #5", states), "acme/app#5");
-    assert.equal(prKeyForWorkerDescription("Worker: web #9 lockfile", states), "acme/web#9");
+    assert.equal(prKeyForWorkerDescription("Worker: acme/web#9 lockfile", states), "acme/web#9");
+    // Two run PRs are `web #9`: the short form is ambiguous, so nothing is credited.
+    assert.equal(prKeyForWorkerDescription("Worker: web #9 lockfile", states), undefined);
     assert.equal(prKeyForWorkerDescription("Worker: app #7", states), "other/app#7");
     // Ambiguous or unknown: not credited.
     assert.equal(prKeyForWorkerDescription("Worker: acme/app#6", states), undefined);
     assert.equal(prKeyForWorkerDescription("Research: acme/app#5", states), undefined);
+    assert.equal(prKeyForWorkerDescription("Verifier: acme/app#5 round 1", states), undefined);
     const s = { source: "claude" as const, sessions: 1, assistantMessages: 1, toolCalls: 2, tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 2 }, models: [] };
     const credited = creditNativeWorkers(
       [

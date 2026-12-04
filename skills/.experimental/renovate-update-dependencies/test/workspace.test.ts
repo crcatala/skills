@@ -18,7 +18,9 @@ import {
   repoRootForTarget,
   worktreePathForPr,
 } from "../scripts/lib/git.ts";
-import type { CommandRunner } from "../scripts/lib/types.ts";
+import { cliWorkspace } from "../scripts/commands/workspace.ts";
+import { initRun, readPrState, upsertPrState, writeDiscoveryResult } from "../scripts/lib/state.ts";
+import type { CommandRunner, DiscoverResult } from "../scripts/lib/types.ts";
 
 const tempDirs: string[] = [];
 const mkTemp = (): string => {
@@ -330,5 +332,65 @@ describe("git helpers", () => {
       git(originDir, "rev-parse", "refs/heads/renovate/push-test"),
       pushed.headSha,
     );
+  });
+
+  test("rebase recomputes the @types/node note from the rebased tree", async () => {
+    const originDir = join(mkTemp(), "origin.git");
+    const seedDir = mkTemp();
+    const cacheRoot = mkTemp();
+    const pkg = (engines: string) => `${JSON.stringify({ name: "demo", engines: { node: engines } }, null, 2)}\n`;
+
+    git(seedDir, "init", "-q", "-b", "main");
+    writeFileSync(join(seedDir, "package.json"), pkg(">=22"));
+    git(seedDir, "add", "-A");
+    git(seedDir, "commit", "-q", "-m", "init");
+    git(seedDir, "clone", "--bare", "-q", seedDir, originDir);
+    git(seedDir, "remote", "add", "origin", originDir);
+
+    git(seedDir, "checkout", "-q", "-b", "renovate/node-types");
+    writeFileSync(join(seedDir, "types.txt"), "@types/node@26\n");
+    git(seedDir, "add", "-A");
+    git(seedDir, "commit", "-q", "-m", "chore(deps): update @types/node to v26");
+    git(seedDir, "push", "-q", "origin", "renovate/node-types");
+
+    // A sibling PR raised the floor to 26 and merged first.
+    git(seedDir, "checkout", "-q", "main");
+    writeFileSync(join(seedDir, "package.json"), pkg(">=26"));
+    git(seedDir, "commit", "-q", "-am", "chore(deps): require node 26");
+    git(seedDir, "push", "-q", "origin", "main");
+
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({ stateRoot, mode: "dry-run", repos: ["acme/demo"], configSources: [], keepRuns: 5 });
+    const staleNote = "`@types/node` 26 is newer than the oldest supported Node (22, from `engines.node`), so ...";
+    writeDiscoveryResult(runDir, {
+      repos: [
+        {
+          repo: "acme/demo",
+          prs: [{ number: 12, updates: [{ package: "@types/node", from: "^22.0.0", to: "^26.0.0" }], notes: [staleNote] }],
+        },
+      ],
+    } as unknown as DiscoverResult);
+    upsertPrState(runDir, "acme/demo", 12, { phase: "queued", notes: [staleNote, "another note"] });
+
+    const wt = await prepareWorktree("acme/demo", {
+      cacheRoot,
+      runId: "run-notes",
+      prNumber: 12,
+      headRef: "renovate/node-types",
+      remoteUrl: originDir,
+    });
+    const log = console.log;
+    console.log = () => {};
+    try {
+      await cliWorkspace([
+        "rebase", "--worktree", wt.worktreeDir, "--base-ref", "main",
+        "--run-dir", runDir, "--repo", "acme/demo", "--pr", "12",
+      ]);
+    } finally {
+      console.log = log;
+    }
+    // The floor is now 26, so the stale note is gone and other notes stay.
+    assert.deepEqual(readPrState(runDir, "acme/demo", 12)?.notes, ["another note"]);
+    await cleanupWorktree("acme/demo", wt.worktreeDir, { cacheRoot });
   });
 });

@@ -71,6 +71,12 @@ block.
    - Verify `engines`, lockfile integrity, `ignoreScripts` preservation,
      runtime constraints (`production_node`, etc.), and absence of suspicious
      lifecycle script additions or license changes.
+   - Any new direct dependency the diff adds must already be in the lockfile
+     at the diff base (Renovate's last commit, before any of the skill's
+     commits), as a dependency of the upgraded package, at the version now
+     pinned. Check the lockfile at that base, not the current one: an earlier
+     round's commit can make a new package look pre-existing. A package that
+     wasn't there is `blocking` in `autonomous` mode.
 6. **High-scrutiny boundary check**:
    - If the package matches `policy.high_scrutiny_patterns` (auth, crypto,
      payments, ORM/migrations) and the affected surface cannot be meaningfully

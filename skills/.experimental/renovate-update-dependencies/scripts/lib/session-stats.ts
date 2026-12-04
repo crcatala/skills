@@ -179,8 +179,11 @@ export function claudeSubagentFiles(transcript: string): string[] {
   }
 }
 
-/** Accumulates Claude Code transcript entries; a response counts once (its largest usage copy). */
-function claudeScanner(window?: TimeWindow) {
+/**
+ * Accumulates Claude Code transcript entries; a response counts once (its
+ * largest usage copy). Responses whose id is in `exclude` are skipped.
+ */
+function claudeScanner(window?: TimeWindow, exclude?: ReadonlySet<string>) {
   const responses = new Map<string, { tokens: TokenTotals; model?: string }>();
   const tools = new Set<string>();
   const span = new Span();
@@ -193,6 +196,7 @@ function claudeScanner(window?: TimeWindow) {
         const msg = obj(e.message);
         const id = str(msg?.id) ?? str(e.uuid);
         if (e.type !== "assistant" || !msg || !id || msg.model === "<synthetic>") continue;
+        if (exclude?.has(id)) continue;
         any = true;
         for (const block of Array.isArray(msg.content) ? msg.content : []) {
           const b = obj(block);
@@ -241,13 +245,22 @@ export function readClaudeSessionStats(transcript: string, window?: TimeWindow):
 /**
  * Each subagent of a Claude Code session with the description it was launched
  * with (`agent-*.meta.json` beside its transcript), for crediting native
- * Workers to PRs. Subagents with no activity in the window are left out.
+ * Workers to PRs. Subagents with no activity in the window are left out, and
+ * a response also in the main transcript stays with the orchestrator.
  */
 export function readClaudeSubagentStats(
   transcript: string,
   window?: TimeWindow,
 ): Array<{ description: string; stats: AgentSessionStats }> {
   const out: Array<{ description: string; stats: AgentSessionStats }> = [];
+  const main = readLines(transcript);
+  const mainIds = new Set<string>();
+  if (typeof main !== "string") {
+    for (const e of main) {
+      const id = e.type === "assistant" ? (str(obj(e.message)?.id) ?? str(e.uuid)) : undefined;
+      if (id) mainIds.add(id);
+    }
+  }
   for (const file of claudeSubagentFiles(transcript)) {
     let description = "";
     try {
@@ -259,7 +272,7 @@ export function readClaudeSubagentStats(
     if (!description) continue;
     const entries = readLines(file);
     if (typeof entries === "string") continue;
-    const scanner = claudeScanner(window);
+    const scanner = claudeScanner(window, mainIds);
     if (scanner.scan(entries)) out.push({ description, stats: scanner.stats() });
   }
   return out;

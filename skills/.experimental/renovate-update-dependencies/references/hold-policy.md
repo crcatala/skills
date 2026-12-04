@@ -16,8 +16,9 @@ Work through these autonomously (Worker + Blind Verifier + CI):
   flaky check) that blocks proving the upgrade. Keep it in its own commit,
   name it in `research.md` and the refactor summary, and keep it minimal; it
   goes through diff-scope and the Verifier like any other edit.
-- Promoting a package that is **already in the lockfile** because the upgraded
-  package depends on it (for example a migration that imports
+- Promoting a package that is **already in the lockfile at the diff base**
+  (Renovate's last commit, before any of the skill's own commits) because the
+  upgraded package depends on it (for example a migration that imports
   `@mswjs/interceptors`, which `msw` already installs) to a direct
   dependency. Pin it to the version the lockfile already resolves, and say in
   `research.md` which package brought it in.
@@ -34,8 +35,10 @@ Work through these autonomously (Worker + Blind Verifier + CI):
   Node 22. Nothing changes at runtime; typecheck just stops catching newer
   APIs. Merge it when CI passes on every supported runtime. `discover` adds a
   note to the PR when it can read the floor (`engines.node`, else `.nvmrc` /
-  `.node-version`); the report and the PR comment show it with the Renovate
-  rule that would cap the types. If discovery found no floor but CI or docs
+  `.node-version`), and `workspace prepare` / `rebase` recompute it from the
+  PR's own tree, so a floor a sibling PR raised (or a non-default target
+  branch) is reflected. The report and the PR comment show it with the
+  Renovate rule that would cap the types. If discovery found no floor but CI or docs
   show one, say the same in `research.md` and the refactor summary. When the
   same run has a PR that raises the floor (`engines`, CI matrix), finish that
   one first so the typings bump is routine. Follow an existing cap (a Renovate
@@ -65,7 +68,8 @@ or after retry/review caps) when **any** of these six boundaries is crossed:
    violation, unexpected lifecycle script escalation (`preinstall`/`postinstall`),
    maintainer/tarball anomaly, retracted version, or a new unresolved CVE
    introduced by the bump. Also a migration that adds a direct dependency on a
-   package **not already in the lockfile**: in `autonomous` mode hold it and
+   package **not in the lockfile at the diff base** (a commit from an earlier
+   round doesn't make it pre-existing): in `autonomous` mode hold it and
    name the package (a new package needs an owner's yes); in `pr-only` finish
    it as ready for human merge and name the new package in the summary.
 4. **Confirmed upstream regression with no clean workaround**: Reproducible
