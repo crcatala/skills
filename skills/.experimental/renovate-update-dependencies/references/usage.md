@@ -75,5 +75,9 @@ Usual progression: plan-only, then dry-run, then pr-only, then autonomous.
   it as `repo-busy`.
 - `node {baseDir}/scripts/cli.ts monitor` (or `--web`): follow a live run or
   browse past runs.
+- `node {baseDir}/scripts/cli.ts version`: this copy's build id. Installers
+  copy the skill, so compare it with the id from your source checkout; a
+  different id means the install is stale. Each run's report names the build
+  that ran it.
 - Results: `~/.local/state/renovate-update-dependencies/runs/<id>/report.md`
   (and `report.html`).

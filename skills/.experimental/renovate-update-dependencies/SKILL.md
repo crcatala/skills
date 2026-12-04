@@ -152,8 +152,8 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
 
    Its JSON starts with `runId`, `runDir` and `showUser`. **Send `showUser` to
    the user verbatim in your next message, before any other step**: it holds
-   the results path and the copy-paste monitor commands (and the localhost URL
-   if `monitor.auto_launch: "web"` started one). Don't truncate the output
+   the results path, the skill build id and the copy-paste monitor commands
+   (and the localhost URL if `monitor.auto_launch: "web"` started one). Don't truncate the output
    before reading it.
 
    `init-run` copies the global config to `<runDir>/config.json` and records

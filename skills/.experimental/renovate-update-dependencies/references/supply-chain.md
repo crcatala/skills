@@ -69,6 +69,9 @@ Rules:
      env, so the worker playbook says to install first and use `npx --no` /
      `npm run`: a bare `npx biome` before `npm ci` downloads and runs the
      unrelated npm package `biome`, not `@biomejs/biome`.
+   - The one deliberate fetch is a package-manager bump: the Worker fetches
+     exactly the version the PR pins, preferring `corepack` (checks the
+     `packageManager` hash) or `mise`, and records how in `research.md`.
 2. **Lifecycle script escalation check**:
    - Flag newly added or modified `preinstall`, `install`, `postinstall`, or
      `prepare` entries in `package.json` diffs (library helper

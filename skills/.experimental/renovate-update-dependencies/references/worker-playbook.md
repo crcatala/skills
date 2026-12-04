@@ -27,6 +27,14 @@ with a crisp Decision Brief only when a real Hold boundary is crossed.
    and runs whatever npm package has that name, which may be unrelated to the
    project's tool (`npx biome` is not `@biomejs/biome`). If that happens, stop,
    say so in `research.md`, and install properly before going on.
+   **A package-manager bump** (a PR changing `packageManager`, `engines` or
+   `.tool-versions` for pnpm/yarn/bun/npm) needs the new version, which is the
+   thing under review. Fetch exactly the version the PR pins and nothing
+   else, preferring a tool that checks it: `corepack pnpm@<v> install …`
+   (verifies the `+sha512…` hash when `packageManager` carries one) or `mise
+   exec pnpm@<v> -- …`. `npx --yes pnpm@<v>` with the exact pinned version is
+   acceptable when neither is available; record which one you used in
+   `research.md`. Never a range, `latest` or a version the PR doesn't name.
 4. **No shortcuts**: Never delete/skip tests, weaken assertions, add
    `@ts-ignore` / `@ts-expect-error` / `any` / lint-disable comments, or
    silently downgrade a dependency just to make CI green.

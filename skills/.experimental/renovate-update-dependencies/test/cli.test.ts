@@ -47,6 +47,14 @@ describe("cli.ts", () => {
     assert.match(res.stdout, /safe-merge/);
   });
 
+  test("version prints the build id of this copy", () => {
+    const res = runCli(["version", "--json"]);
+    assert.equal(res.status, 0, res.stderr);
+    const build = JSON.parse(res.stdout) as { id: string; files: number };
+    assert.match(build.id, /^[0-9a-f]{12}$/);
+    assert.ok(build.files > 10);
+  });
+
   test("init-run --set applies to the run only and leads with what to show the user", () => {
     const tmp = mkTemp();
     const env = isolatedEnv(tmp);
@@ -61,8 +69,15 @@ describe("cli.ts", () => {
       env,
     );
     assert.equal(init.status, 0, init.stderr);
-    const out = JSON.parse(init.stdout) as { runId: string; runDir: string; showUser: string; meta: { configOverrides: unknown } };
+    const out = JSON.parse(init.stdout) as {
+      runId: string;
+      runDir: string;
+      showUser: string;
+      meta: { configOverrides: unknown; skill?: { id: string } };
+    };
     assert.deepEqual(Object.keys(out).slice(0, 3), ["runId", "runDir", "showUser"]);
+    assert.match(out.meta.skill?.id ?? "", /^[0-9a-f]{12}$/);
+    assert.ok(out.showUser.includes(`Skill build ${out.meta.skill?.id}`));
     assert.match(out.showUser, /monitor --run /);
     assert.match(out.showUser, /monitor --web --run /);
     assert.deepEqual(out.meta.configOverrides, { github: { post_comments: "all", attach_screenshots: true } });
