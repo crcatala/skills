@@ -243,6 +243,7 @@ export async function runDiscover(
           requiresHumanMerge: pr.requiresHumanMerge,
           baselineFailingChecks: pr.baselineFailingChecks,
           actionAgeFindings: pr.actionAgeFindings,
+          notes: pr.notes ?? [],
           skipReason: pr.skipReason,
           phase: existing ? existing.phase : pr.skipReason ? "skipped" : "queued",
           ...(pr.skipReason && !existing
@@ -315,6 +316,7 @@ export function formatDiscoverHuman(result: DiscoverResult): string {
       lines.push(
         `  [${pr.priority}] ${pr.repo}#${pr.number} · ${ciSummary}${humanFlag} · ${pr.title}`,
       );
+      for (const note of pr.notes ?? []) lines.push(`      note: ${note}`);
     }
   }
 

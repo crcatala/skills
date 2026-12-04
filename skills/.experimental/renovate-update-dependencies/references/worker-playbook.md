@@ -66,6 +66,9 @@ Never rely only on Renovate's truncated PR body. Gather:
   another widening `engines` to it. Proof claimed from another PR counts only
   once that PR has actually run: merge the one whose CI exercises the new
   runtime first, or say in `research.md` that the claim is unproven.
+- Discovery notes on the PR (`notes` in `state.json`, e.g. `@types/node`
+  newer than the repo's oldest supported Node). They don't block the PR;
+  `hold-policy.md` says how to handle each.
 - Supply-chain anomalies: unexpected `preinstall`/`postinstall` additions,
   sudden maintainer transfer, retracted release, or license change (e.g.
   MIT → BSL/AGPL).
@@ -107,7 +110,12 @@ Before editing code, decide the track and write a short plan in `research.md`:
    - If one package in the group hits a real Hold boundary, **hold the PR
      cleanly naming the exact culprit package**—never silently downgrade one
      package on Renovate's branch.
-4. **Update and add tests**:
+4. **New dependencies**: a migration may promote a package already in the
+   lockfile (installed because the upgraded package depends on it) to a
+   direct dependency, pinned to the resolved version; name the package that
+   brought it in. A package that isn't in the lockfile yet is a hold in
+   `autonomous` mode (`hold-policy.md`, boundary 3).
+5. **Update and add tests**:
    - Update tests whose internals genuinely changed (never weakening behavioral
      assertions).
    - Add targeted regression tests exercising every migrated call site so the
@@ -117,7 +125,10 @@ Before editing code, decide the track and write a short plan in `research.md`:
 Save proof artifacts inside `prs/<id>/proof/` (never commit proof files to git)
 and register them via `emit --proof`. Capture command output without colours
 (`NO_COLOR=1 FORCE_COLOR=0`); `emit --proof` also strips terminal escape codes
-from `.txt`, `.log`, `.md` and `.out` proof files inside `prs/<id>/`:
+from `.txt`, `.log`, `.md` and `.out` proof files inside `prs/<id>/`. Don't set
+those for a test suite that asserts on colours (help or formatter output): run
+it as CI does and let `emit --proof` strip the codes, or a colour-off run fails
+tests that pass in CI.
 
 | App / Package Type | Required Proof |
 | --- | --- |

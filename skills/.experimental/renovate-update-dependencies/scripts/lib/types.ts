@@ -280,6 +280,8 @@ export interface DiscoveredPr {
   skipReason: SkipReason | null;
   holdMarker: HoldMarkerInfo | null;
   requiresHumanMerge: boolean;
+  /** Facts for the owner that don't block the PR (e.g. `@types/node` above the repo's oldest Node). */
+  notes?: string[];
 }
 
 export interface DiscoveredRepoSummary {
@@ -447,6 +449,11 @@ export interface RunUsageRecord {
   host?: { name: string; stats?: AgentSessionStats; unavailable?: string };
   /** External harness spawns summed per role across all PRs. */
   spawns?: Partial<Record<SpawnRole, AgentUsageRecord>>;
+  /**
+   * Native Worker subagents credited to PRs by their launch description
+   * (`Worker: owner/repo#123 …`), keyed `owner/repo#123`. Claude Code hosts only.
+   */
+  nativeWorkers?: Record<string, AgentUsageRecord>;
 }
 
 export interface DiffScopeRecord {
@@ -531,6 +538,8 @@ export interface PrStateRecord {
   proofFiles: string[];
   /** URL of the review comment the skill posted on the PR (github.post_comments). */
   reviewCommentUrl?: string;
+  /** Discovery notes for the owner (shown in the report and the PR comment). */
+  notes?: string[];
   updatedAt: string;
 }
 

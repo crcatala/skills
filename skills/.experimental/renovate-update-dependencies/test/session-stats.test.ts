@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { generateReport } from "../scripts/commands/report.ts";
+import { creditNativeWorkers, generateReport, prKeyForWorkerDescription } from "../scripts/commands/report.ts";
 import {
   addSpawnUsage,
   codexEventStats,
@@ -13,6 +13,7 @@ import {
   readAntigravityTranscriptStats,
   readClaudeSessionStats,
   readCodexRolloutStats,
+  readClaudeSubagentStats,
   readPiSessionStats,
   type StatsOutcome,
 } from "../scripts/lib/session-stats.ts";
@@ -277,6 +278,53 @@ describe("report: agent usage", () => {
     const html = readFileSync(res.htmlPath, "utf8");
     assert.match(html, /<h2>6\. Agent Usage<\/h2>/);
     assert.match(html, /Usage: claude-code: 2\.3k tokens/);
+  });
+
+  test("credits native Worker subagents to their PRs by launch description", () => {
+    const transcript = writeClaudeSession(mkTemp());
+    const subDir = join(transcript.replace(/\.jsonl$/, ""), "subagents");
+    writeFileSync(join(subDir, "agent-a1.meta.json"), JSON.stringify({ description: "Worker: app #5 bump x" }));
+    const subs = readClaudeSubagentStats(transcript);
+    assert.deepEqual(subs.map((s) => [s.description, s.stats.toolCalls]), [["Worker: app #5 bump x", 3]]);
+
+    const { runDir } = initRun({
+      stateRoot: mkTemp(),
+      mode: "dry-run",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 5,
+      now: new Date("2026-12-02T09:59:00Z"),
+      agents: { worker: { harness: "native", preflight: "native", host: { name: "claude-code", sessionFile: transcript } } },
+    });
+    upsertPrState(runDir, "acme/app", 5, { phase: "dry-run-verified", title: "chore(deps): bump x" });
+    const res = generateReport({ runDir, finalize: true, now: new Date("2026-12-02T11:00:00Z") });
+    assert.equal(readRunMeta(runDir)?.usage?.nativeWorkers?.["acme/app#5"]?.measured, 1);
+    const md = readFileSync(res.mdPath, "utf8");
+    assert.match(md, /\| acme\/app#5 \| 2\.3k tokens · 3 tool calls · 2 responses \(1\/1 runs\) \| — \|/);
+  });
+
+  test("matches Worker descriptions to run PRs, full slug first, short name only when unique", () => {
+    const st = (repo: string, prNumber: number) => ({ repo, prNumber, phase: "queued" as const, proofFiles: [], updatedAt: "x" });
+    const states = [st("acme/app", 5), st("acme/cli", 5), st("other/app", 7), st("acme/web", 9)];
+    assert.equal(prKeyForWorkerDescription("Worker: acme/app#5 vitest v5", states), "acme/app#5");
+    assert.equal(prKeyForWorkerDescription("Worker: ACME/App #5", states), "acme/app#5");
+    assert.equal(prKeyForWorkerDescription("Worker: web #9 lockfile", states), "acme/web#9");
+    assert.equal(prKeyForWorkerDescription("Worker: app #7", states), "other/app#7");
+    // Ambiguous or unknown: not credited.
+    assert.equal(prKeyForWorkerDescription("Worker: acme/app#6", states), undefined);
+    assert.equal(prKeyForWorkerDescription("Research: acme/app#5", states), undefined);
+    const s = { source: "claude" as const, sessions: 1, assistantMessages: 1, toolCalls: 2, tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 2 }, models: [] };
+    const credited = creditNativeWorkers(
+      [
+        { description: "Worker: acme/app#5 first", stats: s },
+        { description: "Worker: acme/app#5 retry", stats: s },
+        { description: "Explore repo", stats: s },
+      ],
+      states,
+    );
+    assert.deepEqual(Object.keys(credited), ["acme/app#5"]);
+    assert.equal(credited["acme/app#5"].spawns, 2);
+    assert.equal(credited["acme/app#5"].stats?.toolCalls, 4);
   });
 
   test("reports after finalize reuse the stored usage, even once transcripts are gone", () => {

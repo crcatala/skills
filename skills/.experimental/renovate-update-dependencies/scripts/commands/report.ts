@@ -3,7 +3,7 @@ import { basename, extname, isAbsolute, join, relative } from "node:path";
 import { getBoolFlag, getStringFlag, parseArgs, UsageError } from "../lib/args.ts";
 import { formatAgentLabel } from "../lib/harnesses.ts";
 import { formatUnrecognizedBodies } from "./discover.ts";
-import { collectHostStats, mergeStats } from "../lib/session-stats.ts";
+import { addSpawnUsage, collectHostStats, mergeStats, readClaudeSubagentStats } from "../lib/session-stats.ts";
 import { releaseRunLeases, stateRootForRunDir } from "../lib/leases.ts";
 import { formatSkillBuild } from "../lib/skill-build.ts";
 import {
@@ -306,6 +306,16 @@ export function computeRunUsage(
       ...(Number.isFinite(until) ? { until } : {}),
     });
     usage.host = { name: host.name, ...("stats" in outcome ? { stats: outcome.stats } : { unavailable: outcome.unavailable }) };
+    if (host.name === "claude-code" && host.sessionFile) {
+      const workers = creditNativeWorkers(
+        readClaudeSubagentStats(host.sessionFile, {
+          ...(Number.isFinite(since) ? { since } : {}),
+          ...(Number.isFinite(until) ? { until } : {}),
+        }),
+        states,
+      );
+      if (Object.keys(workers).length > 0) usage.nativeWorkers = workers;
+    }
   }
   const spawns: Partial<Record<SpawnRole, AgentUsageRecord>> = {};
   for (const s of states) {
@@ -328,6 +338,49 @@ export function computeRunUsage(
   }
   if (Object.keys(spawns).length > 0) usage.spawns = spawns;
   return usage;
+}
+
+/**
+ * Matches a Worker subagent's description to a PR in this run: `owner/repo#123`
+ * first, else `repo #123` when exactly one run PR has that repo name and number.
+ * Only descriptions starting with "Worker" count.
+ */
+export function prKeyForWorkerDescription(description: string, states: PrStateRecord[]): string | undefined {
+  if (!/^\s*worker\b/i.test(description)) return undefined;
+  const full = description.match(/([\w.-]+\/[\w.-]+)\s*#(\d+)/);
+  if (full) {
+    const hit = states.find(
+      (s) => s.prNumber === Number(full[2]) && s.repo.toLowerCase() === full[1].toLowerCase(),
+    );
+    return hit ? `${hit.repo}#${hit.prNumber}` : undefined;
+  }
+  const short = description.match(/([\w.-]+)\s*#(\d+)/);
+  if (!short) return undefined;
+  const hits = states.filter(
+    (s) => s.prNumber === Number(short[2]) && s.repo.split("/")[1]?.toLowerCase() === short[1].toLowerCase(),
+  );
+  return hits.length === 1 ? `${hits[0].repo}#${hits[0].prNumber}` : undefined;
+}
+
+export function creditNativeWorkers(
+  subagents: Array<{ description: string; stats: AgentSessionStats }>,
+  states: PrStateRecord[],
+): Record<string, AgentUsageRecord> {
+  const out: Record<string, AgentUsageRecord> = {};
+  for (const sub of subagents) {
+    const key = prKeyForWorkerDescription(sub.description, states);
+    if (key) out[key] = addSpawnUsage(out[key], { stats: sub.stats });
+  }
+  return out;
+}
+
+/** A PR's Worker usage: external spawns when recorded, else its native subagents. */
+function workerUsage(meta: RunMeta | null, state: PrStateRecord): AgentUsageRecord | undefined {
+  return state.usage?.worker ?? meta?.usage?.nativeWorkers?.[`${state.repo}#${state.prNumber}`];
+}
+
+function hasPrUsage(meta: RunMeta | null, state: PrStateRecord): boolean {
+  return Boolean(workerUsage(meta, state) || state.usage?.verifier);
 }
 
 export function formatTokenCount(n: number): string {
@@ -431,13 +484,13 @@ function renderUsageMarkdown(meta: RunMeta | null, entries: ReportPrEntry[]): st
   }
   lines.push("");
   if (!meta?.usage?.host) lines.push(`Note: the ${ORCHESTRATOR_NOT_MEASURED}.`, "");
-  const perPr = entries.filter((e) => e.state.usage && Object.keys(e.state.usage).length > 0);
+  const perPr = entries.filter((e) => hasPrUsage(meta, e.state));
   if (perPr.length > 0) {
     lines.push("| PR | Worker | Verifier |", "| --- | --- | --- |");
     for (const e of perPr) {
       const cell = (u?: AgentUsageRecord) =>
         !u ? "—" : u.stats ? `${formatStatsLine(u.stats)} (${u.measured}/${u.spawns} runs)` : `no stats (${u.gaps?.[0] ?? "unknown"})`;
-      lines.push(`| ${formatPrLinkMd(e.state)} | ${escapeMdCell(cell(e.state.usage?.worker))} | ${escapeMdCell(cell(e.state.usage?.verifier))} |`);
+      lines.push(`| ${formatPrLinkMd(e.state)} | ${escapeMdCell(cell(workerUsage(meta, e.state)))} | ${escapeMdCell(cell(e.state.usage?.verifier))} |`);
     }
     lines.push("");
   }
@@ -457,14 +510,14 @@ function renderUsageHtml(meta: RunMeta | null, entries: ReportPrEntry[]): string
         `<tr><td>${escapeHtml(r.agent)}</td><td>${escapeHtml(r.sessions)}</td><td>${n(r.stats, (s) => String(s.assistantMessages))}</td><td>${n(r.stats, (s) => String(s.toolCalls))}</td><td>${n(r.stats, (s) => formatTokenCount(s.tokens.input))}</td><td>${n(r.stats, (s) => formatTokenCount(s.tokens.output))}</td><td>${n(r.stats, (s) => formatTokenCount(s.tokens.cacheRead))}</td><td>${n(r.stats, (s) => formatTokenCount(s.tokens.cacheWrite))}</td><td>${n(r.stats, (s) => s.models.join(", ") || "—")}</td><td>${escapeHtml(r.note + costNote(r.stats))}</td></tr>`,
     )
     .join("");
-  const perPr = entries.filter((e) => e.state.usage && Object.keys(e.state.usage).length > 0);
+  const perPr = entries.filter((e) => hasPrUsage(meta, e.state));
   const cell = (u?: AgentUsageRecord) =>
     !u ? dash : escapeHtml(u.stats ? `${formatStatsLine(u.stats)} (${u.measured}/${u.spawns} runs)` : `no stats (${u.gaps?.[0] ?? "unknown"})`);
   const perPrHtml =
     perPr.length === 0
       ? ""
       : `<table><thead><tr><th>PR</th><th>Worker</th><th>Verifier</th></tr></thead><tbody>${perPr
-          .map((e) => `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${cell(e.state.usage?.worker)}</td><td>${cell(e.state.usage?.verifier)}</td></tr>`)
+          .map((e) => `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${cell(workerUsage(meta, e.state))}</td><td>${cell(e.state.usage?.verifier)}</td></tr>`)
           .join("")}</tbody></table>`;
   const orchestratorNote = meta?.usage?.host
     ? ""
@@ -672,6 +725,11 @@ function computeCounts(
   };
 }
 
+/** PRs carrying discovery notes, except ones this run skipped. */
+function entriesWithNotes(entries: ReportPrEntry[]): ReportPrEntry[] {
+  return entries.filter((e) => (e.state.notes?.length ?? 0) > 0 && e.state.phase !== "skipped");
+}
+
 function formatPrLinkMd(state: PrStateRecord): string {
   const label = `${state.repo}#${state.prNumber}`;
   const url = safeHttpUrl(state.url);
@@ -760,6 +818,16 @@ export function renderReportMarkdown(
     }
   }
   lines.push("");
+
+  const noted = entriesWithNotes(entries);
+  if (noted.length > 0) {
+    lines.push("## Notes (no action needed to merge)");
+    lines.push("");
+    for (const entry of noted) {
+      for (const note of entry.state.notes ?? []) lines.push(`- ${formatPrLinkMd(entry.state)}: ${note}`);
+    }
+    lines.push("");
+  }
 
   // 2. Ready for Human Merge
   lines.push("## 2. Ready for Human Merge");
@@ -1062,6 +1130,14 @@ export function renderReportHtml(
           })
           .join("\n");
 
+  const notedEntries = entriesWithNotes(entries);
+  const notesHtml =
+    notedEntries.length === 0
+      ? ""
+      : `<section><h2>Notes (no action needed to merge)</h2><ul>${notedEntries
+          .flatMap((e) => (e.state.notes ?? []).map((n) => `<li>${renderPrLinkHtml(e.state)}: ${escapeHtml(n)}</li>`))
+          .join("")}</ul></section>`;
+
   const readyHtml =
     ready.length === 0
       ? '<p class="muted">None.</p>'
@@ -1340,6 +1416,8 @@ export function renderReportHtml(
       <h2>1. Decisions Needed (Held PRs)</h2>
       ${heldHtml}
     </section>
+
+    ${notesHtml}
 
     <section>
       <h2>2. Ready for Human Merge</h2>
