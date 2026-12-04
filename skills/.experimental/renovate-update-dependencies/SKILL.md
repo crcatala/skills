@@ -224,7 +224,10 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
   when asked are satisfied. Give each PR a fresh Worker subagent and keep up
   to `max_parallel_repos` of them running at once, one per repo (a batch of
   up to 3 by default; start a repo's next PR as soon as its previous one is
-  finished). You prepare and rebase the worktree (Phase 3 step 1); the Worker
+  finished). Launch each one with the description `Worker: <owner/repo>#<n>
+  <dependency>` (e.g. `Worker: acme/app#42 vitest v5`): the report credits a
+  Worker's usage to its PR by that description. You prepare and rebase the
+  worktree (Phase 3 step 1); the Worker
   does step 2 there (research, migration, proof, commit, its emits) and
   returns a short summary: track, edits yes/no, proof paths, any hold,
   caveats. You keep every gate: `diff-scope`, the Blind Verifier (built from

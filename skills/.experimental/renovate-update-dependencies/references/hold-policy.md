@@ -8,7 +8,20 @@ for effort size.
 ## 1. Do NOT Hold For
 
 Work through these autonomously (Worker + Blind Verifier + CI):
-- Large mechanical or structural refactors across many files.
+- Large mechanical or structural refactors across many files, including a
+  framework major with its official codemod and coupled bumps (adapter,
+  compiler, plugin). Size alone is never a reason to hold; the owner accepts
+  unattended merges of these once the Verifier approves and CI is green.
+- A fix for a failure already red on the base branch (a date-dependent test, a
+  flaky check) that blocks proving the upgrade. Keep it in its own commit,
+  name it in `research.md` and the refactor summary, and keep it minimal; it
+  goes through diff-scope and the Verifier like any other edit.
+- Promoting a package that is **already in the lockfile at the diff base**
+  (Renovate's last commit, before any of the skill's own commits) because the
+  upgraded package depends on it (for example a migration that imports
+  `@mswjs/interceptors`, which `msw` already installs) to a direct
+  dependency. Pin it to the version the lockfile already resolves, and say in
+  `research.md` which package brought it in.
 - 1:1 API renames, import path moves, option restructurings, or type signature
   updates with clear behavioral equivalents.
 - Test updates required because internal mocks/fixtures changed (while
@@ -19,11 +32,18 @@ Work through these autonomously (Worker + Blind Verifier + CI):
   steps documented upstream.
 - Dev-only typings or tooling whose major is newer than the repo's lowest
   supported runtime, for example `@types/node` 26 while `engines` still allows
-  Node 22. This is a judgment call, not a product decision: merge it when CI
-  passes on every supported runtime, and note the gap in `research.md`. Follow
-  an existing cap (a Renovate `allowedVersions` rule, or typings deliberately
-  pinned to the floor) if the repo already has one. Don't add a cap or close
-  the PR on your own.
+  Node 22. Nothing changes at runtime; typecheck just stops catching newer
+  APIs. Merge it when CI passes on every supported runtime. `discover` adds a
+  note to the PR when it can read the floor (`engines.node`, else `.nvmrc` /
+  `.node-version`), and `workspace prepare` / `rebase` recompute it from the
+  PR's own tree, so a floor a sibling PR raised (or a non-default target
+  branch) is reflected. The report and the PR comment show it with the
+  Renovate rule that would cap the types. If discovery found no floor but CI or docs
+  show one, say the same in `research.md` and the refactor summary. When the
+  same run has a PR that raises the floor (`engines`, CI matrix), finish that
+  one first so the typings bump is routine. Follow an existing cap (a Renovate
+  `allowedVersions` rule, or typings deliberately pinned to the floor) if the
+  repo already has one. Don't add a cap or close the PR on your own.
 - Any choice that maintainers could reasonably make either way without
   breaking users. Pick the sensible default, record why in `research.md`, and
   continue. Hold only when a wrong guess would break users or commit the
@@ -47,7 +67,11 @@ or after retry/review caps) when **any** of these six boundaries is crossed:
 3. **Supply-chain or security red flag**: Unaged release or SHA-pinned Action
    violation, unexpected lifecycle script escalation (`preinstall`/`postinstall`),
    maintainer/tarball anomaly, retracted version, or a new unresolved CVE
-   introduced by the bump.
+   introduced by the bump. Also a migration that adds a direct dependency on a
+   package **not in the lockfile at the diff base** (a commit from an earlier
+   round doesn't make it pre-existing): in `autonomous` mode hold it and
+   name the package (a new package needs an owner's yes); in `pr-only` finish
+   it as ready for human merge and name the new package in the summary.
 4. **Confirmed upstream regression with no clean workaround**: Reproducible
    upstream bug in the target version with no safe shim or patch.
 5. **Unverifiable high-blast-radius runtime path**: High-scrutiny dependency
@@ -97,6 +121,11 @@ recommendation directly into the top section of `report.md` and `report.html`:
 ## Recommendation
 <1–2 sentences naming the recommended option and why it is the best path forward.>
 ```
+
+Every option must be something a maintainer could accept as is. Never offer a
+shortcut the Worker playbook forbids (weakening or deleting a test, an
+assertion, a type check or a lint rule to get green) as an option, not even a
+discouraged one: offer a real alternative, or fewer options.
 
 ## 4. Recording a Hold
 

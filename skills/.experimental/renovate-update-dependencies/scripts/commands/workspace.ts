@@ -19,9 +19,22 @@ import {
 } from "../lib/git.ts";
 import { countPriorNonRenovateCommits } from "../lib/github.ts";
 import { assertRepoLease } from "../lib/leases.ts";
-import { readPrState, readRunMeta, upsertPrState } from "../lib/state.ts";
+import { detectNodeFloorInDir, refreshTypesNodeNote } from "../lib/node-floor.ts";
+import { readDiscoveryResult, readPrState, readRunMeta, upsertPrState } from "../lib/state.ts";
 import type { ExecutionMode } from "../lib/types.ts";
 import { mostRestrictiveMode } from "./safe-merge.ts";
+
+/**
+ * Notes recomputed from the worktree's own files (its target branch, after any
+ * sibling PR merged): a stale `@types/node` note would post the wrong advice.
+ */
+function refreshedNotes(runDir: string, repo: string, prNumber: number, worktreeDir: string): { notes: string[] } {
+  const pr = readDiscoveryResult(runDir)
+    ?.repos.find((r) => r.repo === repo)
+    ?.prs.find((p) => p.number === prNumber);
+  const existing = readPrState(runDir, repo, prNumber)?.notes ?? pr?.notes;
+  return { notes: refreshTypesNodeNote(existing, pr?.updates, detectNodeFloorInDir(worktreeDir)) };
+}
 
 export async function cliWorkspace(argv: string[]): Promise<void> {
   const [action, ...rest] = argv;
@@ -117,6 +130,7 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
           worktreeBaseSha: diffBaseSha,
           headSha: result.headSha,
           priorCommits,
+          ...refreshedNotes(runDir, repo, prNumber, result.worktreeDir),
         });
       }
       console.log(JSON.stringify({ ...result, diffBaseSha, priorCommits }, null, 2));
@@ -150,6 +164,7 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
         upsertPrState(runDir, repo, prNumber, {
           worktreeBaseSha: diffBaseSha,
           headSha: result.headSha,
+          ...refreshedNotes(runDir, repo, prNumber, worktreeDir),
         });
       }
       console.log(JSON.stringify({ ...result, ...(diffBaseSha ? { diffBaseSha } : {}) }, null, 2));

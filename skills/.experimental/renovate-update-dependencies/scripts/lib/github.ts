@@ -1,5 +1,6 @@
 import { assertCommandOk, defaultCommandRunner } from "./exec.ts";
 import { matchGlob } from "./git.ts";
+import { detectNodeFloor, typesNodeAheadNote } from "./node-floor.ts";
 import { getLocalHold, parseHoldMarker } from "./state.ts";
 import type {
   ActionAgeFinding,
@@ -1190,6 +1191,15 @@ query($owner: String!, $name: String!) {
         requiredStatusCheckContexts
       }
     }
+    packageJson: object(expression: "HEAD:package.json") {
+      ... on Blob { text }
+    }
+    nvmrc: object(expression: "HEAD:.nvmrc") {
+      ... on Blob { text }
+    }
+    nodeVersionFile: object(expression: "HEAD:.node-version") {
+      ... on Blob { text }
+    }
     pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) {
       nodes {
         number
@@ -1291,6 +1301,9 @@ interface GraphQlRepoResponse {
           requiredStatusCheckContexts?: string[];
         } | null;
       } | null;
+      packageJson?: { text?: string | null } | null;
+      nvmrc?: { text?: string | null } | null;
+      nodeVersionFile?: { text?: string | null } | null;
       pullRequests?: {
         nodes?: Array<{
           number: number;
@@ -1430,6 +1443,12 @@ export async function discoverRepoPrs(
   const branchProtection = toBranchProtection(
     repository.defaultBranchRef?.branchProtectionRule,
   );
+
+  const nodeFloor = detectNodeFloor({
+    packageJson: repository.packageJson?.text ?? undefined,
+    nvmrc: repository.nvmrc?.text ?? undefined,
+    nodeVersion: repository.nodeVersionFile?.text ?? undefined,
+  });
 
   const prs: DiscoveredPr[] = [];
   for (const node of repository.pullRequests?.nodes ?? []) {
@@ -1577,6 +1596,7 @@ export async function discoverRepoPrs(
       skipReason,
       holdMarker,
       requiresHumanMerge,
+      ...notesField(typesNodeAheadNote(classified.updates, nodeFloor)),
     });
   }
 
@@ -1593,6 +1613,11 @@ export async function discoverRepoPrs(
     branchProtection,
     prs,
   };
+}
+
+function notesField(...notes: Array<string | undefined>): { notes?: string[] } {
+  const present = notes.filter((n): n is string => Boolean(n));
+  return present.length > 0 ? { notes: present } : {};
 }
 
 function filterRepoSlugs(

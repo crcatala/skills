@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -1138,6 +1138,46 @@ describe("runDiscover", () => {
     assert.equal(result.totals.skippedRepoBusy, 1);
     assert.equal(result.repos[0].busy?.runId, other.meta.runId);
     assert.equal(readPrState(runDir, "acme/app", 11)?.skipReason, "repo-busy");
+  });
+
+  test("notes an @types/node major above the repo's oldest supported Node", async () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({ stateRoot, mode: "dry-run", repos: ["acme/app"], configSources: [], keepRuns: 5 });
+    const typesBody = readFileSync(
+      join(import.meta.dirname, "fixtures", "renovate-bodies", "types-node-major.md"),
+      "utf8",
+    );
+    // No automerge, so both stay actionable and the queue printout shows the note.
+    const types = { ...renovatePr(12, "chore(deps): update dependency @types/node to v26"), body: typesBody, autoMergeRequest: null };
+    const other = { ...renovatePr(13, "chore(deps): update dependency vitest to v5"), autoMergeRequest: null };
+    const parsed = JSON.parse(repoPayload([types, other]));
+    parsed.data.repository.packageJson = { text: JSON.stringify({ engines: { node: "^22.21.0 || >=24.0.0" } }) };
+    const runner: CommandRunner = async (cmd, args) => {
+      if (cmd === "git") return { stdout: "", stderr: "not a git repo", exitCode: 128 };
+      if (args[1] === "graphql") return { stdout: JSON.stringify(parsed), stderr: "", exitCode: 0 };
+      if (args[1]?.endsWith("/files")) return { stdout: "[]", stderr: "", exitCode: 0 };
+      if (args[1]?.includes("/actions/runs") || args[1]?.includes("/commits/")) {
+        return { stdout: "{}", stderr: "", exitCode: 0 };
+      }
+      throw new Error(`Unexpected command: ${cmd} ${args.join(" ")}`);
+    };
+
+    const result = await runDiscover({
+      repo: "acme/app",
+      runDir,
+      env: { XDG_CONFIG_HOME: mkTemp(), RENOVATE_UPDATE_DEPENDENCIES_STATE_DIR: stateRoot },
+      runner,
+    });
+
+    const pr12 = result.repos[0].prs.find((p) => p.number === 12);
+    const pr13 = result.repos[0].prs.find((p) => p.number === 13);
+    assert.equal(pr12?.notes?.length, 1);
+    assert.match(pr12!.notes![0], /`@types\/node` 26 is newer than the oldest supported Node \(22, from `engines\.node`\)/);
+    assert.match(pr12!.notes![0], /Node 23–26 APIs/);
+    assert.match(pr12!.notes![0], /"allowedVersions": "<23"/);
+    assert.equal(pr13?.notes, undefined);
+    assert.deepEqual(readPrState(runDir, "acme/app", 12)?.notes, pr12!.notes);
+    assert.match(formatDiscoverHuman(result), /note: `@types\/node` 26/);
   });
 
   test("handles multi-page --slurp PR file lists (>30 files) and fails closed on missing workflow patch", async () => {

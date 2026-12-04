@@ -337,6 +337,13 @@ export function buildPrComment(input: PrCommentInput): string {
     lines.push("");
   }
 
+  const notes = (state.notes ?? []).filter((n) => !withheld(n));
+  if (notes.length > 0) {
+    lines.push("**Notes**");
+    for (const n of notes.slice(0, 5)) lines.push(`- ${s(n, 400)}`);
+    lines.push("");
+  }
+
   if (outcome !== "held" && input.verifier && input.verifier.headSha.toLowerCase() === input.headSha.toLowerCase()) {
     const concerns = input.verifier.findings.filter((f) => f.severity === "blocking" || f.severity === "warning");
     if (concerns.length > 0) {

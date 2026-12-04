@@ -251,6 +251,16 @@ describe("buildPrComment", () => {
     assertCommentSafe(body, NO_NAMES);
   });
 
+  test("lists discovery notes for the owner", () => {
+    const note =
+      '`@types/node` 26 is newer than the oldest supported Node (22, from `engines.node`), so typecheck no longer catches Node 23–26 APIs. Nothing changes at runtime. To keep the types on Node 22, add a Renovate rule: `{ "matchPackageNames": ["@types/node"], "allowedVersions": "<23" }`.';
+    const body = buildPrComment(baseInput({}, { notes: [note] }));
+    assert.match(body, /\*\*Notes\*\*\n- `@types\/node` 26 is newer than the oldest supported Node/);
+    assert.match(body, /`\{ "matchPackageNames": \["@types\/node"\], "allowedVersions": "<23" \}`/);
+    assertCommentSafe(body, NO_NAMES);
+    assert.doesNotMatch(buildPrComment(baseInput()), /\*\*Notes\*\*/);
+  });
+
   test("public repos also withhold a summary that reads as a security issue", () => {
     const body = buildPrComment(
       baseInput({ isPublic: true, outcome: "held" }, { phase: "held", refactorSummary: "Session check could be bypassed" }),

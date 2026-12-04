@@ -179,58 +179,103 @@ export function claudeSubagentFiles(transcript: string): string[] {
   }
 }
 
-export function readClaudeSessionStats(transcript: string, window?: TimeWindow): StatsOutcome {
-  const main = readLines(transcript);
-  if (typeof main === "string") return { unavailable: main };
+/**
+ * Accumulates Claude Code transcript entries; a response counts once (its
+ * largest usage copy). Responses whose id is in `exclude` are skipped.
+ */
+function claudeScanner(window?: TimeWindow, exclude?: ReadonlySet<string>) {
   const responses = new Map<string, { tokens: TokenTotals; model?: string }>();
   const tools = new Set<string>();
   const span = new Span();
-  let subagents = 0;
-
-  const scan = (entries: Entry[]): boolean => {
-    let any = false;
-    for (const e of entries) {
-      if (!inWindow(e.timestamp, window)) continue;
-      span.see(e.timestamp);
-      const msg = obj(e.message);
-      const id = str(msg?.id) ?? str(e.uuid);
-      if (e.type !== "assistant" || !msg || !id || msg.model === "<synthetic>") continue;
-      any = true;
-      for (const block of Array.isArray(msg.content) ? msg.content : []) {
-        const b = obj(block);
-        if (b?.type === "tool_use") tools.add(str(b.id) ?? `${id}:${tools.size}`);
+  return {
+    scan(entries: Entry[]): boolean {
+      let any = false;
+      for (const e of entries) {
+        if (!inWindow(e.timestamp, window)) continue;
+        span.see(e.timestamp);
+        const msg = obj(e.message);
+        const id = str(msg?.id) ?? str(e.uuid);
+        if (e.type !== "assistant" || !msg || !id || msg.model === "<synthetic>") continue;
+        if (exclude?.has(id)) continue;
+        any = true;
+        for (const block of Array.isArray(msg.content) ? msg.content : []) {
+          const b = obj(block);
+          if (b?.type === "tool_use") tools.add(str(b.id) ?? `${id}:${tools.size}`);
+        }
+        const tokens = obj(msg.usage) ? claudeUsage(obj(msg.usage)!) : emptyTokens();
+        const prev = responses.get(id);
+        if (!prev || tokens.total > prev.tokens.total) {
+          responses.set(id, { tokens, model: str(msg.model) ?? prev?.model });
+        }
       }
-      const tokens = obj(msg.usage) ? claudeUsage(obj(msg.usage)!) : emptyTokens();
-      const prev = responses.get(id);
-      if (!prev || tokens.total > prev.tokens.total) {
-        responses.set(id, { tokens, model: str(msg.model) ?? prev?.model });
+      return any;
+    },
+    stats(subagents?: number): AgentSessionStats {
+      let tokens = emptyTokens();
+      const models: string[] = [];
+      for (const r of responses.values()) {
+        tokens = addTokens(tokens, r.tokens);
+        if (r.model) models.push(r.model);
       }
-    }
-    return any;
+      return finish("claude", {
+        responses: responses.size,
+        toolCalls: tools.size,
+        tokens,
+        models,
+        span,
+        ...(subagents !== undefined ? { subagents } : {}),
+      });
+    },
   };
+}
 
-  scan(main);
+export function readClaudeSessionStats(transcript: string, window?: TimeWindow): StatsOutcome {
+  const main = readLines(transcript);
+  if (typeof main === "string") return { unavailable: main };
+  const scanner = claudeScanner(window);
+  let subagents = 0;
+  scanner.scan(main);
   for (const file of claudeSubagentFiles(transcript)) {
     const entries = readLines(file);
-    if (typeof entries !== "string" && scan(entries)) subagents += 1;
+    if (typeof entries !== "string" && scanner.scan(entries)) subagents += 1;
   }
+  return { stats: scanner.stats(subagents) };
+}
 
-  let tokens = emptyTokens();
-  const models: string[] = [];
-  for (const r of responses.values()) {
-    tokens = addTokens(tokens, r.tokens);
-    if (r.model) models.push(r.model);
+/**
+ * Each subagent of a Claude Code session with the description it was launched
+ * with (`agent-*.meta.json` beside its transcript), for crediting native
+ * Workers to PRs. Subagents with no activity in the window are left out, and
+ * a response also in the main transcript stays with the orchestrator.
+ */
+export function readClaudeSubagentStats(
+  transcript: string,
+  window?: TimeWindow,
+): Array<{ description: string; stats: AgentSessionStats }> {
+  const out: Array<{ description: string; stats: AgentSessionStats }> = [];
+  const main = readLines(transcript);
+  const mainIds = new Set<string>();
+  if (typeof main !== "string") {
+    for (const e of main) {
+      const id = e.type === "assistant" ? (str(obj(e.message)?.id) ?? str(e.uuid)) : undefined;
+      if (id) mainIds.add(id);
+    }
   }
-  return {
-    stats: finish("claude", {
-      responses: responses.size,
-      toolCalls: tools.size,
-      tokens,
-      models,
-      span,
-      subagents,
-    }),
-  };
+  for (const file of claudeSubagentFiles(transcript)) {
+    let description = "";
+    try {
+      const meta = obj(JSON.parse(readFileSync(file.replace(/\.jsonl$/, ".meta.json"), "utf8")));
+      description = str(meta?.description) ?? "";
+    } catch {
+      // No meta file: the subagent can't be matched to a PR.
+    }
+    if (!description) continue;
+    const entries = readLines(file);
+    if (typeof entries === "string") continue;
+    const scanner = claudeScanner(window, mainIds);
+    if (scanner.scan(entries)) out.push({ description, stats: scanner.stats() });
+  }
+  return out;
 }
 
 /**
