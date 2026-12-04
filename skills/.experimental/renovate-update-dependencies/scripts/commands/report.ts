@@ -1,4 +1,4 @@
-import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getBoolFlag, getStringFlag, parseArgs, UsageError } from "../lib/args.ts";
@@ -15,8 +15,12 @@ import {
   readDiscoveryResult,
   readRunMeta,
   readVerifierRecord,
+  setRunLeftovers,
   setRunUsage,
 } from "../lib/state.ts";
+import { getCacheRoot } from "../lib/config.ts";
+import { worktreesRoot } from "../lib/git.ts";
+import { stopProcessesUnder } from "../lib/processes.ts";
 import type {
   AgentSessionStats,
   AgentUsageRecord,
@@ -56,6 +60,8 @@ export interface ReportPrEntry {
     absPath: string;
     mime?: string;
     dataUri?: string;
+    /** Emitted as proof but not on disk any more (a later pass replaced it). */
+    missing?: boolean;
   }>;
 }
 
@@ -600,10 +606,12 @@ function collectPrEntries(runDir: string): ReportPrEntry[] {
           // Fallback to relative link.
         }
       }
+      const missing = !/^https?:\/\//i.test(rawProof) && !existsSync(absPath);
       proofItems.push({
         label: basename(rawProof),
         relPath,
         absPath,
+        ...(missing ? { missing } : {}),
         ...(mime ? { mime } : {}),
         ...(dataUri ? { dataUri } : {}),
       });
@@ -621,6 +629,18 @@ function collectPrEntries(runDir: string): ReportPrEntry[] {
       proofItems,
     };
   });
+}
+
+/** Proof links for a table cell; a file that is gone is named, not linked. */
+function proofCellMd(entry: ReportPrEntry): string {
+  if (entry.proofItems.length === 0) return "—";
+  return entry.proofItems
+    .map((p) => {
+      if (p.missing) return `${escapeMdCell(p.label)} (missing)`;
+      const href = safeProofHref(p.relPath);
+      return href ? `[${p.label}](${href})` : p.label;
+    })
+    .join(", ");
 }
 
 function collectRedBaseBranches(
@@ -643,6 +663,44 @@ function collectRedBaseBranches(
   return Array.from(byRepo.entries())
     .map(([repo, set]) => ({ repo, checks: Array.from(set).sort() }))
     .sort((a, b) => a.repo.localeCompare(b.repo));
+}
+
+/** One line per process the end-of-run sweep stopped or couldn't stop. */
+export function leftoverProcessLines(meta: RunMeta | null): string[] {
+  const l = meta?.leftovers;
+  if (!l) return [];
+  const where = (cwd?: string) => (cwd ? ` in \`${basename(cwd)}\`` : "");
+  return [
+    ...l.stopped.map((p) => `Stopped \`${p.args}\` (pid ${p.pid})${where(p.cwd)}, left running by the run.`),
+    ...l.survived.map((p) => `Still running: \`${p.args}\` (pid ${p.pid})${where(p.cwd)}; stop it by hand.`),
+  ];
+}
+
+/**
+ * Target branches seen red when `safe-merge` checked a PR, one line per
+ * commit: a branch can turn red mid-run (another PR merged on stale checks),
+ * which discovery never sees.
+ */
+export function baseRedDuringRun(states: PrStateRecord[]): string[] {
+  const byCommit = new Map<string, { repo: string; baseRef?: string; sha: string; checks: Set<string>; prs: number[] }>();
+  for (const s of states) {
+    const seen = s.baseRedSeen;
+    if (!seen?.sha || !Array.isArray(seen.checks) || seen.checks.length === 0) continue;
+    const key = `${s.repo}@${seen.sha}`;
+    const row = byCommit.get(key) ?? { repo: s.repo, baseRef: seen.baseRef, sha: seen.sha, checks: new Set<string>(), prs: [] };
+    for (const c of seen.checks) row.checks.add(c);
+    row.prs.push(s.prNumber);
+    byCommit.set(key, row);
+  }
+  return Array.from(byCommit.values())
+    .sort((a, b) => a.repo.localeCompare(b.repo) || a.sha.localeCompare(b.sha))
+    .map((r) => {
+      const prs = r.prs.sort((a, b) => a - b).map((n) => `#${n}`).join(", ");
+      return (
+        `${r.repo}: \`${r.baseRef ?? "the target branch"}\` was red at \`${r.sha.slice(0, 7)}\` when ${prs} was checked for merge ` +
+        `(\`${Array.from(r.checks).sort().join("`, `")}\`). Those checks were ignored on the PR.`
+      );
+    });
 }
 
 /**
@@ -839,21 +897,13 @@ export function renderReportMarkdown(
   if (ready.length === 0) {
     lines.push("None.");
   } else {
-    lines.push("| PR | Title | Summary | Blind Verifier | Proof |");
-    lines.push("| --- | --- | --- | --- | --- |");
+    lines.push("| PR | Title | Why a human merges | Summary | Blind Verifier | Proof |");
+    lines.push("| --- | --- | --- | --- | --- | --- |");
     for (const entry of ready) {
       const s = entry.state;
-      const proofs =
-        entry.proofItems.length > 0
-          ? entry.proofItems
-              .map((p) => {
-                const href = safeProofHref(p.relPath);
-                return href ? `[${p.label}](${href})` : p.label;
-              })
-              .join(", ")
-          : "—";
+      const proofs = proofCellMd(entry);
       lines.push(
-        `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | ${escapeMdCell(s.refactorSummary ?? s.message ?? "Verified & CI-green")} | ${verifierCellMd(entry)} | ${proofs} |`,
+        `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | ${escapeMdCell(s.humanMergeReason ?? s.message ?? "—")} | ${escapeMdCell(s.refactorSummary ?? "Verified & CI-green")} | ${verifierCellMd(entry)} | ${proofs} |`,
       );
     }
   }
@@ -866,15 +916,7 @@ export function renderReportMarkdown(
     lines.push("| --- | --- | --- | --- | --- | --- |");
     for (const entry of dryRunVerified) {
       const s = entry.state;
-      const proofs =
-        entry.proofItems.length > 0
-          ? entry.proofItems
-              .map((p) => {
-                const href = safeProofHref(p.relPath);
-                return href ? `[${p.label}](${href})` : p.label;
-              })
-              .join(", ")
-          : "—";
+      const proofs = proofCellMd(entry);
       const wouldOutcome = dryRunWouldOutcome(s);
       lines.push(
         `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | \`${wouldOutcome}\` | ${escapeMdCell(s.refactorSummary ?? s.message ?? "Dry-run verified")} | ${verifierCellMd(entry)} | ${proofs} |`,
@@ -907,15 +949,7 @@ export function renderReportMarkdown(
     lines.push("| --- | --- | --- | --- | --- | --- |");
     for (const entry of migrated) {
       const s = entry.state;
-      const proofs =
-        entry.proofItems.length > 0
-          ? entry.proofItems
-              .map((p) => {
-                const href = safeProofHref(p.relPath);
-                return href ? `[${p.label}](${href})` : p.label;
-              })
-              .join(", ")
-          : "—";
+      const proofs = proofCellMd(entry);
       lines.push(
         `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.title ?? "—")} | ${escapeMdCell(s.refactorSummary ?? s.message ?? "Migrated")} | ${escapeMdCell(s.diffStats ?? "—")} | ${verifierCellMd(entry)} | ${proofs} |`,
       );
@@ -949,6 +983,20 @@ export function renderReportMarkdown(
     for (const rb of redBases) {
       lines.push(`- **${rb.repo}**: failing baseline check(s): \`${rb.checks.join("`, `")}\``);
     }
+    lines.push("");
+  }
+
+  const redDuringRun = baseRedDuringRun(entries.map((e) => e.state));
+  if (redDuringRun.length > 0) {
+    lines.push("### Target Branch Red During the Run");
+    for (const line of redDuringRun) lines.push(`- ${line}`);
+    lines.push("");
+  }
+
+  const leftovers = leftoverProcessLines(meta);
+  if (leftovers.length > 0) {
+    lines.push("### Processes Left Running");
+    for (const line of leftovers) lines.push(`- ${line}`);
     lines.push("");
   }
 
@@ -1026,6 +1074,8 @@ export function renderReportMarkdown(
 
   if (
     redBases.length === 0 &&
+    redDuringRun.length === 0 &&
+    leftovers.length === 0 &&
     scanErrors.length === 0 &&
     !bodyWarning &&
     skipped.length === 0 &&
@@ -1168,7 +1218,11 @@ export function buildPrViewExtras(
   };
 }
 
-export function buildRunViewExtras(meta: RunMeta | null, discovery: DiscoverResult | null): RunViewExtras {
+export function buildRunViewExtras(
+  meta: RunMeta | null,
+  discovery: DiscoverResult | null,
+  states: PrStateRecord[] = [],
+): RunViewExtras {
   let warning: string | null = null;
   try {
     warning = unrecognizedBodyWarning(discovery);
@@ -1194,7 +1248,7 @@ export function buildRunViewExtras(meta: RunMeta | null, discovery: DiscoverResu
     })),
     ...(meta?.usage && !meta.usage.host ? { usageNote: `The ${ORCHESTRATOR_NOT_MEASURED}.` } : {}),
     skillBuild: meta?.skill ? (formatSkillBuild(meta.skill) ?? null) : null,
-    warnings: warning ? [warning] : [],
+    warnings: [...(warning ? [warning] : []), ...baseRedDuringRun(states), ...leftoverProcessLines(meta)],
   };
 }
 
@@ -1331,7 +1385,7 @@ export function buildStaticRunData(
               scanErrors,
             }
           : null,
-      view: buildRunViewExtras(meta, discovery),
+      view: buildRunViewExtras(meta, discovery, entries.map((e) => e.state)),
       prs: entries.map((e) => {
         const read = (name: string, max: number, tail = false) => readTextCapped(e.prDir, join(e.prDir, name), max, tail);
         const embedded: StaticRunData["detail"]["prs"][number]["embedded"] = {};
@@ -1483,6 +1537,35 @@ export function generateReport(options: {
   };
 }
 
+/**
+ * End-of-run sweep: stop whatever still runs in this run's worktrees (a dev
+ * server a Worker never stopped), record it for the report, and remove the
+ * run's worktree folder once it is empty.
+ */
+export async function sweepRunWorktrees(
+  runDir: string,
+  options: { cacheRoot?: string; stop?: typeof stopProcessesUnder } = {},
+): Promise<void> {
+  const meta = readRunMeta(runDir);
+  if (!meta) return;
+  const root = join(worktreesRoot(options.cacheRoot ?? getCacheRoot()), meta.runId);
+  const { stopped, survived } = await (options.stop ?? stopProcessesUnder)([root]);
+  const brief = (p: { pid: number; args: string; cwd?: string }) => ({ pid: p.pid, args: p.args, ...(p.cwd ? { cwd: p.cwd } : {}) });
+  if (stopped.length > 0 || survived.length > 0 || meta.leftovers) {
+    setRunLeftovers(runDir, {
+      checkedAt: new Date().toISOString(),
+      // A second finalize keeps what the first one stopped.
+      stopped: [...(meta.leftovers?.stopped ?? []), ...stopped.map(brief)],
+      survived: survived.map(brief),
+    });
+  }
+  try {
+    if (existsSync(root) && readdirSync(root).length === 0) rmdirSync(root);
+  } catch {
+    // Not empty after all, or already gone.
+  }
+}
+
 export async function cliReport(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
     booleanFlags: ["finalize", "help"],
@@ -1506,11 +1589,14 @@ export async function cliReport(argv: string[]): Promise<void> {
     throw new UsageError("report requires --run-dir <path>");
   }
 
+  const finalize = getBoolFlag(flags, "finalize") ?? false;
+  if (finalize) await sweepRunWorktrees(runDir);
+
   const result = generateReport({
     runDir,
     outMd: getStringFlag(flags, "out-md"),
     outHtml: getStringFlag(flags, "out-html"),
-    finalize: getBoolFlag(flags, "finalize") ?? false,
+    finalize,
   });
 
   console.log(JSON.stringify(result, null, 2));

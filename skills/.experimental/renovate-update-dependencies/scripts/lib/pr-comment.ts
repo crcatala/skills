@@ -325,6 +325,9 @@ export function buildPrComment(input: PrCommentInput): string {
   if (state.edited && state.diffStats) lines.push(`| Changes by the skill | ${s(state.diffStats, 120)} |`);
   if (state.ciState) lines.push(`| CI | ${s(state.ciState, 20)} |`);
   if (outcome !== "held") lines.push(`| Blind Verifier | ${verifierLine(input, s)} |`);
+  if (outcome === "ready-for-human-merge" && state.humanMergeReason) {
+    lines.push(`| Why a human merges | ${s(state.humanMergeReason, 400)} |`);
+  }
   lines.push("");
 
   const summary = state.refactorSummary ?? (outcome === "held" ? undefined : state.message);

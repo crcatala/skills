@@ -698,7 +698,7 @@ export function buildRunDetail(
       : redBaseBranches.length > 0
         ? { redBaseBranches, scanErrors: [] }
         : null,
-    view: safeRunView(meta, discovery),
+    view: safeRunView(meta, discovery, states),
     prs: sortPrEntries(prs),
     recentEvents: readEventsTolerant(runDir, MAX_RECENT_EVENTS),
     hasReportMd: hasRegularFile(runDir, "report.md"),

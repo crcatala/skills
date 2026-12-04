@@ -265,7 +265,15 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
    then it is Renovate's last commit, so the diff, `diff-scope` and the
    Verifier cover those commits too (`priorCommits` says how many). If `rebase` returns `status: "conflict"`, hand the
    conflict file list to the Worker—do not hold solely for a resolvable rebase
-   conflict.
+   conflict. The Worker resolves it inside `workspace rebase
+   --no-abort-on-conflict` (with `--run-dir`, `--repo`, `--pr`), finishes with
+   `git rebase --continue`, then runs `workspace rebase` once more to record
+   the new `diffBaseSha`. Never rebase or reset the branch with plain git: the
+   recorded diff base is then gone, and `rebase` and `diff-scope` refuse.
+   If the target branch moves while a PR is in progress (another PR merged),
+   run `workspace rebase` again. It replays the Worker's commits and keeps the
+   diff base just below them (`ownCommits` says how many); use the new
+   `diffBaseSha` for `diff-scope`.
 
 2. **Dispatch Worker** (following `references/worker-playbook.md`,
    `references/hold-policy.md`, and `references/supply-chain.md`):
@@ -415,6 +423,10 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
      --repo <repo> --worktree <worktreeDir> --branch <branchName>
    ```
 
+   It first stops any process still running in the worktree or its
+   `<worktreeDir>.baseline` copy (a dev server a Worker never stopped) and
+   lists them under `stoppedProcesses`.
+
    Leave the machine as you found it: if you installed a toolchain to test the
    PR (for example a Node version via `mise` or `nvm` for a runtime bump),
    remove it now, or list it under leftovers in your final message.
@@ -429,6 +441,9 @@ Finalize the run and render inverted-pyramid `report.md` + offline `report.html`
 ```bash
 node {baseDir}/scripts/cli.ts report --run-dir <runDir> --finalize
 ```
+
+Finalizing also stops whatever still runs anywhere in this run's worktrees and
+lists it under **Processes Left Running**; mention it if there is any.
 
 Present the single-line scoreboard, any **Decisions Needed** cards first, and
 links to `report.md` and `report.html`. The Blind Verifier column lists the
