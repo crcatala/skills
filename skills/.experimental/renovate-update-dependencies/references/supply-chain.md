@@ -25,10 +25,24 @@ Rules:
 
 ## 2. Release-Age Cooldowns & SHA-Pinned GitHub Actions
 
-1. **Package cooldown (`renovate/stability-days`)**:
-   - Enforced at discovery (`skipped:cooldown`), during `ci-wait`
-     (`cooldown-pending`), and again inside `safe-merge`.
-   - Bypassed only when the user explicitly passes `--ignore-cooldown`.
+1. **Package cooldown (`renovate/stability-days` & resolved lockfile ages)**:
+   - `renovate/stability-days` is enforced at discovery (`skipped:cooldown`),
+     during `ci-wait` (`cooldown-pending`), and again inside `safe-merge`.
+     Bypassed only when the user explicitly passes `--ignore-cooldown`.
+   - **Resolved lockfile gap**: `renovate/stability-days` only checks versions
+     listed in Renovate's PR update table. On grouped PRs, unpinned ranges
+     (e.g. `bundle lock`), and `lockFileMaintenance`, the lockfile can still
+     resolve newer or transitive releases inside the repo's cooldown window
+     (typically 7 days, or `minimumReleaseAge` in Renovate config) while
+     `renovate/stability-days` is green.
+   - For **non-security PRs** (unless `--ignore-cooldown` is set), Workers must
+     check registry publish dates for every changed version in the lockfile and
+     record them in `prs/<id>/proof/supply-chain.txt`. If any resolved version
+     is younger than the cooldown, **hold** the PR under boundary 3 (naming the
+     unaged package(s) and when they age out); do not hand-pin or roll back
+     individual packages on Renovate's branch to work around the cooldown.
+   - **Security-alert (`[security]` / OSV) PRs** are intentionally exempt from
+     release-age cooldown so vulnerability fixes are not delayed by a week.
 2. **SHA-pinned GitHub Actions (`policy.verify_pinned_action_age`)**:
    - Renovate's `timestamp-optional` skips cooldown gates for SHA-pinned
      Actions, so `discover` and `safe-merge` check every PR's changed workflow

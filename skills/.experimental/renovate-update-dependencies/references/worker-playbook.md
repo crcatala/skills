@@ -83,9 +83,13 @@ Never rely only on Renovate's truncated PR body. Gather:
   `hold-policy.md` says how to handle each.
 - Supply-chain anomalies: unexpected `preinstall`/`postinstall` additions,
   sudden maintainer transfer, retracted release, license change (e.g.
-  MIT → BSL/AGPL), or provenance the previous version had and this one lacks
+  MIT → BSL/AGPL), provenance the previous version had and this one lacks
   (compare the registry's attestations for the old and new version of each
-  changed package; `supply-chain.md` §2 says how and what to do).
+  changed package; `supply-chain.md` §2 says how and what to do), or
+  **unaged lockfile versions** on non-security PRs (`renovate/stability-days`
+  checks only the PR table, not resolved transitives or lock-file maintenance;
+  check registry publish dates and hold under boundary 3 rather than rolling
+  back individual versions—`[security]`/OSV PRs are exempt from cooldown).
 
 Write a concise breaking-change inventory to `prs/<id>/research.md` citing the
 exact upstream items that could affect this repository.

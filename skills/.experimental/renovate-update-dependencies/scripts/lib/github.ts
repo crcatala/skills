@@ -284,12 +284,19 @@ export function parseRenovateUpdateTable(body: string): RenovateUpdateRow[] | nu
       if (!cells) break;
       const change = cells[changeCol] ?? "";
       const ticks = [...change.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim());
-      const [from, to] =
+      const unquote = (v: string | undefined): string | undefined =>
+        v?.trim().replace(/^(["'])(.*)\1$/, "$2").trim();
+      const [rawFrom, rawTo] =
         ticks.length >= 2
           ? ticks
           : plainCell(change).split(/\s*(?:->|→)\s*/).map((v) => v.trim());
+      const from = unquote(rawFrom);
+      const to = unquote(rawTo);
       const row: RenovateUpdateRow = {
-        package: plainCell(cells[packageCol >= 0 ? packageCol : 0] ?? "").replace(/\s*\(source\)$/, ""),
+        package: plainCell(cells[packageCol >= 0 ? packageCol : 0] ?? "").replace(
+          /(?:\s*\((?:source|changelog|homepage)(?:,\s*(?:source|changelog|homepage))*\))+$/i,
+          "",
+        ),
       };
       if (from && to) Object.assign(row, { from, to });
       if (updateCol >= 0 && updateCol !== packageCol) {
@@ -309,8 +316,11 @@ export function parseRenovateUpdateTable(body: string): RenovateUpdateRow[] | nu
  * alternative counts, since that is the one the update adds.
  */
 export function versionCore(raw: string | undefined): [number, number | undefined] | null {
-  const last = (raw ?? "").split("||").at(-1) ?? "";
-  const m = /^[\s^~=<>!v]*(\d+)(?:\.(\d+|[x*]))?(?:\.(?:\d+|[x*]))*(?:[-+][\w.-]*)?(?:\s.*)?$/i.exec(last);
+  const last = ((raw ?? "").split("||").at(-1) ?? "").trim().replace(/^["']+|["']+$/g, "");
+  const m =
+    /^[\s^~=<>!v]*(\d+)(?:\.(\d+|[x*]))?(?:\.(?:\d+|[x*]))*(?:[-+][\w.-]*)?(?:["']?[\s,].*)?$/i.exec(
+      last,
+    );
   if (!m) return null;
   return [Number(m[1]), m[2] === undefined || !/^\d+$/.test(m[2]) ? undefined : Number(m[2])];
 }
@@ -424,7 +434,7 @@ export function classifyPr(input: {
   const runtimeNamePattern =
     "(?:(?:docker\\.io/)?library/)?(?:ruby|node\\.?js|node|python|golang|go|rust|typescript)";
   const runtimeEcosystemNounNeg =
-    "(?!\\s+(?:crate|module|package|gem|plugin|sdk|client|driver|adapter)\\b)";
+    "(?!\\s+(?:crates?|modules?|packages?|gems?|plugins?|sdks?|clients?|drivers?|adapters?|dependencies|deps|libraries|libs)\\b)";
   const runtimeTokenRe = new RegExp(
     `(?<![@/._a-z0-9-])${runtimeNamePattern}(?![@/._a-z0-9-])${runtimeEcosystemNounNeg}`,
     "i",
@@ -435,7 +445,13 @@ export function classifyPr(input: {
     `\\b(?:update|bump|upgrade)\\s+(?:dependency\\s+)?${runtimeNamePattern}(?![@/._a-z0-9-])${runtimeEcosystemNounNeg}`,
     "i",
   );
+  const runtimePackageRe = new RegExp(`^${runtimeNamePattern}$`, "i");
+  const hasRuntimeTablePackage =
+    bodyFormat === "table" && updates
+      ? updates.some((u) => runtimePackageRe.test(u.package.trim()))
+      : true;
   const isRuntime =
+    hasRuntimeTablePackage &&
     runtimeTokenRe.test(input.title) &&
     (runtimeBranchRe.test(lowerBranch) || runtimeTitlePhraseRe.test(input.title));
 

@@ -99,7 +99,7 @@ describe("git helpers", () => {
     const calls: string[] = [];
     const runner: CommandRunner = async (_cmd, args) => {
       calls.push(args.join(" "));
-      if (args[0] === "rebase" && args[1] !== "--abort") {
+      if (args.includes("rebase") && !args.includes("--abort")) {
         return { stdout: "", stderr: "Committer identity unknown", exitCode: 128 };
       }
       if (args[0] === "rev-parse") return { stdout: "abc\n", stderr: "", exitCode: 0 };
@@ -109,6 +109,7 @@ describe("git helpers", () => {
     assert.equal(res.status, "error");
     assert.deepEqual(res.conflictFiles, []);
     assert.match(res.error ?? "", /Committer identity unknown/);
+    assert.ok(calls.some((c) => /^-c core\.hooksPath=.* rebase origin\/main$/.test(c)));
     assert.ok(calls.includes("rebase --abort"));
   });
 

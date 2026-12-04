@@ -1154,7 +1154,7 @@ export interface RunViewExtras {
 }
 
 const stripRange = (v?: string): string | undefined => {
-  const t = v?.trim().replace(/^[\^~=<>]+\s*/, "");
+  const t = v?.trim().replace(/^["']+|["']+$/g, "").replace(/^[\^~=<>]+\s*/, "");
   return t ? t : undefined;
 };
 
