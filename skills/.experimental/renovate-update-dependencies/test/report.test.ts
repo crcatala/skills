@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -8,6 +8,7 @@ import {
   generateReport,
   readEmbeddedReportData,
   renderReportHtml,
+  sweepRunWorktrees,
   verifierConcerns,
   type StaticRunData,
 } from "../scripts/commands/report.ts";
@@ -362,7 +363,8 @@ describe("generateReport", () => {
     const pr7 = data.detail.prs.find((p) => p.state.prNumber === 7)!;
     assert.equal(pr7.view.wouldOutcome, "migrated-merged");
     assert.deepEqual(pr7.state.proofFiles, ["proof/missing-trace.txt"]);
-    assert.deepEqual(pr7.proofs.map((p) => p.file), ["missing-trace.txt"]);
+    // The file doesn't exist, so the page neither links nor embeds it (D51).
+    assert.deepEqual(pr7.proofs.map((p) => p.file), []);
     assert.equal(data.detail.prs.find((p) => p.state.prNumber === 8)?.state.phase, "migrating");
     assert.equal(data.detail.active, true);
   });
@@ -494,5 +496,62 @@ describe("generateReport", () => {
     assert.equal(lines[1], "warning: w1");
     assert.equal(lines[2], "+1 more in verifier.md");
     assert.deepEqual(verifierConcerns({ verifier: null }), []);
+  });
+});
+
+describe("run 10c report fixes", () => {
+  test("human-merge reason, red base during the run, missing proof and leftover processes", async () => {
+    const stateRoot = mkTemp();
+    const cacheRoot = mkTemp();
+    const { runDir, meta } = initRun({ stateRoot, mode: "autonomous", repos: ["acme/app"], configSources: [], keepRuns: 5 });
+    const runId = meta.runId;
+    upsertPrState(runDir, "acme/app", 1, {
+      phase: "ready-for-human-merge",
+      title: "chore(deps): node 26",
+      url: "https://github.com/acme/app/pull/1",
+      refactorSummary: "Fast-path",
+      humanMergeReason: "The `main` rules require a code-owner review.",
+      message: "Verified & CI-green; a human merges it. The `main` rules require a code-owner review.",
+    });
+    const prDir = prDirPath(runDir, "acme/app", 2);
+    mkdirSync(join(prDir, "proof"), { recursive: true });
+    writeFileSync(join(prDir, "proof", "kept.txt"), "ok\n");
+    upsertPrState(runDir, "acme/app", 2, {
+      phase: "migrated-merged",
+      title: "fix(deps): three",
+      url: "https://github.com/acme/app/pull/2",
+      edited: true,
+      proofFiles: [join(prDir, "proof", "kept.txt"), join(prDir, "proof", "replaced.png"), "proof/gone.txt"],
+      baseRedSeen: { baseRef: "main", sha: "fd80428d66126d23223056bc83aa28805280097b", checks: ["typecheck"], at: "x" },
+    });
+
+    // The sweep records what it stopped and removes the empty run folder.
+    const runRoot = join(cacheRoot, "worktrees", runId);
+    mkdirSync(runRoot, { recursive: true });
+    const seenRoots: string[][] = [];
+    await sweepRunWorktrees(runDir, {
+      cacheRoot,
+      stop: async (roots) => {
+        seenRoots.push(roots);
+        return { stopped: [{ pid: 42, ppid: 1, args: "node vite --port 5174", cwd: join(runRoot, "acme__app__2") }], survived: [] };
+      },
+    });
+    assert.deepEqual(seenRoots, [[runRoot]]);
+    assert.equal(existsSync(runRoot), false);
+    assert.equal(readRunMeta(runDir)?.leftovers?.stopped[0].pid, 42);
+
+    const { mdPath } = generateReport({ runDir, finalize: true });
+    const md = readFileSync(mdPath, "utf8");
+    assert.match(md, /\| PR \| Title \| Why a human merges \| Summary \|/);
+    assert.match(md, /acme\/app#1\]\([^)]*\) \| chore\(deps\): node 26 \| The `main` rules require a code-owner review\. \| Fast-path \|/);
+    assert.match(md, /### Target Branch Red During the Run\n- acme\/app: `main` was red at `fd80428` when #2 was checked for merge \(`typecheck` failing there\)\./);
+    assert.match(md, /\[kept\.txt\]\(prs\/[^)]+\/proof\/kept\.txt\), replaced\.png \(missing\), gone\.txt \(missing\)/);
+    assert.match(md, /### Processes Left Running\n- Stopped `node vite --port 5174` \(pid 42\) in `acme__app__2`/);
+    const data = readEmbeddedReportData(readFileSync(join(runDir, "report.html"), "utf8")) as StaticRunData;
+    assert.ok(data.detail.view.warnings.some((w) => /was red at `fd80428`/.test(w)));
+    assert.ok(data.detail.view.warnings.some((w) => /Stopped `node vite/.test(w)));
+    // Gone proof files are neither linked nor embedded in report.html.
+    const pr2 = data.detail.prs.find((p) => p.state.prNumber === 2);
+    assert.deepEqual(pr2?.proofs.map((p) => p.file), ["kept.txt"]);
   });
 });

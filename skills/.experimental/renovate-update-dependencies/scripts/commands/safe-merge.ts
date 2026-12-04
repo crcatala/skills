@@ -18,6 +18,7 @@ import {
   verifyPinnedActionAges,
 } from "../lib/github.ts";
 import { publishReviewComment } from "../lib/pr-comment.ts";
+import { explainMergeBlock } from "../lib/merge-block.ts";
 import { fetchWorkflowCoverage, refreshWorkflowNote, workflowsNeedingHuman } from "../lib/workflow-coverage.ts";
 import { isFullCommitSha, parseVerifierOutput } from "../lib/security.ts";
 import {
@@ -347,6 +348,15 @@ export async function runSafeMerge(
     runner,
   });
 
+  // A red target branch seen mid-run (another PR merged on stale checks)
+  // never shows in discovery; record it so the report can say so.
+  // Kept once seen: it stays true of that commit even after main recovers.
+  if (options.runDir && live.baseSha && live.baselineFailingChecks.length > 0) {
+    upsertPrState(options.runDir, options.repo, options.prNumber, {
+      baseRedSeen: { baseRef: live.baseRef, sha: live.baseSha, checks: [...live.baselineFailingChecks].sort(), at: new Date().toISOString() },
+    });
+  }
+
   const reject = (reason: string): SafeMergeResult => ({
     ...base,
     action: "rejected",
@@ -563,18 +573,25 @@ export async function runSafeMerge(
   };
 
   if (blockedByHumanPolicy) {
+    // Say what GitHub requires, not just that it blocks (D50).
+    const protectionReason =
+      options.mode === "pr-only" || humanWorkflows.length > 0
+        ? undefined
+        : await explainMergeBlock(options.repo, live.baseRef, options.prNumber, runner, live.branchProtection).catch(() => undefined);
+    const humanMergeReason =
+      options.mode === "pr-only"
+        ? "The run's mode is pr-only."
+        : humanWorkflows.length > 0
+          ? `${humanWorkflows.map((w) => `\`${w.path}\``).join(", ")} publishes or deploys, didn't run on the PR, and changes more than a version.`
+          : (protectionReason ?? `GitHub blocks the merge (branch protection or rules; mergeStateStatus=${live.mergeStateStatus}).`);
     if (options.runDir) {
       upsertPrState(options.runDir, options.repo, options.prNumber, {
         phase: "ready-for-human-merge",
         headSha: options.expectedHeadSha,
         edited,
         ciState: "green",
-        message:
-          options.mode === "pr-only"
-            ? "Mode is pr-only; verified & CI-green, ready for human merge."
-            : humanWorkflows.length > 0
-              ? `Verified & CI-green, but ${humanWorkflows.map((w) => w.path).join(", ")} publishes or deploys, didn't run on the PR, and changes more than a version; a human merges it.`
-              : "Branch protection requires human approval/signing; verified & CI-green.",
+        humanMergeReason,
+        message: `Verified & CI-green; a human merges it. ${humanMergeReason}`,
       });
     }
     return {
@@ -586,7 +603,9 @@ export async function runSafeMerge(
           ? "Execution mode is pr-only."
           : humanWorkflows.length > 0
             ? `Unexercised publishing workflow changed beyond a version bump: ${humanWorkflows.map((w) => `${w.path} (${w.publishSignals.join("; ")})`).join(", ")}.`
-            : `Blocked by branch protection (mergeStateStatus=${live.mergeStateStatus}).`,
+            : protectionReason
+              ? `Blocked by branch protection (mergeStateStatus=${live.mergeStateStatus}). ${protectionReason}`
+              : `Blocked by branch protection (mergeStateStatus=${live.mergeStateStatus}).`,
       observedHeadSha: live.headSha,
       ...(await postReviewComment()),
     };

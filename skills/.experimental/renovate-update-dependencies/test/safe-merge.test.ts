@@ -436,6 +436,59 @@ describe("runSafeMerge", () => {
     assert.equal(calls.some((c) => c.includes("pr merge")), false);
   });
 
+  test("names the rule and code owners that block the merge (D50) and records a red base (D49)", async () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({ stateRoot, mode: "autonomous", repos: ["acme/app"], configSources: [], keepRuns: 5 });
+    seedVerifierApproval(runDir, "acme/app", 5, SHA);
+    const runner: CommandRunner = async (_cmd, args) => {
+      const joined = args.join(" ");
+      if (args[0] === "api" && args[1] === "graphql") {
+        return {
+          stdout: makePrStatus({
+            mergeStateStatus: "BLOCKED",
+            baseChecks: [{ __typename: "CheckRun", name: "typecheck", status: "COMPLETED", conclusion: "FAILURE" }],
+          }),
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      if (joined.includes("rules/branches/main")) {
+        return {
+          stdout: JSON.stringify([
+            { type: "deletion" },
+            { type: "pull_request", parameters: { required_approving_review_count: 0, require_code_owner_review: true } },
+          ]),
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      if (joined.includes("contents/.github/CODEOWNERS")) {
+        return { stdout: "# owned\n/.github/ @owner\n/games/**/AGENTS.md\n", stderr: "", exitCode: 0 };
+      }
+      if (joined.includes("/pulls/5/files?per_page=100")) {
+        return {
+          stdout: JSON.stringify([[{ filename: ".github/workflows/ci.yml" }, { filename: ".github/workflows/deploy.yml" }, { filename: "games/x/AGENTS.md" }]]),
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      if (args[0] === "api" && args[1]?.endsWith("/files")) return { stdout: "[]", stderr: "", exitCode: 0 };
+      return { stdout: "", stderr: "", exitCode: 0 };
+    };
+    const res = await runSafeMerge({ ...baseOptions, edited: true, runDir, runner });
+    assert.equal(res.action, "ready-for-human-merge");
+    const state = readPrState(runDir, "acme/app", 5);
+    assert.equal(
+      state?.humanMergeReason,
+      "The `main` rules require a code-owner review, and CODEOWNERS assigns `.github/workflows/ci.yml` and 1 more file to `@owner`.",
+    );
+    assert.match(res.reason ?? "", /code-owner review/);
+    assert.deepEqual(state?.baseRedSeen && { sha: state.baseRedSeen.sha, checks: state.baseRedSeen.checks }, {
+      sha: "base000000000000000000000000000000000000",
+      checks: ["typecheck"],
+    });
+  });
+
   test("posts the scrubbed review comment after a squash merge with --match-head-commit", async () => {
     const stateRoot = mkTemp();
     const { runDir } = initRun({

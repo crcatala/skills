@@ -234,6 +234,8 @@ export interface BranchProtectionInfo {
   requiresCommitSignatures: boolean;
   requiresStatusChecks: boolean;
   requiredStatusCheckContexts: string[];
+  /** Classic protection's "Require review from Code Owners" (read by the live PR status query only). */
+  requiresCodeOwnerReviews?: boolean;
   isProtected: boolean;
 }
 
@@ -401,6 +403,21 @@ export interface RunMeta {
   agents?: Partial<Record<SpawnRole, RunAgentRecord>>;
   /** Session stats, written by `report --finalize`. */
   usage?: RunUsageRecord;
+  /** Processes the run left running in its worktrees, stopped by `report --finalize`. */
+  leftovers?: RunLeftoversRecord;
+}
+
+export interface RunLeftoverProcess {
+  pid: number;
+  args: string;
+  cwd?: string;
+}
+
+export interface RunLeftoversRecord {
+  checkedAt: string;
+  stopped: RunLeftoverProcess[];
+  /** Still running after SIGKILL (another user's, or unkillable). */
+  survived: RunLeftoverProcess[];
 }
 
 export interface TokenTotals {
@@ -525,6 +542,13 @@ export interface PrStateRecord {
   hasExternalCommits?: boolean;
   requiresHumanMerge?: boolean;
   baselineFailingChecks?: string[];
+  /** Why a verified, CI-green PR ends at `ready-for-human-merge` (mode, a workflow, or the branch's rules). */
+  humanMergeReason?: string;
+  /**
+   * The target branch was red when `safe-merge` checked this PR (it can turn
+   * red mid-run, after discovery): the commit and its failing checks.
+   */
+  baseRedSeen?: { baseRef?: string; sha: string; checks: string[]; at: string };
   actionAgeFindings?: ActionAgeFinding[];
   /** Changed workflow files and whether each ran on the PR head; safe-merge refreshes it. */
   workflowCoverage?: WorkflowCoverage[];

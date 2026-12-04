@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { assertCommandOk, defaultCommandRunner } from "./exec.ts";
+import { type FoundProcess, stopProcessesUnder } from "./processes.ts";
 import { buildGitNetworkConfig } from "./security.ts";
 import { prKey, withFileLockAsync } from "./state.ts";
 import type { CommandRunner } from "./types.ts";
@@ -372,8 +373,10 @@ export async function cleanupWorktree(
     cacheRoot: string;
     branchName?: string;
     runner?: CommandRunner;
+    /** Injected in tests; defaults to stopping real processes. */
+    stopProcesses?: (roots: string[]) => Promise<{ stopped: FoundProcess[]; survived: FoundProcess[] }>;
   },
-): Promise<void> {
+): Promise<{ stoppedProcesses: FoundProcess[]; survivedProcesses: FoundProcess[] }> {
   const runner = options.runner ?? defaultCommandRunner;
   const mirrorDir = mirrorPath(options.cacheRoot, repo);
   // Only ever delete ephemeral worktrees under <cacheRoot>/worktrees: a wrong
@@ -384,12 +387,29 @@ export async function cleanupWorktree(
       `Refusing to clean up ${worktreeDir}: not inside the worktree cache ${root}`,
     );
   }
+  // A dev server or browser still running in the worktree (or its baseline
+  // copy) would outlive the folder as an orphan: stop it first.
+  const baselineDir = baselinePathForWorktree(worktreeDir);
+  const { stopped, survived } = await (options.stopProcesses ?? stopProcessesUnder)([worktreeDir, baselineDir]);
+  if (existsSync(baselineDir)) {
+    rmSync(baselineDir, { recursive: true, force: true });
+  }
   if (existsSync(mirrorDir)) {
     await withMirrorLock(mirrorDir, () => removeWorktreeUnlocked(mirrorDir, worktreeDir, options.branchName, runner));
   }
   if (existsSync(worktreeDir)) {
     rmSync(worktreeDir, { recursive: true, force: true });
   }
+  return { stoppedProcesses: stopped, survivedProcesses: survived };
+}
+
+/**
+ * Where a Worker puts a copy of the target branch to compare against (a
+ * baseline build, screenshots of the old behaviour): next to its worktree, so
+ * cleanup and the end-of-run sweep find whatever runs there.
+ */
+export function baselinePathForWorktree(worktreeDir: string): string {
+  return `${resolve(worktreeDir)}.baseline`;
 }
 
 async function removeWorktreeUnlocked(

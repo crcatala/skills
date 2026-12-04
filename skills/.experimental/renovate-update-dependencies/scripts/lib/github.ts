@@ -216,6 +216,7 @@ interface RawBranchProtection {
   requiresCommitSignatures?: boolean;
   requiresStatusChecks?: boolean;
   requiredStatusCheckContexts?: string[];
+  requiresCodeOwnerReviews?: boolean;
 }
 
 function toBranchProtection(
@@ -227,6 +228,7 @@ function toBranchProtection(
     requiresCommitSignatures: Boolean(bpRaw?.requiresCommitSignatures),
     requiresStatusChecks: Boolean(bpRaw?.requiresStatusChecks),
     requiredStatusCheckContexts: bpRaw?.requiredStatusCheckContexts ?? [],
+    ...(bpRaw?.requiresCodeOwnerReviews ? { requiresCodeOwnerReviews: true } : {}),
     isProtected: Boolean(bpRaw),
   };
 }
@@ -1786,6 +1788,7 @@ query($owner: String!, $name: String!, $number: Int!) {
           requiresCommitSignatures
           requiresStatusChecks
           requiredStatusCheckContexts
+          requiresCodeOwnerReviews
         }
       }
       headRefOid
@@ -1841,6 +1844,8 @@ export interface PrLiveStatus {
   mergeable: string;
   mergeStateStatus: string;
   hasExternalCommits: boolean;
+  /** The target branch's head commit the baseline checks were read from. */
+  baseSha?: string;
   baselineFailingChecks: string[];
   checks: NormalizedCheck[];
   renovateGates: NormalizedCheck[];
@@ -1958,6 +1963,7 @@ export async function fetchPrLiveStatus(
     mergeable: pr.mergeable,
     mergeStateStatus: pr.mergeStateStatus,
     hasExternalCommits,
+    ...(pr.baseRef?.target?.oid ? { baseSha: pr.baseRef.target.oid } : {}),
     baselineFailingChecks,
     checks: allChecks.filter((c) => !c.isRenovateGate),
     renovateGates: allChecks.filter((c) => c.isRenovateGate),

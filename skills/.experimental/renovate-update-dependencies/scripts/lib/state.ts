@@ -23,6 +23,7 @@ import {
   type PrPhase,
   type PrStateRecord,
   type RunEvent,
+  type RunLeftoversRecord,
   type RunMeta,
   type RunUsageRecord,
   type VerifierRecord,
@@ -330,6 +331,18 @@ export function finishRun(runDir: string, now: Date = new Date()): RunMeta | nul
       runId: existing.runId,
       message: `Finished ${existing.mode} run`,
     });
+    return next;
+  });
+}
+
+/** Stores what the end-of-run sweep stopped (written by `report --finalize`). */
+export function setRunLeftovers(runDir: string, leftovers: RunLeftoversRecord): RunMeta | null {
+  const metaPath = join(runDir, "run.json");
+  return withFileLock(`${metaPath}.lock`, () => {
+    const existing = readRunMeta(runDir);
+    if (!existing) return null;
+    const next: RunMeta = { ...existing, leftovers };
+    writeJsonAtomic(metaPath, next);
     return next;
   });
 }

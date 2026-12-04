@@ -265,7 +265,16 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
    then it is Renovate's last commit, so the diff, `diff-scope` and the
    Verifier cover those commits too (`priorCommits` says how many). If `rebase` returns `status: "conflict"`, hand the
    conflict file list to the Worker—do not hold solely for a resolvable rebase
-   conflict.
+   conflict. The Worker resolves only the conflict inside Renovate's commit
+   (keeping its message), puts any fix in its own commit on top, then runs
+   `workspace rebase` again to record the new `diffBaseSha`.
+   If the target branch moves while a PR is in progress (another PR merged),
+   run `workspace rebase` again too. It finds Renovate's rebased commit by
+   author, date and message and puts the diff base on it, so every commit
+   above it is diffed (`ownCommits` says how many); use the new `diffBaseSha`
+   for `diff-scope`. It refuses if Renovate's commits now change files they
+   didn't before, and if Renovate's commit is gone it diffs from the target
+   branch (`anchorMissing`).
 
 2. **Dispatch Worker** (following `references/worker-playbook.md`,
    `references/hold-policy.md`, and `references/supply-chain.md`):
@@ -415,6 +424,13 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
      --repo <repo> --worktree <worktreeDir> --branch <branchName>
    ```
 
+   It first stops any process still running in the worktree or its
+   `<worktreeDir>.baseline` copy (a dev server a Worker never stopped) and
+   lists them under `stoppedProcesses`. Anything whose working directory or
+   command line is inside those folders is stopped, including a shell or
+   editor someone opened there: the folders are the skill's own and are about
+   to be deleted.
+
    Leave the machine as you found it: if you installed a toolchain to test the
    PR (for example a Node version via `mise` or `nvm` for a runtime bump),
    remove it now, or list it under leftovers in your final message.
@@ -429,6 +445,9 @@ Finalize the run and render inverted-pyramid `report.md` + offline `report.html`
 ```bash
 node {baseDir}/scripts/cli.ts report --run-dir <runDir> --finalize
 ```
+
+Finalizing also stops whatever still runs anywhere in this run's worktrees and
+lists it under **Processes Left Running**; mention it if there is any.
 
 Present the single-line scoreboard, any **Decisions Needed** cards first, and
 links to `report.md` and `report.html`. The Blind Verifier column lists the

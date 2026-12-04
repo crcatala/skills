@@ -41,10 +41,14 @@ with a crisp Decision Brief only when a real Hold boundary is crossed.
 5. **Rebase first**: Pushing a non-Renovate commit stops Renovate from
    auto-rebasing or automerging the branch. Always rebase cleanly onto the
    target branch *before* making migration edits.
-6. **Stop only what you started**: other runs, Workers and the user's own dev
-   servers share this machine. Stop a dev server, browser or watcher by the PID
+6. **Stop everything you started, and only that**: other runs, Workers and
+   the user's own dev servers share this machine. Before you hand back, stop
+   every dev server, browser, watcher and tmux session you started, by the PID
    you recorded when you started it, or by a pattern that includes your
    worktree path. Never a broad `pkill -f vite`, `pkill node` or `killall`.
+   A copy of the target branch to compare against (a baseline build or
+   screenshots) goes in `<worktreeDir>.baseline`, never in a scratch or temp
+   folder, so cleanup finds whatever still runs there.
 
 ## 2. Step-by-Step Execution Loop
 
@@ -52,9 +56,13 @@ with a crisp Decision Brief only when a real Hold boundary is crossed.
 - Confirm the worktree is on the Renovate branch prepared by
   `workspace prepare`.
 - Rebase onto `origin/<baseRef>` via `workspace rebase`.
-  - If a lockfile or mechanical rebase conflict occurs, resolve it cleanly and
-    regenerate the lockfile with `ignoreScripts: true`. Do **not** hold solely
-    for a resolvable rebase conflict.
+  - If a lockfile or mechanical rebase conflict occurs, resolve it cleanly
+    (`workspace rebase --no-abort-on-conflict` leaves the rebase open for
+    you) and regenerate the lockfile with `ignoreScripts: true`. Resolve only
+    the conflict inside Renovate's commit and keep its message; any other
+    change goes in your own commit on top. Then run `workspace rebase` again
+    to record the new base. Do **not** hold solely for a resolvable rebase
+    conflict.
 - Record the post-rebase `baseSha` (needed later for `workspace diff-scope`).
 
 ### Step 2: Deep Upstream Research (`prs/<id>/research.md`)
