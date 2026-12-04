@@ -49,6 +49,9 @@ block.
    - Search for unmigrated call sites, re-exports, dynamic usages, config keys,
      or deprecated options that silently fell through because existing unit
      tests did not cover them.
+   - For each removed or renamed API, run your own whole-repo search at HEAD
+     and state the count left. A use upstream still shims with a warning is a
+     `[warning]`; one that breaks is `blocking`.
 2. **Behavioral equivalence**:
    - Confirm error handling, edge cases, defaults, return shapes, serialization,
      and async lifecycles match pre-upgrade behavior without silent regressions.
@@ -71,6 +74,10 @@ block.
    - Verify `engines`, lockfile integrity, `ignoreScripts` preservation,
      runtime constraints (`production_node`, etc.), and absence of suspicious
      lifecycle script additions or license changes.
+   - If the proof or `npm audit signatures` shows provenance lost since the
+     previous version, the Worker's `supply-chain.txt` must show a Sigstore
+     (Rekor) entry for the new tarball from the same repository and release
+     workflow; without it, `blocking`.
    - Any new direct dependency the diff adds must already be in the lockfile
      at the diff base (Renovate's last commit, before any of the skill's
      commits), as a dependency of the upgraded package, at the version now

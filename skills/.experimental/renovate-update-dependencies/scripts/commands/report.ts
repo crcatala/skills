@@ -307,14 +307,14 @@ export function computeRunUsage(
     });
     usage.host = { name: host.name, ...("stats" in outcome ? { stats: outcome.stats } : { unavailable: outcome.unavailable }) };
     if (host.name === "claude-code" && host.sessionFile) {
-      const workers = creditNativeWorkers(
-        readClaudeSubagentStats(host.sessionFile, {
-          ...(Number.isFinite(since) ? { since } : {}),
-          ...(Number.isFinite(until) ? { until } : {}),
-        }),
-        states,
-      );
+      const subagents = readClaudeSubagentStats(host.sessionFile, {
+        ...(Number.isFinite(since) ? { since } : {}),
+        ...(Number.isFinite(until) ? { until } : {}),
+      });
+      const workers = creditNativeWorkers(subagents, states);
       if (Object.keys(workers).length > 0) usage.nativeWorkers = workers;
+      const uncredited = subagents.filter((sub) => !prKeyForWorkerDescription(sub.description, states)).length;
+      if (uncredited > 0) usage.uncreditedSubagents = uncredited;
     }
   }
   const spawns: Partial<Record<SpawnRole, AgentUsageRecord>> = {};
@@ -379,8 +379,29 @@ function workerUsage(meta: RunMeta | null, state: PrStateRecord): AgentUsageReco
   return state.usage?.worker ?? meta?.usage?.nativeWorkers?.[`${state.repo}#${state.prNumber}`];
 }
 
+/**
+ * A PR the host worked itself instead of in a Worker subagent. Only claimed
+ * where subagents are readable (a Claude Code host with stats) and every
+ * subagent was credited to a PR; then a worked PR with no Worker usage ran inline, whether by config or by the orchestrator's
+ * choice, and the report says so instead of leaving the PR out.
+ */
+function workedInline(meta: RunMeta | null, state: PrStateRecord): boolean {
+  return (
+    meta?.agents?.worker?.harness === "native" &&
+    meta.mode !== "plan-only" &&
+    meta.usage?.host?.name === "claude-code" &&
+    Boolean(meta.usage.host.stats) &&
+    // A subagent no PR claimed may be a Worker launched without the description.
+    !meta.usage.uncreditedSubagents &&
+    state.phase !== "skipped" &&
+    !workerUsage(meta, state)
+  );
+}
+
+const INLINE_WORKER = "inline (host session, no Worker subagent)";
+
 function hasPrUsage(meta: RunMeta | null, state: PrStateRecord): boolean {
-  return Boolean(workerUsage(meta, state) || state.usage?.verifier);
+  return Boolean(workerUsage(meta, state) || state.usage?.verifier || workedInline(meta, state));
 }
 
 export function formatTokenCount(n: number): string {
@@ -490,7 +511,8 @@ function renderUsageMarkdown(meta: RunMeta | null, entries: ReportPrEntry[]): st
     for (const e of perPr) {
       const cell = (u?: AgentUsageRecord) =>
         !u ? "—" : u.stats ? `${formatStatsLine(u.stats)} (${u.measured}/${u.spawns} runs)` : `no stats (${u.gaps?.[0] ?? "unknown"})`;
-      lines.push(`| ${formatPrLinkMd(e.state)} | ${escapeMdCell(cell(workerUsage(meta, e.state)))} | ${escapeMdCell(cell(e.state.usage?.verifier))} |`);
+      const worker = workedInline(meta, e.state) ? INLINE_WORKER : cell(workerUsage(meta, e.state));
+      lines.push(`| ${formatPrLinkMd(e.state)} | ${escapeMdCell(worker)} | ${escapeMdCell(cell(e.state.usage?.verifier))} |`);
     }
     lines.push("");
   }
@@ -517,7 +539,7 @@ function renderUsageHtml(meta: RunMeta | null, entries: ReportPrEntry[]): string
     perPr.length === 0
       ? ""
       : `<table><thead><tr><th>PR</th><th>Worker</th><th>Verifier</th></tr></thead><tbody>${perPr
-          .map((e) => `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${cell(workerUsage(meta, e.state))}</td><td>${cell(e.state.usage?.verifier)}</td></tr>`)
+          .map((e) => `<tr><td>${renderPrLinkHtml(e.state)}</td><td>${workedInline(meta, e.state) ? escapeHtml(INLINE_WORKER) : cell(workerUsage(meta, e.state))}</td><td>${cell(e.state.usage?.verifier)}</td></tr>`)
           .join("")}</tbody></table>`;
   const orchestratorNote = meta?.usage?.host
     ? ""

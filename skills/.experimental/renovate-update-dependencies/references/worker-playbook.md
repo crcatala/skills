@@ -41,6 +41,10 @@ with a crisp Decision Brief only when a real Hold boundary is crossed.
 5. **Rebase first**: Pushing a non-Renovate commit stops Renovate from
    auto-rebasing or automerging the branch. Always rebase cleanly onto the
    target branch *before* making migration edits.
+6. **Stop only what you started**: other runs, Workers and the user's own dev
+   servers share this machine. Stop a dev server, browser or watcher by the PID
+   you recorded when you started it, or by a pattern that includes your
+   worktree path. Never a broad `pkill -f vite`, `pkill node` or `killall`.
 
 ## 2. Step-by-Step Execution Loop
 
@@ -70,8 +74,9 @@ Never rely only on Renovate's truncated PR body. Gather:
   newer than the repo's oldest supported Node). They don't block the PR;
   `hold-policy.md` says how to handle each.
 - Supply-chain anomalies: unexpected `preinstall`/`postinstall` additions,
-  sudden maintainer transfer, retracted release, or license change (e.g.
-  MIT → BSL/AGPL).
+  sudden maintainer transfer, retracted release, license change (e.g.
+  MIT → BSL/AGPL), or provenance the previous version had and this one lacks
+  (`npm audit signatures` after install; `supply-chain.md` §2 says what to do).
 
 Write a concise breaking-change inventory to `prs/<id>/research.md` citing the
 exact upstream items that could affect this repository.
@@ -102,6 +107,11 @@ Before editing code, decide the track and write a short plan in `research.md`:
      `grep` for the package name.
    - Check config files, re-exports, dynamic imports, plugins, test helpers,
      and build scripts.
+   - For every removed or renamed API, search the **whole repo** at HEAD (all
+     workspaces, not only the ones the PR's tests or screenshots cover) and
+     record in `research.md` that no use is left, or why one stays. A rename
+     that upstream still shims at runtime with a warning counts: migrate every
+     use, not just the ones you looked at.
 3. **Grouped PR culprit rule**:
    - When a grouped Renovate PR fails, isolate the specific culprit package(s)
      first.

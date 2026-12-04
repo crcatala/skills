@@ -55,6 +55,17 @@ Rules:
      committer date and no PR/check suite, the old release timestamp could still
      appear old. Revisit before making `autonomous` the default.
 
+3. **Provenance regression**: when the previous version of an npm package
+   (or any of its platform sub-packages) was published with provenance and the
+   new one is not (`npm audit signatures` reports missing attestations, or the
+   registry's attestation endpoint answers 404 where it answered 200 for the
+   old version), treat it as a possible stolen-token publish until shown
+   otherwise. Look the new tarball's `integrity` hash up in Sigstore's public
+   log (Rekor). If it is there with provenance from the same source repository
+   and release workflow as the previous version, note that in `research.md`
+   and the summary and carry on. If not, hold (boundary 3). Save what you ran
+   and got in `prs/<id>/proof/supply-chain.txt`.
+
 ## 3. Lifecycle Scripts & Install Isolation
 
 1. **Preserve `ignoreScripts: true`**:

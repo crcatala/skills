@@ -221,7 +221,10 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
 - **Native Worker dispatch** (`orchestration.worker_dispatch`, default
   `subagents`): invoking this skill is the user's explicit request to use
   subagents for its native roles, so instructions that allow subagents only
-  when asked are satisfied. Give each PR a fresh Worker subagent and keep up
+  when asked are satisfied. Give **every** PR, simple or not, a fresh Worker
+  subagent: the point is a clean context per PR and an orchestrator whose
+  context stays free for the gates, not parallelism, so a single repo worked
+  one PR at a time is no reason to go inline. Keep up
   to `max_parallel_repos` of them running at once, one per repo (a batch of
   up to 3 by default; start a repo's next PR as soon as its previous one is
   finished). Launch each one with the description `Worker: <owner/repo>#<n>
@@ -237,8 +240,10 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
   `CHANGES_REQUESTED` or red CI, send the findings to that PR's Worker (or a
   new one given the worktree and findings). With `worker_dispatch: "inline"`,
   or when the user says not to use subagents, or your host has none, do the
-  Worker's part yourself, one repo at a time, and say so in your final
-  message.
+  Worker's part yourself (following `references/worker-playbook.md`), one
+  repo at a time, and say so in your final message, naming the PRs. No other
+  reason, such as a PR looking simple, makes inline work acceptable; the
+  report marks every PR worked without a Worker subagent.
 
 ### Phase 3: Per-PR Execution Loop
 

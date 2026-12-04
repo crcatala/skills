@@ -454,6 +454,8 @@ export interface RunUsageRecord {
    * (`Worker: owner/repo#123 …`), keyed `owner/repo#123`. Claude Code hosts only.
    */
   nativeWorkers?: Record<string, AgentUsageRecord>;
+  /** Claude Code subagents in the run window that no PR claimed (a Worker without the `Worker: owner/repo#n` description, or a helper). */
+  uncreditedSubagents?: number;
 }
 
 export interface DiffScopeRecord {

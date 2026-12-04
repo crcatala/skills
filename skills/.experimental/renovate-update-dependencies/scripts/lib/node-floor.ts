@@ -117,7 +117,11 @@ export function refreshTypesNodeNote(
   return fresh ? [...kept, fresh] : kept;
 }
 
-/** The note for a PR that moves `@types/node` above the floor; undefined otherwise. */
+/**
+ * The note for a PR that moves `@types/node` to a new major above the floor;
+ * undefined otherwise. A patch or minor within a major the repo already uses
+ * changes nothing about the gap, so it gets no note.
+ */
 export function typesNodeAheadNote(
   updates: RenovateUpdateRow[] | undefined,
   floor: NodeFloor | undefined,
@@ -126,6 +130,8 @@ export function typesNodeAheadNote(
   const row = updates?.find((u) => u.package.trim() === "@types/node");
   const to = majorOf(row?.to);
   if (to === undefined || to <= floor.major) return undefined;
+  const from = majorOf(row?.from);
+  if (from !== undefined && from >= to) return undefined;
   const span = to === floor.major + 1 ? `${to}` : `${floor.major + 1}–${to}`;
   // engines.node is a support contract; a version file only says what the repo runs.
   const what = floor.source === "engines.node" ? "the oldest supported Node" : "the repo's Node version";
