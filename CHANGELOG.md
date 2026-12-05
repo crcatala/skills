@@ -22,6 +22,7 @@ separately unless they carry `metadata.version` for their own breaking changes.
   when the boat environment is missing, not visible to the API key, or not marked safe for third parties.
   The monitor and report show each PR's sandbox: commands running now and in the background, the last
   command's exit code, step-log notes for each command, start and delete, and a "boat" chip on the card.
+  `sandbox exec` runs under `set -o pipefail`, and `sandbox pull` takes several `--from` in one transfer.
 
 ### Changed
 - `renovate-update-dependencies`: the monitor's and report's step logs are no longer mostly empty. Every state

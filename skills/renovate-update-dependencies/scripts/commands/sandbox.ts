@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
-import { getBoolFlag, getNumberFlag, getStringFlag, parseArgs, UsageError } from "../lib/args.ts";
+import { getBoolFlag, getMultiFlag, getNumberFlag, getStringFlag, parseArgs, UsageError } from "../lib/args.ts";
 import {
   boatExecDetach,
   boatExecStream,
@@ -16,6 +16,7 @@ import { LEASE_IDLE_MS } from "../lib/leases.ts";
 import {
   boatReadiness,
   ensureTtl,
+  pullFiles,
   REMOTE_REPO,
   reapSandboxes,
   remoteChanges,
@@ -48,13 +49,14 @@ const HELP = [
   "                              are quoted and joined. --cwd is relative to the repo root. --sync-back",
   "                              brings files the command changed (lockfile, codemod) into the worktree.",
   "                              --detach starts a server in the background and prints its processId.",
-  "                              Runs with the same guards as local commands: npm_config_yes=false and, with",
+  "                              Runs under `set -o pipefail`, with the same guards as local commands: npm_config_yes=false and, with",
   "                              policy.ignore_scripts, lifecycle scripts off for npm, pnpm, yarn and bun.",
   "  status  --process <pid>     Status and recent output of a --detach process",
   "  kill    --process <pid>     Stop a --detach process and everything it started",
   "  sync-back                   Bring files changed in the sandbox into the worktree",
-  "  pull    --from <path> [--name <file>]",
-  "                              Copy a sandbox file (relative to the repo root, ~/…, or /tmp/…) into prs/<id>/proof/",
+  "  pull    --from <path> [--from <path> ...] [--name <file>]",
+  "                              Copy sandbox files (relative to the repo root, ~/…, or /tmp/…) into prs/<id>/proof/;",
+  "                              several --from go as one archive in one transfer (--name only with one)",
   "  down                        Delete the PR's sandbox and confirm it is gone",
   "  reap    [--run-dir <dir>] [--state-root <dir>] [--dry-run]",
   "                              Delete this host's skill sandboxes whose run finished, vanished or went idle",
@@ -154,7 +156,8 @@ async function ensureSandbox(
  */
 export function remoteGuardPrefix(ignoreScripts: boolean): string {
   const guard = buildScrubbedEnv({}, { mode: "dependency-exec", ignoreScripts });
-  return `export ${Object.entries(guard)
+  // pipefail: `npm test | tail` must exit with npm's code, or proof shows a pass that failed.
+  return `set -o pipefail\nexport ${Object.entries(guard)
     .map(([k, v]) => `${k}=${shellQuote(v)}`)
     .join(" ")}\n`;
 }
@@ -220,7 +223,8 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
   const [action, ...rest] = argv;
   const { flags, positionals } = parseArgs(rest, {
     booleanFlags: ["help", "sync", "sync-back", "detach", "dry-run"],
-    valueFlags: ["run-dir", "repo", "pr", "worktree", "cwd", "process", "from", "name", "state-root"],
+    valueFlags: ["run-dir", "repo", "pr", "worktree", "cwd", "process", "name", "state-root"],
+    multiFlags: ["from"],
   });
   if (!action || action === "--help" || action === "help" || getBoolFlag(flags, "help")) {
     console.log(HELP);
@@ -395,17 +399,26 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
 
     case "pull": {
       const t = requireTarget(flags, action);
-      const from = getStringFlag(flags, "from");
-      if (!from) throw new UsageError("sandbox pull requires --from <path>");
-      const remote = remoteSourcePath(from);
-      const name = basename(getStringFlag(flags, "name") ?? remote);
-      if (!name || name.startsWith(".")) throw new UsageError("--name must be a plain file name");
+      const froms = getMultiFlag(flags, "from");
+      if (froms.length === 0) throw new UsageError("sandbox pull requires --from <path> (repeatable)");
+      if (froms.length > 1 && getStringFlag(flags, "name")) {
+        throw new UsageError("--name works with a single --from; several files keep their own names");
+      }
+      const remotes = froms.map(remoteSourcePath);
       const record = liveRecord(t);
       const proofDir = join(prDirPath(t.runDir, t.repo, t.prNumber), "proof");
       mkdirSync(proofDir, { recursive: true });
-      const local = join(proofDir, name);
-      await boatDownload(client, record.id, remote, local);
-      print({ sandbox: record.id, from: remote, file: local });
+      if (remotes.length === 1) {
+        const name = basename(getStringFlag(flags, "name") ?? remotes[0]);
+        if (!name || name.startsWith(".")) throw new UsageError("--name must be a plain file name");
+        const local = join(proofDir, name);
+        await boatDownload(client, record.id, remotes[0], local);
+        print({ sandbox: record.id, from: remotes[0], file: local });
+        return;
+      }
+      // Several files: one archive, one transfer (each scp costs seconds).
+      const files = await pullFiles({ client, run, ...t }, record, remotes.map((r) => ({ remote: r, name: basename(r) })), proofDir);
+      print({ sandbox: record.id, from: remotes, files });
       return;
     }
 

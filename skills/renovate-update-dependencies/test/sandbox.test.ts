@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -446,6 +446,35 @@ describe("cli.ts sandbox (fake boat)", () => {
     assert.equal(readFileSync(file, "utf8"), "png\n");
     assert.equal(runCli(["sandbox", "pull", ...target(f), "--from", "/etc/passwd"], f.env).status, 2);
     assert.equal(runCli(["sandbox", "pull", ...target(f), "--from", "../x"], f.env).status, 2);
+
+    // Several files: one archive, one transfer, each under its own name.
+    runCli(["sandbox", "exec", ...target(f), "--", "mkdir -p ~/shots && echo a > ~/shots/a.png && echo b > ~/shots/b.png && ln -sf /etc/hostname ~/link.png"], f.env);
+    const before = readFileSync(join(f.boatDir, "calls.log"), "utf8").split("\n").filter((l) => l.startsWith('["scp"')).length;
+    const many = runCli(["sandbox", "pull", ...target(f), "--from", "~/shots/a.png", "--from", "~/shots/b.png", "--from", "a.txt"], f.env);
+    assert.equal(many.status, 0, many.stderr);
+    const files = JSON.parse(many.stdout).files as string[];
+    assert.deepEqual(files.map((p) => p.split("/").pop()), ["a.png", "b.png", "a.txt"]);
+    assert.equal(readFileSync(files[1], "utf8"), "b\n");
+    const after = readFileSync(join(f.boatDir, "calls.log"), "utf8").split("\n").filter((l) => l.startsWith('["scp"')).length;
+    assert.equal(after - before, 1);
+    // Nothing left behind in the sandbox.
+    assert.deepEqual(readdirSync(join(f.boatDir, record(f).id, "home", ".rud")).filter((n) => n.startsWith("pull")), []);
+    // Refused: --name with several files, a duplicate name, a symlink.
+    assert.equal(runCli(["sandbox", "pull", ...target(f), "--from", "~/shots/a.png", "--from", "~/shots/b.png", "--name", "x.png"], f.env).status, 2);
+    const dup = runCli(["sandbox", "pull", ...target(f), "--from", "~/shots/a.png", "--from", "a.png"], f.env);
+    assert.equal(dup.status, 1);
+    assert.match(dup.stderr, /same name/);
+    const link = runCli(["sandbox", "pull", ...target(f), "--from", "~/link.png", "--from", "~/shots/a.png"], f.env);
+    assert.equal(link.status, 1);
+    assert.match(link.stderr, /not a regular file/);
+  });
+
+  test("exec runs under pipefail, so a failing command before a pipe fails the exec", () => {
+    const f = setup();
+    up(f);
+    const piped = runCli(["sandbox", "exec", ...target(f), "--", "false | tail -1"], f.env);
+    assert.equal(piped.status, 1);
+    assert.match(piped.stderr, /exit 1 in/);
   });
 
   test("detach starts a background process that status and kill reach", () => {

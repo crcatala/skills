@@ -17,7 +17,7 @@
  * codemod) come back as a binary patch applied to the host worktree's files.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { hostname, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -525,6 +525,75 @@ export async function syncBackFromSandbox(
     note = "worktree and sandbox differ after applying (an excluded path changed?); the next sync re-sends the worktree";
   }
   return { record: next, changes, applied: true, ...(note ? { note } : {}) };
+}
+
+const PULL_NAME = /^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$/;
+
+/**
+ * Copies several sandbox files into `destDir` with one transfer: the sandbox
+ * tars them (each under its target name), one `scp` fetches the archive, and
+ * it is unpacked here only after every entry checks out as a regular file
+ * with one of the expected names (the sandbox runs untrusted code). `remote`
+ * paths are as `scp` takes them: relative to the sandbox home, or absolute.
+ */
+export async function pullFiles(
+  ctx: SandboxContext,
+  record: SandboxRecord,
+  files: Array<{ remote: string; name: string }>,
+  destDir: string,
+): Promise<string[]> {
+  const names = files.map((f) => f.name);
+  for (const n of names) if (!PULL_NAME.test(n)) throw new Error(`not a plain file name: ${n}`);
+  if (new Set(names).size !== names.length) throw new Error(`two files would get the same name: ${names.join(", ")}`);
+  const archive = `.rud/pull-${randomBytes(6).toString("hex")}.tgz`;
+  const script = [
+    "set -euo pipefail",
+    "cd ~",
+    'D=$(mktemp -d "$HOME/.rud/pull.XXXXXX")',
+    ...files.map(
+      (f) =>
+        `if [ ! -f ${shq(f.remote)} ] || [ -L ${shq(f.remote)} ]; then echo "not a regular file: "${shq(f.remote)} >&2; rm -rf "$D"; exit 3; fi; cp -- ${shq(f.remote)} "$D"/${shq(f.name)}`,
+    ),
+    `tar -czf ~/${shq(archive)} -C "$D" -- ${names.map(shq).join(" ")}`,
+    'rm -rf "$D"',
+  ].join("\n");
+  const res = await boatExecCapture(ctx.client, record.id, script, { timeoutSeconds: 300 });
+  if (res.exitCode !== 0) throw new Error(`sandbox pull failed: ${(res.stderr || res.stdout).trim()}`);
+  const dir = mkdtempSync(join(tmpdir(), "rud-pull-"));
+  try {
+    const local = join(dir, "pull.tgz");
+    await boatDownload(ctx.client, record.id, archive, local);
+    await boatExecCapture(ctx.client, record.id, `rm -f ~/${shq(archive)}`, { timeoutSeconds: 60 }).catch(() => undefined);
+    // Every entry must be a regular file (`-` in the long listing) with an expected name, nothing else.
+    const listing = await ctx.run("tar", ["-tvzf", local], { cwd: dir, timeoutMs: 60_000 });
+    if (listing.exitCode !== 0) throw new Error(`pulled archive is unreadable: ${listing.stderr.trim()}`);
+    const entries = listing.stdout.split("\n").filter(Boolean);
+    const expected = new Set(names);
+    if (entries.length !== names.length) throw new Error(`pulled archive has ${entries.length} entries, expected ${names.length}`);
+    for (const line of entries) {
+      const entryName = line.split(/\s+/).slice(5).join(" ");
+      if (!line.startsWith("-") || !expected.delete(entryName)) throw new Error(`unexpected entry in pulled archive: ${line}`);
+    }
+    const out = join(dir, "out");
+    mkdirSync(out);
+    const ex = await ctx.run("tar", ["-xzf", local, "-C", out, "--no-same-owner", "--no-same-permissions", "--", ...names], {
+      cwd: dir,
+      timeoutMs: 120_000,
+    });
+    if (ex.exitCode !== 0) throw new Error(`could not unpack pulled files: ${ex.stderr.trim()}`);
+    mkdirSync(destDir, { recursive: true });
+    const written: string[] = [];
+    for (const n of names) {
+      const src = join(out, n);
+      if (!lstatSync(src).isFile()) throw new Error(`pulled ${n} is not a regular file`);
+      const dest = join(destDir, n);
+      copyFileSync(src, dest);
+      written.push(dest);
+    }
+    return written;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 export async function sandboxDown(ctx: SandboxContext, record: SandboxRecord): Promise<SandboxRecord> {

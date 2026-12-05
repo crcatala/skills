@@ -79,7 +79,9 @@ node {baseDir}/scripts/cli.ts sandbox exec --run-dir <runDir> --repo <repo> --pr
   the next `exec` discards them.
 - Proof: redirect into this host's proof folder, with any variables inside
   the quotes (`sandbox exec … -- 'NO_COLOR=1 npm test' > prs/<id>/proof/test.txt 2>&1`);
-  copy a sandbox file with `sandbox pull … --from <path> --name <file>`.
+  copy sandbox files with `sandbox pull … --from <path> [--from <path> …]`
+  (several in one call: each transfer costs seconds). `exec` runs under
+  `pipefail`, so pipe output through `tail`, not `head`.
 - Web proof: start the server with `--detach`
   (`-- 'npm run dev -- --host 127.0.0.1 --port 5173'`), wait for
   it (`exec -- 'timeout 120 sh -c "until curl -sf http://127.0.0.1:5173/ >/dev/null; do sleep 1; done"'`),

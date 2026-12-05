@@ -50,6 +50,7 @@ node {baseDir}/scripts/cli.ts sandbox exec ... --sync-back -- 'npx some-codemod'
 node {baseDir}/scripts/cli.ts sandbox exec ... --detach -- 'npm run dev -- --host 127.0.0.1 --port 5173'
 node {baseDir}/scripts/cli.ts sandbox exec ... -- 'agent-browser open http://127.0.0.1:5173/'
 node {baseDir}/scripts/cli.ts sandbox pull ... --from '~/shot.png' --name home.png   # into prs/<id>/proof/
+node {baseDir}/scripts/cli.ts sandbox pull ... --from '~/a.png' --from '~/b.png'     # several: one archive, one transfer
 node {baseDir}/scripts/cli.ts sandbox kill ... --process <pid>
 node {baseDir}/scripts/cli.ts sandbox down ...
 ```
@@ -61,6 +62,8 @@ node {baseDir}/scripts/cli.ts sandbox down ...
 - `exec` runs in a bash login shell at the repo root (`--cwd <dir>` for a
   subfolder), streams the output and exits with the command's exit code. One
   argument after `--` is a shell script; several are quoted and joined.
+- It runs under `set -o pipefail`, so `npm test | tail -50` exits with npm's
+  code (a command cut off by `head` can then exit 141; use `tail`).
 - It exports the same install guards as local commands: `npm_config_yes=false`
   and, with `policy.ignore_scripts`, lifecycle scripts off for npm, pnpm, yarn
   and bun. Nothing else from this host's environment goes along; set what a
