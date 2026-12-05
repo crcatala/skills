@@ -116,6 +116,36 @@ export interface VerifyConfig {
   smoke_flows?: string[];
 }
 
+export type ExecutionBackend = "local" | "boat";
+
+export type BoatSandboxType = "small" | "default" | "large" | "xlarge";
+export type BoatInbound = "this-host" | "environment";
+
+/**
+ * Where a PR's project commands (install, tests, dev server, browser) run.
+ * `local`: on this host. `boat`: in a throwaway boat.dev sandbox per PR, driven
+ * by `cli.ts sandbox`; agents, worktrees and gates stay on this host.
+ */
+export interface ExecutionConfig {
+  backend: ExecutionBackend;
+  boat: {
+    /** Saved snapshot every sandbox starts from (`scripts/boat/build-image.sh`; references/remote-execution.md). */
+    snapshot: string;
+    type: BoatSandboxType;
+    /** Auto-stop deadline; with no snapshots a stop erases the sandbox. `sandbox exec` extends it. */
+    ttl_minutes: number;
+    /** boat environment that holds the network policy; "" uses the account default. */
+    environment: string;
+    /**
+     * `this-host` (default): inbound `boat-only` except this host's public
+     * address (`boat new --allow-from me`), which `boat scp` needs (it runs
+     * over SSH). `environment`: whatever the environment says. `this-host`
+     * needs an API key with `network.write`.
+     */
+    inbound: BoatInbound;
+  };
+}
+
 export interface RepoOverride {
   merge_strategy?: MergeStrategy;
   github?: {
@@ -135,6 +165,12 @@ export interface RepoOverride {
   };
   runtime_constraints?: Record<string, string>;
   verify?: VerifyConfig;
+  execution?: {
+    /** A repo's own file may only choose `local`. */
+    backend?: ExecutionBackend;
+    /** Git pathspecs left out of the sandbox upload (large assets tests don't read). */
+    sync_exclude?: string[];
+  };
 }
 
 export type WorkerDispatch = "subagents" | "inline";
@@ -201,6 +237,7 @@ export interface SkillConfig {
     web_port: number;
     keep_runs: number;
   };
+  execution: ExecutionConfig;
   repos: Record<string, RepoOverride>;
 }
 
@@ -208,6 +245,8 @@ export interface ResolvedRepoConfig extends SkillConfig {
   repo?: string;
   runtime_constraints: Record<string, string>;
   verify: VerifyConfig;
+  /** Per-repo `execution.sync_exclude` pathspecs. */
+  sync_exclude: string[];
   config_sources: string[];
 }
 
@@ -536,6 +575,12 @@ export interface PrStateRecord {
   discoveredHeadSha?: string;
   /** Recorded base SHA of the ephemeral worktree (from prepare or rebase) used to anchor diff-scope. */
   worktreeBaseSha?: string;
+  /** The PR's ephemeral worktree (`workspace prepare`). */
+  worktreeDir?: string;
+  /** Where the PR's project commands run (`execution.backend`, resolved at prepare). */
+  execution?: ExecutionBackend;
+  /** Sandboxes this PR used before the current `sandbox` (expired, deleted, failed the health probe). */
+  sandboxHistory?: SandboxRecord[];
   /**
    * Non-Renovate commits already on the PR when it was prepared (an earlier
    * run's migration, or a human's). The diff base sits below them, so
@@ -588,7 +633,55 @@ export interface PrStateRecord {
   reviewCommentUrl?: string;
   /** Discovery notes for the owner (shown in the report and the PR comment). */
   notes?: string[];
+  /** Remote sandbox this PR's commands run in (`execution.backend: boat`). */
+  sandbox?: SandboxRecord;
   updatedAt: string;
+}
+
+export interface SandboxRecord {
+  provider: "boat";
+  id: string;
+  name: string;
+  snapshot: string;
+  type: BoatSandboxType;
+  createdAt: string;
+  /** Auto-stop deadline as last set (create or extend). */
+  expiresAt: string;
+  /** Host worktree the sandbox mirrors (recorded by `sandbox up`). */
+  worktreeDir: string;
+  /** Git tree the sandbox's ~/repo holds (after the last sync or sync-back). */
+  syncedTree?: string;
+  /**
+   * The sandbox's HEAD: the worktree's real HEAD commit when the worktree is
+   * clean, else a deterministic commit of `syncedTree` on top of it (the same
+   * SHA exists on both sides).
+   */
+  syncedCommit?: string;
+  /** The worktree's real HEAD commit shipped with the last sync. */
+  syncedHead?: string;
+  /** The `origin/<base>` commit shipped with the last sync. */
+  syncedBase?: string;
+  syncedAt?: string;
+  deletedAt?: string;
+  /** Why the sandbox could not be confirmed deleted. */
+  deleteError?: string;
+  /** The boat host it runs on (`uname -n`), from the health probe at creation. */
+  host?: string;
+  /** Set when another sandbox took this one's place (it then lives in `sandboxHistory`). */
+  replacedAt?: string;
+  replacedReason?: string;
+  /** `sandbox exec` commands running now (the monitor shows them). */
+  running?: SandboxCommand[];
+  /** The last `sandbox exec` command that finished. */
+  lastCommand?: SandboxCommand & { exitCode: number; durationMs: number };
+  /** `sandbox exec --detach` processes not yet stopped with `sandbox kill`. */
+  background?: Array<SandboxCommand & { processId: number }>;
+}
+
+export interface SandboxCommand {
+  /** The command as given, for display (one line, shortened). */
+  command: string;
+  startedAt: string;
 }
 
 export interface RunEvent {

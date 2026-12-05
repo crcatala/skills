@@ -72,6 +72,13 @@ fails, while the cached model probe (which runs no command) still passes.
 A `native` verifier (a subagent of the host agent) runs under the host's own
 permissions; the script cannot wrap it, so `required` refuses it.
 
+A PR whose commands run on boat.dev (`execution.backend: boat`,
+`remote-execution.md`) needs the network for `sandbox exec`, which the
+read-only OS sandbox blocks. For such a PR, `spawn` treats the OS sandbox as
+unavailable: `if-available` runs the Verifier guarded, `required` refuses
+(`setup needed`). The commands themselves still run away from this host, in
+the PR's disposable sandbox.
+
 ## Accepted risk
 
 Under `if-available` without an OS sandbox, a Verifier that follows planted

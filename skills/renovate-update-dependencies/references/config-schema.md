@@ -182,6 +182,36 @@ Invoking the skill counts as the user asking for subagents, which settles
 host instructions that allow subagents only on request. External Worker
 harnesses (`codex`, `claude`, …) use the same `max_parallel_repos` limit.
 
+## Remote Execution (`execution`)
+
+Where a PR's project commands (install, build, tests, dev server, browser)
+run. `local` (default) runs them on this host. `boat` runs them in a
+throwaway boat.dev sandbox per PR through `cli.ts sandbox`; see
+[remote-execution.md](remote-execution.md).
+
+```json
+"execution": {
+  "backend": "boat",
+  "boat": { "snapshot": "renovate-base", "type": "default", "ttl_minutes": 60, "environment": "renovate", "inbound": "this-host" }
+},
+"repos": { "owner/app": { "execution": { "backend": "local", "sync_exclude": ["assets/video"] } } }
+```
+
+- `boat.snapshot`: saved snapshot every sandbox starts from. `boat.type`:
+  `small`, `default`, `large` or `xlarge`. `boat.ttl_minutes` (10-720):
+  auto-stop deadline, extended by `sandbox exec` while work goes on.
+  `boat.environment`: boat environment the sandboxes start in (`""`, the
+  default, uses the account's default environment); use one marked safe for
+  third parties, with an API key limited to it. `boat.inbound`: `this-host`
+  (default) closes inbound connections to everyone but this host's public
+  address (`boat scp` runs over SSH, so the host needs a way in); `environment`
+  leaves it to the environment. `this-host` needs a key with `network.write`.
+- Per repo: `execution.backend` and `execution.sync_exclude` (git pathspecs
+  left out of the upload; such a repo's sandbox gets no git history, since
+  real commits would carry the excluded files). A repo's own `.renovate-update-dependencies.json`
+  may set `backend: "local"` but never `"boat"`: sending a repo's code to
+  boat is the operator's call.
+
 ## Multi-Harness Role Configuration
 
 Each role under `agents.roles` (`worker`, `verifier`, `triage`) accepts:
@@ -386,5 +416,6 @@ node {baseDir}/scripts/cli.ts monitor --demo [--once]
 | `RENOVATE_UPDATE_DEPENDENCIES_CONFIG` | Override global `config.json` path |
 | `RENOVATE_UPDATE_DEPENDENCIES_STATE_DIR` | Override XDG state root (runs, `events.ndjson`, `holds.json`) |
 | `RENOVATE_UPDATE_DEPENDENCIES_CACHE_DIR` | Override XDG cache root (bare mirrors and ephemeral worktrees) |
+| `RUD_BOAT_BIN` | Path of the `boat` CLI (default `boat` on `PATH`) |
 | `ANTIGRAVITY_CLI` | Explicit path to standalone Antigravity CLI binary (`agy`) |
 | `RENOVATE_UPDATE_DEPENDENCIES_CHECK_TIMEOUT` | Override Antigravity CLI `--check` timeout in seconds (default `60`) |

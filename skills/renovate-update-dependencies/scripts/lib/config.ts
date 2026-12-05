@@ -2,7 +2,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
+  BoatSandboxType,
   CommentPolicy,
+  ExecutionBackend,
   ExecutionMode,
   MergeStrategy,
   MonitorAutoLaunch,
@@ -46,6 +48,10 @@ const ATTACH_PROOF_RENAMED = (where: string): string =>
   "enable screenshots only for repos whose screenshots show no real sessions or data.";
 
 const VALID_AUTO_LAUNCH = new Set<MonitorAutoLaunch>(["none", "web"]);
+const VALID_BACKENDS = new Set<ExecutionBackend>(["local", "boat"]);
+const VALID_BOAT_TYPES = new Set<BoatSandboxType>(["small", "default", "large", "xlarge"]);
+/** Boat saved-snapshot and environment names: plain identifiers only (they reach `boat` argv). */
+const BOAT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 export function createDefaultConfig(): SkillConfig {
   return {
@@ -103,6 +109,16 @@ export function createDefaultConfig(): SkillConfig {
       auto_launch: "none",
       web_port: 0,
       keep_runs: 20,
+    },
+    execution: {
+      backend: "local",
+      boat: {
+        snapshot: "renovate-base",
+        type: "default",
+        ttl_minutes: 60,
+        environment: "",
+        inbound: "this-host",
+      },
     },
     repos: {},
   };
@@ -163,6 +179,20 @@ function assertPositiveInt(value: unknown, label: string, allowZero = false): nu
     throw new Error(
       `Config field ${label} must be ${allowZero ? ">= 0" : "> 0"}`,
     );
+  }
+  return value;
+}
+
+function assertBackend(value: unknown, label: string): ExecutionBackend {
+  if (typeof value !== "string" || !VALID_BACKENDS.has(value as ExecutionBackend)) {
+    throw new Error(`Invalid ${label}: ${String(value)} (local or boat)`);
+  }
+  return value as ExecutionBackend;
+}
+
+function assertBoatName(value: unknown, label: string): string {
+  if (typeof value !== "string" || !BOAT_NAME_RE.test(value)) {
+    throw new Error(`Config field ${label} must be a name of letters, digits, '.', '_' or '-'`);
   }
   return value;
 }
@@ -375,6 +405,38 @@ function mergeGlobalConfig(
     }
   }
 
+  if (raw.execution !== undefined) {
+    if (!isPlainObject(raw.execution)) throw new Error("Config field execution must be an object");
+    const e = raw.execution;
+    if (e.backend !== undefined) cfg.execution.backend = assertBackend(e.backend, "execution.backend");
+    if (e.boat !== undefined) {
+      if (!isPlainObject(e.boat)) throw new Error("Config field execution.boat must be an object");
+      const b = e.boat;
+      if (b.snapshot !== undefined) cfg.execution.boat.snapshot = assertBoatName(b.snapshot, "execution.boat.snapshot");
+      if (b.type !== undefined) {
+        if (typeof b.type !== "string" || !VALID_BOAT_TYPES.has(b.type as BoatSandboxType)) {
+          throw new Error(`Invalid execution.boat.type: ${String(b.type)} (small, default, large or xlarge)`);
+        }
+        cfg.execution.boat.type = b.type as BoatSandboxType;
+      }
+      if (b.ttl_minutes !== undefined) {
+        const ttl = assertPositiveInt(b.ttl_minutes, "execution.boat.ttl_minutes");
+        if (ttl < 10 || ttl > 720) throw new Error("Config field execution.boat.ttl_minutes must be between 10 and 720");
+        cfg.execution.boat.ttl_minutes = ttl;
+      }
+      if (b.environment !== undefined) {
+        cfg.execution.boat.environment =
+          b.environment === "" ? "" : assertBoatName(b.environment, "execution.boat.environment");
+      }
+      if (b.inbound !== undefined) {
+        if (b.inbound !== "this-host" && b.inbound !== "environment") {
+          throw new Error(`Invalid execution.boat.inbound: ${String(b.inbound)} (this-host or environment)`);
+        }
+        cfg.execution.boat.inbound = b.inbound;
+      }
+    }
+  }
+
   if (raw.repos !== undefined) {
     if (!isPlainObject(raw.repos)) throw new Error("Config field repos must be an object");
     for (const [repoName, override] of Object.entries(raw.repos)) {
@@ -496,6 +558,23 @@ function validateRepoOverride(
       out.verify.smoke_flows = assertStringArray(raw.verify.smoke_flows, `${prefix}.verify.smoke_flows`);
     }
   }
+  if (raw.execution !== undefined) {
+    if (!isPlainObject(raw.execution)) throw new Error(`${prefix}.execution must be an object`);
+    out.execution = {};
+    if (raw.execution.backend !== undefined) {
+      out.execution.backend = assertBackend(raw.execution.backend, `${prefix}.execution.backend`);
+    }
+    if (raw.execution.sync_exclude !== undefined) {
+      const globs = assertStringArray(raw.execution.sync_exclude, `${prefix}.execution.sync_exclude`);
+      for (const g of globs) {
+        // Pathspecs reach `git rm --cached`: no magic signatures, no options, no escapes.
+        if (!g || g.startsWith("-") || g.startsWith(":") || g.split("/").includes("..")) {
+          throw new Error(`${prefix}.execution.sync_exclude: invalid path "${g}"`);
+        }
+      }
+      out.execution.sync_exclude = globs;
+    }
+  }
   return out;
 }
 
@@ -581,6 +660,17 @@ function applyRepoOverride(
       ...resolved.verify,
       ...override.verify,
     };
+  }
+  if (override.execution) {
+    const backend = override.execution.backend;
+    // Uploading a repo's code to boat is the operator's call: a repo's own file
+    // can keep its commands on this host, never send them out.
+    if (backend !== undefined && (!tightenOnly || backend === "local")) {
+      resolved.execution.backend = backend;
+    }
+    if (override.execution.sync_exclude) {
+      resolved.sync_exclude = Array.from(new Set([...resolved.sync_exclude, ...override.execution.sync_exclude]));
+    }
   }
 }
 
@@ -848,6 +938,7 @@ export function loadConfig(options: LoadConfigOptions = {}): ResolvedRepoConfig 
     repo: options.repo,
     runtime_constraints: {},
     verify: {},
+    sync_exclude: [],
     config_sources: sources,
   };
 

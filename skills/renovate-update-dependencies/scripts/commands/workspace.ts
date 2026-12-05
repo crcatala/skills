@@ -21,7 +21,9 @@ import { countPriorNonRenovateCommits } from "../lib/github.ts";
 import { assertRepoLease } from "../lib/leases.ts";
 import { detectNodeFloorInDir, refreshTypesNodeNote } from "../lib/node-floor.ts";
 import { readDiscoveryResult, readPrState, readRunMeta, upsertPrState } from "../lib/state.ts";
-import type { ExecutionMode } from "../lib/types.ts";
+import { defaultBoatClient } from "../lib/boat.ts";
+import { sandboxDown } from "../lib/sandbox.ts";
+import type { ExecutionBackend, ExecutionMode } from "../lib/types.ts";
 import { mostRestrictiveMode } from "./safe-merge.ts";
 
 /**
@@ -74,7 +76,7 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
         "  rebase      --worktree <path> --base-ref <branch> [--run-dir <dir> --repo <o/r> --pr <n>] [--no-abort-on-conflict]",
         "  push        --run-dir <dir> --repo <o/r> --pr <n> --worktree <path> --head-ref <branch> [--force-with-lease] [--mode <mode>]",
         "              Refuses to push in plan-only/dry-run modes, to mismatched/base branches, or without a matching clean diff-scope.",
-        "  cleanup     --repo <o/r> --worktree <path> [--branch <name>]",
+        "  cleanup     --repo <o/r> --worktree <path> [--branch <name>] [--run-dir <dir> --pr <n>]",
         "              Stops processes still running in the worktree (or its .baseline copy) first.",
         "  diff-scope  --worktree <path> --base-sha <sha> [--repo <o/r>] [--run-dir <dir> --pr <n>] [--forbid <glob>]",
         "              --base-sha must be an ancestor of HEAD: after `rebase`, pass the headSha it returned.",
@@ -111,7 +113,13 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
       });
       let diffBaseSha = result.headSha;
       let priorCommits = 0;
+      let execution: ExecutionBackend | undefined;
       if (runDir) {
+        // Where this PR's project commands run; its own config file may only keep them local.
+        execution =
+          prepareMeta?.mode === "plan-only"
+            ? "local"
+            : loadConfig({ runDir, repo, repoRoot: result.worktreeDir }).execution.backend;
         const existing = readPrState(runDir, repo, prNumber);
         // A PR that already carries non-Renovate commits (an earlier run's
         // migration, or a human's) is diffed from Renovate's last commit, so
@@ -129,12 +137,14 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
         upsertPrState(runDir, repo, prNumber, {
           headRef: existing?.headRef ?? headRef,
           worktreeBaseSha: diffBaseSha,
+          worktreeDir: result.worktreeDir,
+          execution,
           headSha: result.headSha,
           priorCommits,
           ...refreshedNotes(runDir, repo, prNumber, result.worktreeDir),
         });
       }
-      console.log(JSON.stringify({ ...result, diffBaseSha, priorCommits }, null, 2));
+      console.log(JSON.stringify({ ...result, diffBaseSha, priorCommits, ...(execution ? { execution } : {}) }, null, 2));
       return;
     }
 
@@ -315,6 +325,19 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
         cacheRoot,
         branchName: getStringFlag(flags, "branch"),
       });
+      // The PR's remote sandbox goes with its worktree (report --finalize catches any left).
+      const cleanupRunDir = getStringFlag(flags, "run-dir");
+      const cleanupPr = getNumberFlag(flags, "pr");
+      let sandbox: { id: string; deleted: boolean; error?: string } | undefined;
+      const sb = cleanupRunDir && cleanupPr !== undefined ? readPrState(cleanupRunDir, repo, cleanupPr)?.sandbox : undefined;
+      if (sb && !sb.deletedAt) {
+        const next = await sandboxDown(
+          { client: defaultBoatClient(), run: defaultCommandRunner, runDir: cleanupRunDir!, repo, prNumber: cleanupPr! },
+          sb,
+        );
+        sandbox = { id: sb.id, deleted: Boolean(next.deletedAt), ...(next.deleteError ? { error: next.deleteError } : {}) };
+        if (!next.deletedAt) process.exitCode = 1;
+      }
       console.log(
         JSON.stringify(
           {
@@ -322,6 +345,7 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
             worktreeDir,
             ...(stoppedProcesses.length > 0 ? { stoppedProcesses } : {}),
             ...(survivedProcesses.length > 0 ? { survivedProcesses } : {}),
+            ...(sandbox ? { sandbox } : {}),
           },
           null,
           2,

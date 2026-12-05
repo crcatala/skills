@@ -18,7 +18,9 @@ import {
   setRunLeftovers,
   setRunUsage,
 } from "../lib/state.ts";
-import { getCacheRoot } from "../lib/config.ts";
+import { getCacheRoot, loadConfig } from "../lib/config.ts";
+import { defaultBoatClient, type BoatClient } from "../lib/boat.ts";
+import { configUsesBoat, formatSandboxSummary, formatSandboxUsage, reapRunSandboxes, sandboxUsage } from "../lib/sandbox.ts";
 import { worktreesRoot } from "../lib/git.ts";
 import { stopProcessesUnder } from "../lib/processes.ts";
 import type {
@@ -27,6 +29,7 @@ import type {
   DiscoveredPr,
   DiscoverResult,
   PrStateRecord,
+  SandboxRecord,
   RunMeta,
   RunEvent,
   RunUsageRecord,
@@ -497,11 +500,40 @@ function unrecognizedBodyWarning(discovery: DiscoverResult | null): string | nul
   return `Renovate PR body format not recognized on ${formatUnrecognizedBodies(prs)}. Priorities for these fell back to title/branch hints; the update-table parser in scripts/lib/github.ts likely needs a new fixture.`;
 }
 
+/** Every sandbox a PR used: the ones it replaced (`sandboxHistory`), then the current one. */
+function prSandboxes(state: PrStateRecord): SandboxRecord[] {
+  return [...(state.sandboxHistory ?? []), ...(state.sandbox ? [state.sandbox] : [])];
+}
+
+function sandboxRecords(states: PrStateRecord[]) {
+  return states.flatMap(prSandboxes);
+}
+
+/** Per-PR boat.dev machine time (`execution.backend: boat`). */
+function renderSandboxUsageMarkdown(entries: ReportPrEntry[]): string[] {
+  const withSandbox = entries.filter((e) => prSandboxes(e.state).length > 0);
+  if (withSandbox.length === 0) return [];
+  const lines = ["| PR | Sandbox | Type | Machine time | State |", "| --- | --- | --- | --- | --- |"];
+  for (const e of withSandbox) {
+    for (const sb of prSandboxes(e.state)) {
+      const u = sandboxUsage(sb);
+      let state = sb.deleteError ? `delete failed: ${sb.deleteError}` : sb.deletedAt ? "deleted" : u.live ? "running" : "expired";
+      if (sb.replacedReason) state = `replaced: ${sb.replacedReason} (${state})`;
+      const host = sb.host ? ` on ${escapeMdCell(sb.host)}` : "";
+      lines.push(
+        `| ${formatPrLinkMd(e.state)} | \`${escapeMdCell(sb.id)}\`${host} | ${sb.type} | ${formatSandboxUsage(u.minutes, u.costUsd)} | ${escapeMdCell(state)} |`,
+      );
+    }
+  }
+  lines.push("");
+  return lines;
+}
+
 function renderUsageMarkdown(meta: RunMeta | null, entries: ReportPrEntry[]): string[] {
   const rows = usageRows(meta);
   const lines: string[] = ["## 6. Agent Usage", ""];
   if (rows.length === 0) {
-    lines.push("No session stats recorded.", "");
+    lines.push("No session stats recorded.", "", ...renderSandboxUsageMarkdown(entries));
     return lines;
   }
   lines.push("| Agent | Sessions | Responses | Tool calls | Input | Output | Cache read | Cache write | Models | Notes |");
@@ -525,6 +557,7 @@ function renderUsageMarkdown(meta: RunMeta | null, entries: ReportPrEntry[]): st
     }
     lines.push("");
   }
+  lines.push(...renderSandboxUsageMarkdown(entries));
   return lines;
 }
 
@@ -819,6 +852,11 @@ export function renderReportMarkdown(
   if (usageLine) {
     lines.push(">");
     lines.push(`> **Usage:** ${usageLine}`);
+  }
+  const remoteLine = formatSandboxSummary(sandboxRecords(entries.map((e) => e.state)));
+  if (remoteLine) {
+    lines.push(">");
+    lines.push(`> **Remote execution:** ${remoteLine}`);
   }
   const skillLine = formatSkillBuild(meta?.skill);
   if (skillLine) {
@@ -1131,12 +1169,58 @@ export interface PrViewExtras {
   planned: boolean;
   planTrack?: string;
   usage: { worker?: string; verifier?: string };
+  /** The PR's boat.dev sandbox (`execution.backend: boat`). */
+  sandbox?: SandboxView;
+}
+
+export interface SandboxView {
+  id: string;
+  type: string;
+  status: "running" | "deleted" | "expired" | "delete failed";
+  /** Machine time and list-price estimate, e.g. "5 min, est. $0.0030". */
+  usage: string;
+  /** `sandbox exec` commands running now, with their start time (ISO). */
+  running: Array<{ command: string; startedAt: string }>;
+  background: Array<{ command: string; processId: number }>;
+  last?: { command: string; exitCode: number; durationMs: number };
+  host?: string;
+  /** Sandboxes this PR used before, with why each was replaced. */
+  replaced: Array<{ id: string; reason: string; usage: string; host?: string }>;
+}
+
+function sandboxView(state: PrStateRecord): SandboxView | undefined {
+  const history = state.sandboxHistory ?? [];
+  const sb = state.sandbox ?? history[history.length - 1];
+  if (!sb) return undefined;
+  const replaced = history
+    .filter((h) => h.id !== sb.id)
+    .map((h) => {
+      const hu = sandboxUsage(h);
+      return { id: h.id, reason: h.replacedReason ?? "replaced", usage: formatSandboxUsage(hu.minutes, hu.costUsd), ...(h.host ? { host: h.host } : {}) };
+    });
+  const u = sandboxUsage(sb);
+  const live = !sb.deletedAt && u.live;
+  return {
+    id: sb.id,
+    type: sb.type,
+    status: sb.deletedAt ? "deleted" : sb.deleteError ? "delete failed" : u.live ? "running" : "expired",
+    usage: formatSandboxUsage(u.minutes, u.costUsd),
+    running: live ? (sb.running ?? []).map((r) => ({ command: r.command, startedAt: r.startedAt })) : [],
+    background: live ? (sb.background ?? []).map((b) => ({ command: b.command, processId: b.processId })) : [],
+    ...(sb.lastCommand
+      ? { last: { command: sb.lastCommand.command, exitCode: sb.lastCommand.exitCode, durationMs: sb.lastCommand.durationMs } }
+      : {}),
+    ...(sb.host ? { host: sb.host } : {}),
+    replaced,
+  };
 }
 
 /** Run-level facts for the dashboard header and usage table. */
 export interface RunViewExtras {
   agents: string | null;
   usageSummary: string | null;
+  /** boat.dev sandboxes the run's PRs used (`execution.backend: boat`). */
+  remoteExecution?: string | null;
   usageRows: Array<{
     agent: string;
     sessions: string;
@@ -1218,6 +1302,7 @@ export function buildPrViewExtras(
     planned,
     ...(planned ? { planTrack: planTrackLabel(entry as ReportPrEntry) } : {}),
     usage: { ...(worker ? { worker } : {}), ...(verifierUsage ? { verifier: verifierUsage } : {}) },
+    ...(state.sandbox || state.sandboxHistory?.length ? { sandbox: sandboxView(state) } : {}),
   };
 }
 
@@ -1235,6 +1320,7 @@ export function buildRunViewExtras(
   return {
     agents: formatRunAgents(meta),
     usageSummary: formatRunUsageSummary(meta),
+    remoteExecution: formatSandboxSummary(sandboxRecords(states)),
     usageRows: usageRows(meta).map((r) => ({
       agent: r.agent,
       sessions: r.sessions,
@@ -1571,6 +1657,33 @@ export async function sweepRunWorktrees(
   }
 }
 
+/**
+ * End-of-run sandbox sweep: delete every boat sandbox the run recorded or
+ * named. Skipped (no boat call) when the run never used boat.
+ */
+export async function sweepRunSandboxes(
+  runDir: string,
+  options: { client?: BoatClient } = {},
+): Promise<{ deleted: string[]; failed: Array<{ id: string; error: string }> } | { error: string } | undefined> {
+  const live = listPrStates(runDir).some((s) => s.sandbox && !s.sandbox.deletedAt);
+  let usesBoat = live;
+  if (!usesBoat) {
+    try {
+      usesBoat = configUsesBoat(loadConfig({ runDir }));
+    } catch {
+      usesBoat = false;
+    }
+  }
+  if (!usesBoat) return undefined;
+  const stateRoot = stateRootForRunDir(runDir);
+  if (!stateRoot) return { error: `cannot find the state root of ${runDir}` };
+  try {
+    return await reapRunSandboxes(options.client ?? defaultBoatClient(), runDir, stateRoot);
+  } catch (err) {
+    return { error: (err as Error).message };
+  }
+}
+
 export async function cliReport(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
     booleanFlags: ["finalize", "help"],
@@ -1596,7 +1709,11 @@ export async function cliReport(argv: string[]): Promise<void> {
   }
 
   const finalize = getBoolFlag(flags, "finalize") ?? false;
-  if (finalize) await sweepRunWorktrees(runDir, { cacheRoot: getStringFlag(flags, "cache-root") });
+  let sandboxes: Awaited<ReturnType<typeof sweepRunSandboxes>>;
+  if (finalize) {
+    await sweepRunWorktrees(runDir, { cacheRoot: getStringFlag(flags, "cache-root") });
+    sandboxes = await sweepRunSandboxes(runDir);
+  }
 
   const result = generateReport({
     runDir,
@@ -1605,5 +1722,5 @@ export async function cliReport(argv: string[]): Promise<void> {
     finalize,
   });
 
-  console.log(JSON.stringify(result, null, 2));
+  console.log(JSON.stringify(sandboxes ? { ...result, sandboxes } : result, null, 2));
 }

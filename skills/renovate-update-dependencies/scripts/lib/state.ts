@@ -535,6 +535,44 @@ export function describePrChange(
   // `ci-wait` messages start "CI green on …", "CI failed on …" and so on.
   if (changed("ciState")) add(`CI: ${patch.ciState}`, `CI ${patch.ciState}`);
   if (changed("holdReason")) add(`Hold: ${patch.holdReason}`, patch.holdReason!);
+  if (changed("execution") && patch.execution === "boat") notes.push("Project commands run in a boat.dev sandbox");
+  notes.push(...describeSandboxChange(existing?.sandbox, patch.sandbox));
+  const hadHistory = new Set((existing?.sandboxHistory ?? []).map((h) => h.id));
+  for (const h of patch.sandboxHistory ?? []) {
+    if (hadHistory.has(h.id) || !h.replacedReason || h.replacedReason === "deleted") continue;
+    notes.push(`Sandbox replaced: ${SANDBOX_ID.test(h.id) ? h.id : "sandbox"}: ${sandboxCommandLabel(h.replacedReason, 200)}`);
+  }
+  return notes;
+}
+
+const SANDBOX_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** A command as one short line (it comes from the agent and is shown verbatim). */
+export function sandboxCommandLabel(command: string, max = 80): string {
+  const line = command.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+function describeSandboxChange(before: PrStateRecord["sandbox"], after: PrStateRecord["sandbox"]): string[] {
+  if (!after) return [];
+  const notes: string[] = [];
+  const id = SANDBOX_ID.test(after.id) ? after.id : "sandbox";
+  if (after.id !== before?.id) notes.push(`Sandbox started: ${id} (boat.dev, ${after.type})`);
+  if (after.deletedAt && !before?.deletedAt) {
+    const mins = (Date.parse(after.deletedAt) - Date.parse(after.createdAt)) / 60_000;
+    notes.push(`Sandbox deleted: ${id}${Number.isFinite(mins) && mins >= 0 ? ` after ${mins < 1 ? "<1" : Math.round(mins)} min` : ""}`);
+  }
+  if (after.deleteError && after.deleteError !== before?.deleteError) {
+    notes.push(`Sandbox delete failed: ${sandboxCommandLabel(after.deleteError, 160)}`);
+  }
+  const last = after.lastCommand;
+  if (last && last.startedAt !== before?.lastCommand?.startedAt) {
+    notes.push(`In sandbox: ${last.command} → exit ${last.exitCode} (${(last.durationMs / 1000).toFixed(1)}s)`);
+  }
+  const hadBg = new Set((before?.background ?? []).map((b) => b.processId));
+  for (const b of after.background ?? []) {
+    if (!hadBg.has(b.processId)) notes.push(`In sandbox, in the background: ${b.command} (process ${b.processId})`);
+  }
   return notes;
 }
 

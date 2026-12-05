@@ -6,6 +6,27 @@ separately unless they carry `metadata.version` for their own breaking changes.
 
 ## [Unreleased]
 
+### Added
+- `renovate-update-dependencies`: optional remote execution on boat.dev (`execution.backend: "boat"`). New
+  `cli.ts sandbox` helpers create a throwaway `--no-env`, `--no-snapshots` sandbox per PR from a saved
+  snapshot, sync the worktree to it as a git bundle (verified by tree hash; the real branch, HEAD and
+  `origin/<base>` with history back to the merge base), run commands with live output and
+  the remote exit code, bring changed files back (`--sync-back`), pull proof files, and delete it. `init-run`
+  checks the boat CLI and image and deletes this host's stale sandboxes; `report --finalize` deletes the run's.
+  A repo's own config file can keep its commands local but never send them to boat. `workspace prepare`
+  reports where a PR's commands run; with `boat`, the Worker and Verifier playbooks run installs, builds,
+  tests, dev servers and the browser through `sandbox exec`, which creates the sandbox on first use and
+  applies the same install guards as local commands. `workspace cleanup --run-dir --pr` deletes the PR's
+  sandbox, and the report shows each sandbox's machine time and estimated cost. Sandboxes accept inbound
+  connections only through boat and from this host (`execution.boat.inbound`). `init-run` refuses a run
+  when the boat environment is missing, not visible to the API key, or not marked safe for third parties.
+  The monitor and report show each PR's sandbox: commands running now and in the background, the last
+  command's exit code, step-log notes for each command, start and delete, and a "boat" chip on the card.
+  `sandbox exec` runs under `set -o pipefail`, and `sandbox pull` takes several `--from` in one transfer.
+  A new sandbox must pass a health probe (the same random file hashing the same twice) or it is deleted and
+  replaced, and replaced sandboxes stay in the report with their host and reason. `scripts/boat/build-image.sh`
+  builds the sandbox image; `references/remote-execution.md` has the one-time account setup.
+
 ### Changed
 - `renovate-update-dependencies`: the monitor's and report's step logs are no longer mostly empty. Every state
   update now derives short notes from what it changed (track, proof added, summary, diff stats, diff scope,
