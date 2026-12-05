@@ -25,7 +25,7 @@ import { detectNodeFloorInDir, refreshTypesNodeNote } from "../lib/node-floor.ts
 import { readDiscoveryResult, readPrState, readRunMeta, upsertPrState } from "../lib/state.ts";
 import { defaultBoatClient } from "../lib/boat.ts";
 import { sandboxDown } from "../lib/sandbox.ts";
-import type { ExecutionBackend, ExecutionMode } from "../lib/types.ts";
+import { TERMINAL_PR_PHASES, type ExecutionBackend, type ExecutionMode } from "../lib/types.ts";
 import { mostRestrictiveMode } from "./safe-merge.ts";
 
 /**
@@ -123,7 +123,8 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
         // discovery (Renovate's automerge, a human). Say so instead of git's error.
         const closed = await closedPrState(repo, prNumber);
         if (!closed) throw err;
-        if (runDir) {
+        // A PR this run already finished (merged, held) keeps its outcome.
+        if (runDir && !TERMINAL_PR_PHASES.has(readPrState(runDir, repo, prNumber)?.phase ?? "queued")) {
           upsertPrState(runDir, repo, prNumber, {
             phase: "skipped",
             message: `PR was ${closed.toLowerCase()} after discovery; nothing to prepare`,
@@ -230,6 +231,14 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
       const isAncestor = async (a: string, b: string) =>
         (await defaultCommandRunner("git", ["merge-base", "--is-ancestor", a, b], { cwd: worktreeDir })).exitCode === 0;
 
+      // Uncommitted edits would ride along onto the new head unseen (or stop
+      // the checkout with git's error), and sameTree would ignore them.
+      const dirty = await git("status", "--porcelain", "--untracked-files=no");
+      if (dirty) {
+        throw new Error(
+          `The worktree has uncommitted changes; commit or discard them before workspace refresh:\n${dirty}`,
+        );
+      }
       await fetchOriginRefs(worktreeDir, [headRef, baseRef]);
       const remote = await git("rev-parse", `refs/remotes/origin/${headRef}`);
       const before = await git("rev-parse", "HEAD");
@@ -244,8 +253,9 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
           `The recorded diff base ${anchor.slice(0, 7)} is not below HEAD; run workspace rebase first, then refresh.`,
         );
       }
-      // This run's commits: everything above Renovate's last commit.
-      const own = (await git("rev-list", "--reverse", `${anchor}..HEAD`)).split("\n").filter(Boolean);
+      // This run's commits: everything above Renovate's last commit that the
+      // new head doesn't already have.
+      const own = (await git("rev-list", "--reverse", `${anchor}..HEAD`, "--not", remote)).split("\n").filter(Boolean);
       // Renovate's last commit on the new head, below any non-Renovate commit
       // there (GitHub-verified authors), so those stay in the diff too.
       const prior = await countPriorNonRenovateCommits(repo, prNumber);
@@ -276,6 +286,8 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
         return;
       }
       const sameTree = (await git("rev-parse", `${replay.headSha}^{tree}`)) === oldTree;
+      // Commits that turned out to be on the new head already were dropped.
+      const replayed = Number(await git("rev-list", "--count", `${remote}..HEAD`));
       upsertPrState(runDir, repo, prNumber, {
         worktreeBaseSha: newAnchor,
         branchHeadSha: remote,
@@ -283,20 +295,20 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
         priorCommits: prior.priorCommits,
         message:
           `Renovate pushed ${remote.slice(0, 7)} to ${headRef}; ` +
-          (own.length ? `replayed ${own.length} commit(s) on it` : "adopted it") +
+          (replayed ? `replayed ${replayed} commit(s) on it` : "adopted it") +
           (sameTree ? " (same files as before)" : " (files changed)"),
         ...refreshedNotes(runDir, repo, prNumber, worktreeDir),
       });
       console.log(
         JSON.stringify(
           {
-            status: own.length ? "replayed" : "adopted",
+            status: replayed ? "replayed" : "adopted",
             headSha: replay.headSha,
             remoteHeadSha: remote,
             diffBaseSha: newAnchor,
-            ownCommits: own.length + prior.priorCommits,
+            ownCommits: replayed + prior.priorCommits,
             sameTree,
-            ...(own.length === 0 && prior.priorCommits === 0
+            ...(replayed === 0 && prior.priorCommits === 0
               ? { note: "HEAD is Renovate's own head: nothing to push. Wait for CI on it." }
               : {}),
           },
@@ -423,6 +435,7 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
       try {
         pushed = await pushWorktreeBranch(worktreeDir, headRef, {
           forceWithLease: getBoolFlag(flags, "force-with-lease") ?? false,
+          expectedRemoteSha: state.branchHeadSha,
         });
       } catch (err) {
         const text = err instanceof Error ? err.message : String(err);

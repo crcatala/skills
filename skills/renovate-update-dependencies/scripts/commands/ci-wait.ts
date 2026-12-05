@@ -90,6 +90,10 @@ export async function runCiWait(options: CiWaitOptions): Promise<CiWaitResult> {
   const pushLagMs = (options.pushLagSeconds ?? 60) * 1000;
 
   const startedAt = now();
+  // When GitHub first showed the expected head (ms into the wait). The grace window for checks
+  // to register runs from here: time spent waiting out the replaced head
+  // after a push must not use it up, or a head with no checks yet reads green.
+  let expectedSeenAt: number | undefined;
   let polls = 0;
   let fetchErrors = 0;
 
@@ -188,8 +192,11 @@ export async function runCiWait(options: CiWaitOptions): Promise<CiWaitResult> {
     const missing = missingRequiredChecks(live.branchProtection, live.checks);
 
     // Wait through the post-push grace window if no real checks have registered yet.
-    if (live.checks.length === 0 && elapsedMs < graceMs) {
-      const waitMs = Math.min(pollMs, graceMs - elapsedMs);
+    // The first poll counts from the wait's start, as before.
+    expectedSeenAt ??= polls === 1 ? 0 : elapsedMs;
+    const sinceSeenMs = elapsedMs - expectedSeenAt;
+    if (live.checks.length === 0 && sinceSeenMs < graceMs) {
+      const waitMs = Math.min(pollMs, graceMs - sinceSeenMs);
       await sleep(Math.max(1, waitMs));
       continue;
     }

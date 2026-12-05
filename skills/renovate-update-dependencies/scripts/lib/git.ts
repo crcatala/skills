@@ -332,7 +332,13 @@ export async function replayCommitsOnto(
   assertCommandOk("git", move, await git(move));
   if (commits.length > 0) {
     const nullHooksPath = process.platform === "win32" ? "NUL" : "/dev/null";
-    const pick = await git(["-c", `core.hooksPath=${nullHooksPath}`, "cherry-pick", "--allow-empty", ...commits]);
+    const pickWith = (emptyFlag: string) =>
+      git(["-c", `core.hooksPath=${nullHooksPath}`, "cherry-pick", "--allow-empty", emptyFlag, ...commits]);
+    // A commit the new head already has (Renovate kept it, or it was pushed)
+    // becomes empty: drop it rather than stop as if it conflicted. Git before
+    // 2.45 has no --empty (usage error 129): keep it as an empty commit instead.
+    let pick = await pickWith("--empty=drop");
+    if (pick.exitCode === 129) pick = await pickWith("--keep-redundant-commits");
     if (pick.exitCode !== 0) {
       const conflicts = await git(["diff", "--name-only", "--diff-filter=U"]);
       await git(["cherry-pick", "--abort"]);
@@ -589,6 +595,13 @@ export async function pushWorktreeBranch(
   headRef: string,
   options: {
     forceWithLease?: boolean;
+    /**
+     * The branch head this push may replace (the head the run prepared from or
+     * last pushed). With `forceWithLease` it is the explicit lease, so a fetch
+     * that moved `origin/<headRef>` since (a failed `workspace refresh`) can't
+     * let the push overwrite commits the run never saw.
+     */
+    expectedRemoteSha?: string;
     runner?: CommandRunner;
   } = {},
 ): Promise<{ headSha: string; headRef: string; pushed: true; replacedSha?: string }> {
@@ -598,19 +611,26 @@ export async function pushWorktreeBranch(
 
   const headRes = await runner("git", ["rev-parse", "HEAD"], { cwd: worktreeDir });
   const headSha = assertCommandOk("git", ["rev-parse", "HEAD"], headRes).trim();
-  // The remote-tracking ref is the lease: the push succeeds only if the branch
-  // is still there, so it names the head GitHub may keep reporting for a few
-  // seconds after the push (ci-wait waits through that).
-  const leaseRes = await runner("git", ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${headRef}`], {
-    cwd: worktreeDir,
-  });
-  const lease = leaseRes.exitCode === 0 ? leaseRes.stdout.trim() : "";
+  // The lease names the head GitHub may keep reporting for a few seconds after
+  // the push (ci-wait waits through that). Without an expected head, it is the
+  // remote-tracking ref, as for a bare --force-with-lease.
+  let lease = options.expectedRemoteSha ?? "";
+  if (!lease) {
+    const leaseRes = await runner("git", ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${headRef}`], {
+      cwd: worktreeDir,
+    });
+    lease = leaseRes.exitCode === 0 ? leaseRes.stdout.trim() : "";
+  }
   const replacedSha = /^[0-9a-f]{40}$/i.test(lease) && lease !== headSha ? lease : undefined;
+  const leaseFlag =
+    options.expectedRemoteSha && /^[0-9a-f]{40}$/i.test(options.expectedRemoteSha)
+      ? `--force-with-lease=refs/heads/${headRef}:${options.expectedRemoteSha}`
+      : "--force-with-lease";
 
   const pushArgs = [
     ...net.argsPrefix,
     "push",
-    ...(options.forceWithLease ? ["--force-with-lease"] : []),
+    ...(options.forceWithLease ? [leaseFlag] : []),
     "origin",
     `HEAD:refs/heads/${headRef}`,
   ];

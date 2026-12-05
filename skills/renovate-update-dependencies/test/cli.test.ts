@@ -594,6 +594,90 @@ describe("cli.ts", () => {
     assert.equal(adopt.sameTree, true);
   });
 
+  test("refresh refuses a dirty worktree, drops a commit the new head already has, and a failed refresh can't make the push overwrite Renovate", () => {
+    const tmp = mkTemp();
+    const env = { ...isolatedEnv(tmp), GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@e.x", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@e.x" };
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, env: { ...process.env, ...env }, encoding: "utf8" }).trim();
+    const seed = join(tmp, "seed");
+    const origin = join(tmp, "origin.git");
+    mkdirSync(seed);
+    git(seed, "init", "-q", "-b", "main");
+    writeFileSync(join(seed, "package-lock.json"), "v1\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "init");
+    git(seed, "clone", "--bare", "-q", seed, origin);
+    git(seed, "remote", "add", "origin", origin);
+    git(seed, "checkout", "-q", "-b", "renovate/js");
+    writeFileSync(join(seed, "package-lock.json"), "v2\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "chore(deps): js");
+    git(seed, "push", "-q", "origin", "renovate/js");
+
+    const init = runCli(["init-run", "--mode", "autonomous", "--repos", "acme/app"], env);
+    const { runDir, runId } = JSON.parse(init.stdout) as { runDir: string; runId: string };
+    upsertPrState(runDir, "acme/app", 9, { headRef: "renovate/js", baseRef: "main" });
+    const bin = join(tmp, "bin");
+    mkdirSync(bin);
+    const ghEnv = { ...env, PATH: `${bin}:${process.env.PATH ?? ""}` };
+    const ws = (...args: string[]) =>
+      runCli(["workspace", ...args, "--run-dir", runDir, "--repo", "acme/app", "--pr", "9"], ghEnv);
+    const refresh = () => ws("refresh", "--worktree", wt, "--head-ref", "renovate/js", "--base-ref", "main");
+    const renovatePushes = (lock: string, date: string) => {
+      git(seed, "checkout", "-q", "renovate/js");
+      writeFileSync(join(seed, "package-lock.json"), lock);
+      git(seed, "add", "-A");
+      execFileSync("git", ["commit", "-q", "--amend", "--no-edit", "--reset-author"], {
+        cwd: seed,
+        env: { ...process.env, ...env, GIT_AUTHOR_DATE: date },
+      });
+      git(seed, "push", "-q", "-f", "origin", "renovate/js");
+      const sha = git(seed, "rev-parse", "HEAD");
+      writeFileSync(join(bin, "gh"), `#!/bin/sh\nprintf '%s\\trenovate[bot]\\n' ${sha}\n`);
+      chmodSync(join(bin, "gh"), 0o755);
+      return sha;
+    };
+    const wt = (JSON.parse(ws("prepare", "--run-id", runId, "--head-ref", "renovate/js", "--remote-url", origin).stdout) as { worktreeDir: string }).worktreeDir;
+
+    // The Worker fixes the lockfile.
+    writeFileSync(join(wt, "package-lock.json"), "v3\n");
+    git(wt, "commit", "-q", "-am", "fix: regenerate lockfile");
+
+    // Uncommitted edits are refused before anything is fetched or moved.
+    writeFileSync(join(wt, "package-lock.json"), "wip\n");
+    const dirty = refresh();
+    assert.notEqual(dirty.status, 0);
+    assert.match(dirty.stderr, /uncommitted changes/);
+    git(wt, "checkout", "--", "package-lock.json");
+
+    // Renovate's new commit already has the Worker's change: it is dropped, not a conflict.
+    const same = renovatePushes("v3\n", "2030-01-01T00:00:00Z");
+    const adopted = refresh();
+    assert.equal(adopted.status, 0, adopted.stdout + adopted.stderr);
+    const out = JSON.parse(adopted.stdout) as { status: string; headSha: string; ownCommits: number };
+    assert.equal(out.status, "adopted");
+    assert.equal(out.headSha, same);
+    assert.equal(out.ownCommits, 0);
+
+    // A real conflict changes nothing, and the push the refused-push message
+    // suggests can't overwrite Renovate's newer commit: the lease is the head
+    // the run last saw, not the ref refresh's fetch moved.
+    writeFileSync(join(wt, "package-lock.json"), "v4\n");
+    git(wt, "commit", "-q", "-am", "fix: lockfile again");
+    const mine = git(wt, "rev-parse", "HEAD");
+    const newer = renovatePushes("v5\n", "2031-01-01T00:00:00Z");
+    const conflict = refresh();
+    assert.equal(conflict.status, 1);
+    assert.equal((JSON.parse(conflict.stdout) as { status: string }).status, "conflict");
+    assert.equal(git(wt, "rev-parse", "HEAD"), mine);
+    const scope = ws("diff-scope", "--worktree", wt, "--base-sha", same);
+    assert.equal(scope.status, 0, scope.stderr);
+    const push = ws("push", "--worktree", wt, "--head-ref", "renovate/js", "--force-with-lease");
+    assert.notEqual(push.status, 0);
+    assert.match(push.stderr, /moved on GitHub/);
+    assert.equal(git(origin, "rev-parse", "refs/heads/renovate/js"), newer);
+  });
+
   test("prepare reports a PR merged after discovery as skipped instead of failing on the missing branch", () => {
     const tmp = mkTemp();
     const env = { ...isolatedEnv(tmp), GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@e.x", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@e.x" };
@@ -636,6 +720,16 @@ describe("cli.ts", () => {
     assert.equal(res.status, 0, res.stderr);
     assert.deepEqual(JSON.parse(res.stdout), { skipped: true, prState: "MERGED", headRef: "renovate/lock-file-maintenance" });
     assert.equal(readPrState(runDir, "acme/app", 20)?.phase, "skipped");
+
+    // A PR this run merged keeps its outcome when prepare runs on it again.
+    upsertPrState(runDir, "acme/app", 20, { phase: "merged-clean" });
+    const again = runCli(
+      ["workspace", "prepare", "--repo", "acme/app", "--run-id", runId, "--run-dir", runDir, "--pr", "20",
+        "--head-ref", "renovate/lock-file-maintenance", "--remote-url", origin],
+      ghEnv,
+    );
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(readPrState(runDir, "acme/app", 20)?.phase, "merged-clean");
   });
 
   test("a conflict resolved by hand keeps every later commit above the diff base (D48)", () => {

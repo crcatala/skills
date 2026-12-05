@@ -263,7 +263,8 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
 
    `prepare` also reports `execution`: `boat` means the PR's project commands
    run in a boat.dev sandbox through `sandbox exec`, never on this host
-   (`references/remote-execution.md`); the first `exec` creates it.
+   (`references/remote-execution.md`); the first `exec` creates it. A PR
+   closed since discovery gets `skipped: true` and no worktree: move on.
    Record `diffBaseSha` from `rebase` (or from `prepare` if no rebase was
    needed) as `rebasedBaseSha`. It is the PR head, unless the PR already
    carries non-Renovate commits (an earlier run's migration, or a human's):
@@ -277,18 +278,18 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
    `diffBaseSha`.
    If the target branch moves while a PR is in progress (another PR merged),
    run `workspace rebase` again too. It finds Renovate's rebased commit by
-   author, date and subject (or, for a commit Renovate re-made, author and
-   subject: `anchorRematched`) and puts the diff base on it, so every commit
+   author, date and subject and puts the diff base on it, so every commit
    above it is diffed (`ownCommits` says how many); use the new `diffBaseSha`
    for `diff-scope`. It refuses if Renovate's commits now change files they
-   didn't before, and if Renovate's commit is gone it diffs from the target
-   branch (`anchorMissing`).
+   didn't before; a re-dated copy matches on author and subject
+   (`anchorRematched`); with none it diffs from the target (`anchorMissing`).
    If Renovate pushes to the PR branch mid-PR (`workspace push` refuses:
    the branch moved), run `workspace refresh` (same flags as `rebase` plus
-   `--head-ref`): it replays this run's commits onto Renovate's new head
-   (`replayed`), or takes that head as is (`adopted`: nothing to push). Then
-   `diff-scope` with the new `diffBaseSha` and, with edits, a new Verifier
-   round. On `conflict` nothing changed: give the Worker a fresh worktree.
+   `--head-ref`; commit first): it replays this run's commits onto
+   Renovate's new head (`replayed`), or takes that head as is (`adopted`:
+   nothing to push). Then `diff-scope` with the new `diffBaseSha` and, with
+   edits, a new Verifier round. On `conflict` nothing changed and `push`
+   still refuses: give the Worker a fresh worktree.
 
 2. **Dispatch Worker** (following `references/worker-playbook.md`,
    `references/hold-policy.md`, and `references/supply-chain.md`):

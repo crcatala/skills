@@ -165,6 +165,31 @@ describe("runCiWait", () => {
     assert.ok(res.elapsedSeconds >= 20);
   });
 
+  test("the wait for checks to register starts when the pushed head appears, not before", async () => {
+    // Unprotected branch: no required checks, so zero checks could read green.
+    let clock = 0;
+    const runner: CommandRunner = async () => {
+      const t = clock / 1000;
+      const headSha = t < 30 ? OLD : A;
+      // CI registers its check 10 s after GitHub shows the new head.
+      const checks = t < 40 ? [] : green;
+      return { stdout: makeLivePayload({ headSha, checks, requiresStatusChecks: false }), stderr: "", exitCode: 0 };
+    };
+    const res = await runCiWait({
+      repo: "acme/app",
+      prNumber: 10,
+      expectedHeadSha: A,
+      pushReplacedSha: OLD,
+      graceSeconds: 20,
+      pollSeconds: 5,
+      runner,
+      now: () => clock,
+      sleep: async (ms) => void (clock += ms),
+    });
+    assert.equal(res.status, "green");
+    assert.equal(res.checks.length, 1);
+  });
+
   test("a head other than the replaced one is a real move and stops at once", async () => {
     const res = await runCiWait({
       repo: "acme/app",
