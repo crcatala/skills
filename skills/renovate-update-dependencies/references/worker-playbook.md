@@ -70,9 +70,27 @@ node {baseDir}/scripts/cli.ts sandbox exec --run-dir <runDir> --repo <repo> --pr
   the browser. **On this host**: reading and editing files, git (commit,
   rebase), `workspace` and `emit`, research, registry lookups (`npm view`).
 - Each `exec` sends your edits first; the first one creates the sandbox
-  (about 30 s). It applies the same install guards as here (no lifecycle
-  scripts, no `npx` downloads), and its copy has the branch, `origin/<base>`
-  and history to the merge base. Its exit code is the command's.
+  (usually under a minute, longer for a large repo's first sync). It applies
+  the same install guards as here (no lifecycle scripts, no `npx` downloads),
+  and its copy has the branch, `origin/<base>` and history to the merge base.
+  Its exit code is the command's.
+- Turning lifecycle scripts off also skips npm's `pre`/`post` hooks for
+  `npm run` (`predev`, `prepack`, `pretest`): run what such a hook does by
+  hand when a step needs it (a `predev` that writes `.dev.vars`, a `prepack`
+  build). Native addons are never built, so a check that loads one (a
+  pack-and-install smoke test) can't pass here: say so in `research.md` and
+  rely on CI for it.
+- **Runtime**: the sandbox takes Node, Ruby and Python from the repo's
+  `.nvmrc`, `.node-version`, `.tool-versions`, `.ruby-version`,
+  `.python-version` or `mise.toml`; without one it uses the image's default
+  Node, which may not be what CI runs. When the PR changes a runtime (a CI
+  `node-version`, `engines`) or CI uses another version, run with
+  `mise exec node@<version> -- <command>` (`mise ls --installed node` lists
+  the versions the image has), and test the repo's lowest supported version
+  too. mise keeps its installs under `HOME`: override `HOME` only inside the
+  command you're isolating, or mise reinstalls the runtime.
+- Commands run without a terminal, so most tools print no colour. To compare
+  coloured output, set `FORCE_COLOR=1` (and `TERM`) inside the command.
 - Output that belongs in the PR (lockfile regeneration, codemods, formatter
   fixes): add `--sync-back`, then review and commit as usual. Other files a
   command changes stay in the sandbox (the last stderr line names them) and
@@ -88,7 +106,8 @@ node {baseDir}/scripts/cli.ts sandbox exec --run-dir <runDir> --repo <repo> --pr
   drive `agent-browser` with `exec` (it uses the sandbox's Chrome), save
   screenshots under `~/` and `pull` them, then `sandbox kill --process <pid>`.
 - A target-branch baseline goes in the sandbox too:
-  `git worktree add ~/baseline origin/<baseRef>`, install and run there.
+  `git worktree add ~/baseline origin/<baseRef>`, install and run there
+  (`exec --cwd ~/baseline -- …`). Remove it when the comparison is done.
 - If the sandbox cannot be created or reached, say so in `research.md` and
   stop; never fall back to running the commands on this host.
 
@@ -168,12 +187,12 @@ Before editing code, decide the track and write a short plan in `research.md`:
   product/UX ambiguity, license change, supply-chain red flag). Write
   `prs/<id>/assessment.md` using the Decision Brief template and stop—do not
   burn the wall-time budget.
-- **Track A (Fast-path)**: Zero upstream breaking changes affect any reachable
+- **Track A (Fast-path, `emit --track fast-path`)**: Zero upstream breaking changes affect any reachable
   call site in the repo, and no source/config/test edits are needed. Run
   proportional local verification if needed, confirm `workspace diff-scope`
   shows `hasEdits: false`, and hand back to the orchestrator for CI wait and
   safe merge.
-- **Track B (Full Migration)**: One or more breaking changes affect the repo,
+- **Track B (Full Migration, `emit --track migrate`)**: One or more breaking changes affect the repo,
   or CI/build/tests fail on the bumped version. Proceed to Step 4.
 
 ### Step 4: Migrate (Track B)

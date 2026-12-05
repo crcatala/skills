@@ -36,6 +36,15 @@ export interface CiWaitOptions {
   tailLines?: number;
   /** Consecutive failed status fetches tolerated before giving up (default 3). */
   maxFetchErrors?: number;
+  /**
+   * The head this run's push replaced (`pushReplacedSha` in state). GitHub can
+   * keep reporting it for a few seconds after the push; while it does, the wait
+   * keeps polling for up to `pushLagSeconds` instead of reporting `sha-mismatch`.
+   * Any other head is a real move and still stops the wait at once.
+   */
+  pushReplacedSha?: string;
+  /** How long to wait for GitHub to show the pushed head (default 60). */
+  pushLagSeconds?: number;
   runner?: CommandRunner;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -78,6 +87,7 @@ export async function runCiWait(options: CiWaitOptions): Promise<CiWaitResult> {
   const respectStabilityDays = options.respectStabilityDays ?? true;
 
   const maxFetchErrors = options.maxFetchErrors ?? 3;
+  const pushLagMs = (options.pushLagSeconds ?? 60) * 1000;
 
   const startedAt = now();
   let polls = 0;
@@ -123,6 +133,10 @@ export async function runCiWait(options: CiWaitOptions): Promise<CiWaitResult> {
     }
 
     if (live.headSha !== options.expectedHeadSha) {
+      if (options.pushReplacedSha && live.headSha === options.pushReplacedSha && elapsedMs < pushLagMs) {
+        await sleep(Math.max(1, Math.min(pollMs, 5000, pushLagMs - elapsedMs)));
+        continue;
+      }
       return {
         status: "sha-mismatch",
         repo: options.repo,
@@ -423,6 +437,13 @@ export async function cliCiWait(argv: string[]): Promise<void> {
   });
 
   const runDir = getStringFlag(flags, "run-dir");
+  // Only a head this run pushed can lag behind on GitHub; the replaced head is
+  // then the one it may still report.
+  const prState = runDir ? readPrState(runDir, repo, prNumber) : undefined;
+  const pushReplacedSha =
+    prState?.pushedSha && prState.pushedSha.toLowerCase() === expectedHeadSha.toLowerCase()
+      ? prState.pushReplacedSha
+      : undefined;
   if (runDir) recordCiWait(runDir, repo, prNumber, { start: expectedHeadSha });
   let result: CiWaitResult;
   try {
@@ -440,6 +461,7 @@ export async function cliCiWait(argv: string[]): Promise<void> {
         getNumberFlag(flags, "timeout-minutes") ??
         cfg.orchestration.ci_timeout_minutes,
       tailLines: getNumberFlag(flags, "tail-lines") ?? 80,
+      pushReplacedSha,
     });
   } catch (err) {
     if (runDir) recordCiWait(runDir, repo, prNumber, { sha: expectedHeadSha, error: err });

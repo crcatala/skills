@@ -76,6 +76,27 @@ separately unless they carry `metadata.version` for their own breaking changes.
   `--frames`, `--frame-duration`), and markup-guided edits (`--markup`, also on 2.5). Documents
   that 2.6 uses 3–4x more output tokens than 2.5 at low and medium quality.
 
+### Fixed
+- `renovate-update-dependencies`: fixes from a boat.dev dogfood run (13 PRs, 5 repos).
+  - `ci-wait` no longer reports `sha-mismatch` when GitHub still shows the head the run's own push replaced.
+    `workspace push` records that head, and the wait polls through it for up to 60 s. Before, a check 1 s after
+    a push could turn a good PR into a hold.
+  - `workspace rebase` finds Renovate's commit again after Renovate re-pushes it (same author and subject, new
+    date) and reports `anchorRematched`. Before, the diff fell back to the target branch, counted Renovate's
+    lockfile commit as the skill's edits, forced extra Verifier rounds and labelled a clean merge "migrated".
+  - New `workspace refresh`: after Renovate pushes to a PR branch mid-PR, it fetches the new head, replays the
+    run's commits on top (or adopts the head when there are none), and records the new diff base. A push refused
+    because the branch moved now names this command.
+  - `ci-wait` returns failing-job logs again when CI prints colour. Newer `gh` refuses to print escape sequences
+    unless asked, which left `failingLogs` empty; the log is fetched with `--allow-escape-sequences` when needed
+    and stripped of escape codes.
+  - `workspace prepare` reports a PR merged or closed after discovery as skipped instead of failing with git's
+    "invalid reference".
+  - `sandbox exec --cwd ~/<dir>` runs in a folder under the sandbox home (a baseline checkout).
+  - The worker playbook and `references/remote-execution.md` now cover choosing the runtime
+    (`mise exec node@<v>`), npm `pre`/`post` hooks and native addons being skipped with lifecycle scripts off,
+    colourless output, and the `emit --track` values. SKILL.md asks for Workers that don't block the other repos.
+
 ### Added
 - `renovate-update-dependencies`: user-invoked skill (graduated from `.experimental`) that triages,
   researches, migrates, verifies, and safely merges open Renovate dependency PRs across the current

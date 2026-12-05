@@ -2,6 +2,7 @@ import { assertCommandOk, defaultCommandRunner } from "./exec.ts";
 import { matchGlob } from "./git.ts";
 import { detectNodeFloor, typesNodeAheadNote } from "./node-floor.ts";
 import { fetchWorkflowCoverage, isWorkflowPath, workflowCoverageNote, type WorkflowCoverage } from "./workflow-coverage.ts";
+import { stripAnsi } from "./security.ts";
 import { getLocalHold, parseHoldMarker } from "./state.ts";
 import type {
   ActionAgeFinding,
@@ -2009,10 +2010,13 @@ export async function fetchFailingLogTails(
       });
       continue;
     }
-    const res = await runner("gh", [
-      "api",
-      `repos/${repo}/actions/jobs/${check.jobId}/logs`,
-    ]);
+    const path = `repos/${repo}/actions/jobs/${check.jobId}/logs`;
+    let res = await runner("gh", ["api", path]);
+    // Coloured CI output (vitest, jest, cargo…) makes newer gh refuse to print
+    // the log unless asked. Ask only then, so older gh without the flag works.
+    if (res.exitCode !== 0 && /escape sequences/i.test(res.stderr)) {
+      res = await runner("gh", ["api", "--allow-escape-sequences", path]);
+    }
     if (res.exitCode !== 0) {
       out.push({
         name: check.name,
@@ -2022,7 +2026,7 @@ export async function fetchFailingLogTails(
       });
       continue;
     }
-    const lines = res.stdout.split("\n");
+    const lines = stripAnsi(res.stdout).split("\n");
     const tail = lines.slice(-tailLines).join("\n").trim();
     out.push({
       name: check.name,

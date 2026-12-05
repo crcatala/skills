@@ -590,6 +590,14 @@ export interface PrStateRecord {
   /** Last commit this skill pushed, and its git tree (what the proof tested). */
   pushedSha?: string;
   pushedTreeSha?: string;
+  /** The branch head that push replaced, which GitHub may still report briefly after it. */
+  pushReplacedSha?: string;
+  /**
+   * The PR branch's head on GitHub as this run last saw or set it (prepare,
+   * push, refresh). `workspace refresh` compares the fetched head with it to
+   * tell a Renovate re-push from the run's own unpushed rebase.
+   */
+  branchHeadSha?: string;
   phase: PrPhase;
   track?: PrTrack;
   priority?: PrPriority;
