@@ -1785,9 +1785,10 @@
           ...sb.running.map((r) => el("li", null, el("span", { class: "k", text: "Running" }), el("code", { text: r.command }), el("span", { class: "muted", text: fmtDur((viewNowMs() - Date.parse(r.startedAt)) / 1000) }))),
           ...sb.background.map((b) => el("li", null, el("span", { class: "k", text: "Background" }), el("code", { text: b.command }), el("span", { class: "muted", text: `process ${b.processId}` }))),
           sb.last ? el("li", null, el("span", { class: "k", text: "Last" }), el("code", { text: sb.last.command }), el("span", { class: sb.last.exitCode === 0 ? "muted" : "fail", text: `exit ${sb.last.exitCode} · ${fmtDur(sb.last.durationMs / 1000)}` })) : null,
+          ...(sb.replaced || []).map((r) => el("li", null, el("span", { class: "k", text: "Replaced" }), el("code", { text: r.id }), el("span", { class: "fail", text: `${r.reason} · ${r.usage}` }))),
         ].filter(Boolean);
         return el("div", null,
-          el("p", { class: "muted", text: `${sb.id} (${sb.type}) · ${sb.status} · ${sb.usage}` }),
+          el("p", { class: "muted", text: `${sb.id} (${sb.type})${sb.host ? " on " + sb.host : ""} · ${sb.status} · ${sb.usage}` }),
           rows.length ? el("ul", { class: "sandbox-cmds" }, rows) : el("div", { class: "empty", text: "No commands run yet." }));
       }
       function ciBlock(p) {

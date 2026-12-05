@@ -98,7 +98,14 @@ not there.
 
 ## Lifecycle and cost
 
-1. Creating a sandbox records it in `prs/<id>/state.json` before using it.
+1. Creating a sandbox records it in `prs/<id>/state.json` before using it,
+   then checks its host: a 256 MB random file must hash the same twice. A
+   boat host with bad memory once returned a different hash on every read,
+   which looked like project failures (segfaults, garbled source). A sandbox
+   that fails is deleted and one replacement is tried; a second failure stops
+   with an error. Replaced sandboxes (failed check, erased by the auto-stop
+   deadline, deleted) stay in `sandboxHistory`, so the report counts their
+   time and names the host.
 2. Sandboxes start with `--no-env` (none of the owner's secrets) and
    `--no-snapshots` (a stop erases them) and a `ttl_minutes` auto-stop
    deadline. If this host dies, the sandbox stops and is erased by itself.

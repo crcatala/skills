@@ -23,6 +23,8 @@ separately unless they carry `metadata.version` for their own breaking changes.
   The monitor and report show each PR's sandbox: commands running now and in the background, the last
   command's exit code, step-log notes for each command, start and delete, and a "boat" chip on the card.
   `sandbox exec` runs under `set -o pipefail`, and `sandbox pull` takes several `--from` in one transfer.
+  A new sandbox must pass a health probe (the same random file hashing the same twice) or it is deleted and
+  replaced, and replaced sandboxes stay in the report with their host and reason.
 
 ### Changed
 - `renovate-update-dependencies`: the monitor's and report's step logs are no longer mostly empty. Every state

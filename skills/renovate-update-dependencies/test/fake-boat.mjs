@@ -6,7 +6,9 @@
 //
 // Knobs (environment): FAKE_BOAT_SIGNED_OUT=1, FAKE_BOAT_NO_SNAPSHOT=1,
 // FAKE_BOAT_FAIL_NEW=1, FAKE_BOAT_UNDELETABLE=1, FAKE_BOAT_ENVS=<JSON list of
-// {name, isDefault, safeForThirdParties}> (the environments the key can see).
+// {name, isDefault, safeForThirdParties}> (the environments the key can see),
+// FAKE_BOAT_CORRUPT=<n,m> (the n-th, m-th created sandboxes return a different
+// sha256 on every read, like a host with bad memory).
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -162,7 +164,9 @@ switch (cmd) {
       out({ command: null, processId: pid, running: false, signaled: true }); // the real CLI's shape
       break;
     }
-    const script = tail[0] === "bash" && tail[1] === "-lc" ? tail[2] : tail.join(" ");
+    let script = tail[0] === "bash" && tail[1] === "-lc" ? tail[2] : tail.join(" ");
+    const corrupt = (process.env.FAKE_BOAT_CORRUPT ?? "").split(",").filter(Boolean).map(Number);
+    if (corrupt.includes(Number(id.replace(/\D/g, "")))) script = `sha256sum() { echo "$RANDOM$RANDOM$RANDOM  $1"; }\n${script}`;
     const cwd = join(home, flag("--cwd") ?? ".");
     if (!existsSync(cwd)) fail("sandbox_direct_failed", "cwd must be an existing directory.");
     // A fresh VM: none of the caller's environment, only what a login shell has.

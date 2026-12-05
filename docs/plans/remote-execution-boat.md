@@ -431,6 +431,20 @@ Findings:
    from `exec` to synced (172 s after the previous re-save, 20-50 s
    otherwise). Expect it once per image save; watch whether it recurs.
 
+### pr-only run: 2026-12-05
+
+`crcatala/monarch-cli#96`, `crcatala/stimulant-special-forces#139` and
+`crcatala/oura-cli#51` in parallel, `--set execution.backend=boat
+--set execution.boat.environment=renovate`: all three ready for human merge
+in 21 min, 3 sandboxes, est. $0.02. Real CI agreed with the sandbox on every
+PR (#96 red → green after the pushed fix; #139 and #51 needed no edits and
+stayed green). One sandbox (`box-node-25b79c6c7eef44b7`) corrupted data: the
+same 512 MB file hashed differently on every read, a synced git object was
+corrupt, Node segfaulted. The Worker found it and stopped; a new sandbox on
+another host passed. Follow-ups built: a health probe at creation (256 MB
+random file hashed twice; failing sandboxes are deleted and replaced once)
+and `sandboxHistory`, so replaced sandboxes stay in the report.
+
 ## 7. Open questions
 
 - Which tool caches survive a saved snapshot (pnpm store, Playwright browsers)?

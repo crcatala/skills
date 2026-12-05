@@ -500,22 +500,30 @@ function unrecognizedBodyWarning(discovery: DiscoverResult | null): string | nul
   return `Renovate PR body format not recognized on ${formatUnrecognizedBodies(prs)}. Priorities for these fell back to title/branch hints; the update-table parser in scripts/lib/github.ts likely needs a new fixture.`;
 }
 
+/** Every sandbox a PR used: the ones it replaced (`sandboxHistory`), then the current one. */
+function prSandboxes(state: PrStateRecord): SandboxRecord[] {
+  return [...(state.sandboxHistory ?? []), ...(state.sandbox ? [state.sandbox] : [])];
+}
+
 function sandboxRecords(states: PrStateRecord[]) {
-  return states.flatMap((s) => (s.sandbox ? [s.sandbox] : []));
+  return states.flatMap(prSandboxes);
 }
 
 /** Per-PR boat.dev machine time (`execution.backend: boat`). */
 function renderSandboxUsageMarkdown(entries: ReportPrEntry[]): string[] {
-  const withSandbox = entries.filter((e) => e.state.sandbox);
+  const withSandbox = entries.filter((e) => prSandboxes(e.state).length > 0);
   if (withSandbox.length === 0) return [];
   const lines = ["| PR | Sandbox | Type | Machine time | State |", "| --- | --- | --- | --- | --- |"];
   for (const e of withSandbox) {
-    const sb = e.state.sandbox!;
-    const u = sandboxUsage(sb);
-    const state = sb.deletedAt ? "deleted" : sb.deleteError ? `delete failed: ${sb.deleteError}` : u.live ? "running" : "expired";
-    lines.push(
-      `| ${formatPrLinkMd(e.state)} | \`${escapeMdCell(sb.id)}\` | ${sb.type} | ${formatSandboxUsage(u.minutes, u.costUsd)} | ${escapeMdCell(state)} |`,
-    );
+    for (const sb of prSandboxes(e.state)) {
+      const u = sandboxUsage(sb);
+      let state = sb.deleteError ? `delete failed: ${sb.deleteError}` : sb.deletedAt ? "deleted" : u.live ? "running" : "expired";
+      if (sb.replacedReason) state = `replaced: ${sb.replacedReason} (${state})`;
+      const host = sb.host ? ` on ${escapeMdCell(sb.host)}` : "";
+      lines.push(
+        `| ${formatPrLinkMd(e.state)} | \`${escapeMdCell(sb.id)}\`${host} | ${sb.type} | ${formatSandboxUsage(u.minutes, u.costUsd)} | ${escapeMdCell(state)} |`,
+      );
+    }
   }
   lines.push("");
   return lines;
@@ -1175,10 +1183,21 @@ export interface SandboxView {
   running: Array<{ command: string; startedAt: string }>;
   background: Array<{ command: string; processId: number }>;
   last?: { command: string; exitCode: number; durationMs: number };
+  host?: string;
+  /** Sandboxes this PR used before, with why each was replaced. */
+  replaced: Array<{ id: string; reason: string; usage: string; host?: string }>;
 }
 
-function sandboxView(sb: SandboxRecord | undefined): SandboxView | undefined {
+function sandboxView(state: PrStateRecord): SandboxView | undefined {
+  const history = state.sandboxHistory ?? [];
+  const sb = state.sandbox ?? history[history.length - 1];
   if (!sb) return undefined;
+  const replaced = history
+    .filter((h) => h.id !== sb.id)
+    .map((h) => {
+      const hu = sandboxUsage(h);
+      return { id: h.id, reason: h.replacedReason ?? "replaced", usage: formatSandboxUsage(hu.minutes, hu.costUsd), ...(h.host ? { host: h.host } : {}) };
+    });
   const u = sandboxUsage(sb);
   const live = !sb.deletedAt && u.live;
   return {
@@ -1191,6 +1210,8 @@ function sandboxView(sb: SandboxRecord | undefined): SandboxView | undefined {
     ...(sb.lastCommand
       ? { last: { command: sb.lastCommand.command, exitCode: sb.lastCommand.exitCode, durationMs: sb.lastCommand.durationMs } }
       : {}),
+    ...(sb.host ? { host: sb.host } : {}),
+    replaced,
   };
 }
 
@@ -1281,7 +1302,7 @@ export function buildPrViewExtras(
     planned,
     ...(planned ? { planTrack: planTrackLabel(entry as ReportPrEntry) } : {}),
     usage: { ...(worker ? { worker } : {}), ...(verifierUsage ? { verifier: verifierUsage } : {}) },
-    ...(state.sandbox ? { sandbox: sandboxView(state.sandbox) } : {}),
+    ...(state.sandbox || state.sandboxHistory?.length ? { sandbox: sandboxView(state) } : {}),
   };
 }
 

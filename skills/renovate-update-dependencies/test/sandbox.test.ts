@@ -63,6 +63,7 @@ function setup(options: { config?: Record<string, unknown>; mode?: string; boatE
     GIT_CONFIG_GLOBAL: "/dev/null",
     RUD_BOAT_BIN: fakeBoat,
     FAKE_BOAT_DIR: boatDir,
+    RUD_BOAT_PROBE_MB: "1",
     ...(options.boatEnv ?? {}),
   };
   const cfgDir = join(tmp, "cfg", "renovate-update-dependencies");
@@ -538,6 +539,9 @@ describe("cli.ts sandbox (fake boat)", () => {
     assert.equal(again.status, 0, again.stderr);
     assert.equal(again.stdout, "one\n");
     assert.notEqual(record(f).id, rec.id);
+    // The erased one is kept, so the report still counts its time.
+    const history = readPrState(f.runDir, "acme/app", 1)?.sandboxHistory ?? [];
+    assert.deepEqual(history.map((h) => [h.id, h.replacedReason]), [[rec.id, "gone (auto-stop deadline passed)"]]);
 
     // With policy.ignore_scripts off, only the npx guard goes along.
     const scripts = setup({ config: { execution: { backend: "boat" }, policy: { ignore_scripts: false } } });
@@ -606,7 +610,7 @@ describe("cli.ts sandbox (fake boat)", () => {
     assert.equal(report.status, 0, report.stderr);
     const md = readFileSync(join(f.runDir, "report.md"), "utf8");
     assert.match(md, /\*\*Remote execution:\*\* 1 boat\.dev sandbox, <1 min, est\. \$0\.0\d+ \(machine time at list price\)/);
-    assert.match(md, new RegExp(`\\| \`${id}\` \\| default \\| <1 min, est\\. \\$[0-9.]+ \\| deleted \\|`));
+    assert.match(md, new RegExp(`\\| \`${id}\`( on \\S+)? \\| default \\| <1 min, est\\. \\$[0-9.]+ \\| deleted \\|`));
   });
 
   test("inbound: environment leaves the network policy to the boat environment", () => {
@@ -615,6 +619,43 @@ describe("cli.ts sandbox (fake boat)", () => {
     const created = boatState(f).sandboxes[sandbox];
     assert.equal(created.environment, "renovate");
     assert.equal(created.allowFrom, undefined);
+  });
+
+  test("a sandbox on a host that corrupts data is deleted and replaced, and stays in the report", () => {
+    const f = setup({ boatEnv: { FAKE_BOAT_CORRUPT: "1", RUD_BOAT_POLL_MS: "5" } });
+    const res = up(f);
+    assert.equal(res.sandbox, "bx_fake002");
+    const state = readPrState(f.runDir, "acme/app", 1)!;
+    assert.equal(state.sandbox?.id, "bx_fake002");
+    assert.ok(state.sandbox?.host, "host recorded from the probe");
+    const [bad] = state.sandboxHistory ?? [];
+    assert.equal(bad.id, "bx_fake001");
+    assert.match(bad.replacedReason ?? "", /failed its integrity check on host .*: the same 1 MB file hashed differently twice/);
+    assert.ok(bad.deletedAt);
+    assert.equal(boatState(f).sandboxes.bx_fake001, undefined);
+    // The good sandbox is synced and usable.
+    assert.equal(readFileSync(join(remoteRepo(f, "bx_fake002"), "a.txt"), "utf8"), "one\n");
+    assert.ok(readEvents(f.runDir).some((e) => (e.details ?? []).some((n) => n.startsWith("Sandbox replaced: bx_fake001: sandbox bx_fake001 failed its integrity check"))));
+
+    runCli(["sandbox", "down", ...target(f)], f.env);
+    assert.equal(runCli(["report", "--run-dir", f.runDir], f.env).status, 0);
+    const md = readFileSync(join(f.runDir, "report.md"), "utf8");
+    assert.match(md, /\*\*Remote execution:\*\* 2 boat\.dev sandboxes/);
+    assert.match(md, /\| `bx_fake001` on \S+ \| default \| [^|]+ \| replaced: sandbox bx_fake001 failed its integrity check/);
+    assert.match(md, /\| `bx_fake002` on \S+ \| default \| [^|]+ \| deleted \|/);
+    const view = buildPrViewExtras(null, readPrState(f.runDir, "acme/app", 1)!, null).sandbox!;
+    assert.equal(view.replaced[0].id, "bx_fake001");
+  });
+
+  test("two corrupt sandboxes in a row stop with an error and leave none running", () => {
+    const f = setup({ boatEnv: { FAKE_BOAT_CORRUPT: "1,2", RUD_BOAT_POLL_MS: "5" } });
+    const res = runCli(["sandbox", "up", ...target(f), "--worktree", f.worktree], f.env);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /failed its integrity check.*a second sandbox failed too/);
+    assert.deepEqual(boatState(f).sandboxes, {});
+    const state = readPrState(f.runDir, "acme/app", 1)!;
+    assert.equal(state.sandbox, undefined);
+    assert.deepEqual(state.sandboxHistory?.map((h) => [h.id, Boolean(h.deletedAt)]), [["bx_fake001", true], ["bx_fake002", true]]);
   });
 
   test("a sandbox that will not delete is reported, not hidden", () => {

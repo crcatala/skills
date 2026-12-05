@@ -537,6 +537,11 @@ export function describePrChange(
   if (changed("holdReason")) add(`Hold: ${patch.holdReason}`, patch.holdReason!);
   if (changed("execution") && patch.execution === "boat") notes.push("Project commands run in a boat.dev sandbox");
   notes.push(...describeSandboxChange(existing?.sandbox, patch.sandbox));
+  const hadHistory = new Set((existing?.sandboxHistory ?? []).map((h) => h.id));
+  for (const h of patch.sandboxHistory ?? []) {
+    if (hadHistory.has(h.id) || !h.replacedReason || h.replacedReason === "deleted") continue;
+    notes.push(`Sandbox replaced: ${SANDBOX_ID.test(h.id) ? h.id : "sandbox"}: ${sandboxCommandLabel(h.replacedReason, 200)}`);
+  }
   return notes;
 }
 

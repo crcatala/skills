@@ -579,6 +579,8 @@ export interface PrStateRecord {
   worktreeDir?: string;
   /** Where the PR's project commands run (`execution.backend`, resolved at prepare). */
   execution?: ExecutionBackend;
+  /** Sandboxes this PR used before the current `sandbox` (expired, deleted, failed the health probe). */
+  sandboxHistory?: SandboxRecord[];
   /**
    * Non-Renovate commits already on the PR when it was prepared (an earlier
    * run's migration, or a human's). The diff base sits below them, so
@@ -663,6 +665,11 @@ export interface SandboxRecord {
   deletedAt?: string;
   /** Why the sandbox could not be confirmed deleted. */
   deleteError?: string;
+  /** The boat host it runs on (`uname -n`), from the health probe at creation. */
+  host?: string;
+  /** Set when another sandbox took this one's place (it then lives in `sandboxHistory`). */
+  replacedAt?: string;
+  replacedReason?: string;
   /** `sandbox exec` commands running now (the monitor shows them). */
   running?: SandboxCommand[];
   /** The last `sandbox exec` command that finished. */

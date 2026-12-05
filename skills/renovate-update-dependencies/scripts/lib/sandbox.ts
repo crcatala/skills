@@ -169,12 +169,59 @@ function saveSandbox(ctx: SandboxContext, next: SandboxRecord): void {
   upsertPrState(ctx.runDir, ctx.repo, ctx.prNumber, { sandbox: { ...next, ...live } });
 }
 
-/** Creates the PR's sandbox, or returns the live one already recorded. */
+/** Size of the health probe file; `RUD_BOAT_PROBE_MB` overrides it (tests use 1). */
+function probeMb(): number {
+  const n = Number(process.env.RUD_BOAT_PROBE_MB);
+  return Number.isInteger(n) && n > 0 && n <= 4096 ? n : 256;
+}
+
+/**
+ * Health probe for a new sandbox: writes a random file and hashes it twice.
+ * A boat host with bad memory once returned a different hash on every read
+ * of the same file, which showed up as segfaults and garbled source files
+ * that looked like project failures. Also prepares `~/.rud` and checks git.
+ */
+async function probeSandbox(ctx: SandboxContext, id: string): Promise<{ ok: boolean; host?: string; detail: string }> {
+  const script = [
+    "set -euo pipefail",
+    "mkdir -p ~/.rud",
+    "git --version >/dev/null",
+    'f=$(mktemp /tmp/rud-probe.XXXXXX)',
+    `head -c ${probeMb() * 1024 * 1024} /dev/urandom > "$f"`,
+    'a=$(sha256sum "$f" | cut -d" " -f1); b=$(sha256sum "$f" | cut -d" " -f1)',
+    'rm -f "$f"',
+    'echo "RUD_HOST $(uname -n)"',
+    'echo "RUD_PROBE $a $b"',
+  ].join("\n");
+  const res = await boatExecCapture(ctx.client, id, script, { timeoutSeconds: 120 });
+  const host = res.stdout.match(/^RUD_HOST (\S+)$/m)?.[1];
+  const probe = res.stdout.match(/^RUD_PROBE (\S+) (\S+)$/m);
+  if (res.exitCode !== 0 || !probe) {
+    return { ok: false, host, detail: `sandbox ${id} is not usable: ${(res.stderr || res.stdout).trim()}` };
+  }
+  if (probe[1] !== probe[2]) {
+    return {
+      ok: false,
+      host,
+      detail: `sandbox ${id} failed its integrity check on host ${host ?? "unknown"}: the same ${probeMb()} MB file hashed differently twice (bad memory or disk on that host)`,
+    };
+  }
+  return { ok: true, host, detail: "ok" };
+}
+
+/**
+ * Creates the PR's sandbox, or returns the live one already recorded. A
+ * sandbox that gets replaced (gone after its auto-stop, broken, deleted, or
+ * failing the health probe) moves to `sandboxHistory`, so the report still
+ * counts its time and cleanup still finds it. A sandbox failing the probe is
+ * deleted and one replacement is tried.
+ */
 export async function sandboxUp(
   ctx: SandboxContext,
   opts: { runId: string; worktreeDir: string; execution: ExecutionConfig; existing?: SandboxRecord },
 ): Promise<{ record: SandboxRecord; created: boolean }> {
   const existing = opts.existing;
+  let retired: SandboxRecord | undefined;
   if (existing && !existing.deletedAt) {
     const info = await boatInfo(ctx.client, existing.id);
     if (info && /^(ready|running|idle)$/.test(info.state)) {
@@ -187,33 +234,60 @@ export async function sandboxUp(
     }
     // Gone (auto-stopped, which erases it) or broken: make sure, then start over.
     if (info) await boatDelete(ctx.client, existing.id).catch(() => undefined);
+    retired = { ...existing, replacedReason: info ? `not usable (${info.state})` : "gone (auto-stop deadline passed)" };
+  } else if (existing) {
+    retired = { ...existing, replacedReason: "deleted" };
   }
+  if (retired) retireSandbox(ctx, { ...retired, replacedAt: nowOf(ctx).toISOString(), running: [], background: [] });
+
   const b = opts.execution.boat;
   const name = sandboxName(opts.runId, ctx.repo, ctx.prNumber);
-  const created = await boatCreate(ctx.client, {
-    name,
-    snapshot: b.snapshot,
-    type: b.type,
-    ttlSeconds: b.ttl_minutes * 60,
-    environment: b.environment || undefined,
-    allowFromHost: b.inbound === "this-host",
-  });
-  const at = nowOf(ctx);
-  const record: SandboxRecord = {
-    provider: "boat",
-    id: created.id,
-    name,
-    snapshot: b.snapshot,
-    type: b.type,
-    worktreeDir: opts.worktreeDir,
-    createdAt: at.toISOString(),
-    expiresAt: expiresAt(at, b.ttl_minutes, created.archiveAfter),
-  };
-  // Write-ahead: recorded before anything else uses the sandbox, so cleanup finds it.
-  upsertPrState(ctx.runDir, ctx.repo, ctx.prNumber, { sandbox: record });
-  const prep = await boatExecCapture(ctx.client, created.id, "mkdir -p ~/.rud && git --version", { timeoutSeconds: 60 });
-  if (prep.exitCode !== 0) throw new Error(`sandbox ${created.id} is not usable: ${prep.stderr || prep.stdout}`);
-  return { record, created: true };
+  for (let attempt = 1; ; attempt += 1) {
+    const created = await boatCreate(ctx.client, {
+      name,
+      snapshot: b.snapshot,
+      type: b.type,
+      ttlSeconds: b.ttl_minutes * 60,
+      environment: b.environment || undefined,
+      allowFromHost: b.inbound === "this-host",
+    });
+    const at = nowOf(ctx);
+    let record: SandboxRecord = {
+      provider: "boat",
+      id: created.id,
+      name,
+      snapshot: b.snapshot,
+      type: b.type,
+      worktreeDir: opts.worktreeDir,
+      createdAt: at.toISOString(),
+      expiresAt: expiresAt(at, b.ttl_minutes, created.archiveAfter),
+    };
+    // Write-ahead: recorded before anything else uses the sandbox, so cleanup finds it.
+    upsertPrState(ctx.runDir, ctx.repo, ctx.prNumber, { sandbox: record });
+    const probe = await probeSandbox(ctx, created.id);
+    if (probe.host) {
+      record = { ...record, host: probe.host };
+      upsertPrState(ctx.runDir, ctx.repo, ctx.prNumber, { sandbox: record });
+    }
+    if (probe.ok) return { record, created: true };
+    // Never use it: delete it, keep it in the history, and try once more (boat places it on another host).
+    const down = await boatDelete(ctx.client, created.id).catch((err: Error) => ({ deleted: false, error: err.message }));
+    const deleted = "deleted" in down && down.deleted;
+    retireSandbox(ctx, {
+      ...record,
+      replacedAt: nowOf(ctx).toISOString(),
+      replacedReason: probe.detail,
+      ...(deleted ? { deletedAt: nowOf(ctx).toISOString() } : { deleteError: "error" in down ? String(down.error) : "still present after delete" }),
+    });
+    if (attempt >= 2) throw new Error(`${probe.detail}; a second sandbox failed too, so none is in use`);
+  }
+}
+
+/** Moves a sandbox record into the PR's `sandboxHistory` and clears the current one. */
+function retireSandbox(ctx: SandboxContext, record: SandboxRecord): void {
+  const state = readPrState(ctx.runDir, ctx.repo, ctx.prNumber);
+  const history = (state?.sandboxHistory ?? []).filter((h) => h.id !== record.id);
+  upsertPrState(ctx.runDir, ctx.repo, ctx.prNumber, { sandboxHistory: [...history, record], sandbox: undefined });
 }
 
 /** Pushes the auto-stop deadline out when a command is about to run close to it. */
