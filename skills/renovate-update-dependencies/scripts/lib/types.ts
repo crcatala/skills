@@ -663,6 +663,18 @@ export interface SandboxRecord {
   deletedAt?: string;
   /** Why the sandbox could not be confirmed deleted. */
   deleteError?: string;
+  /** `sandbox exec` commands running now (the monitor shows them). */
+  running?: SandboxCommand[];
+  /** The last `sandbox exec` command that finished. */
+  lastCommand?: SandboxCommand & { exitCode: number; durationMs: number };
+  /** `sandbox exec --detach` processes not yet stopped with `sandbox kill`. */
+  background?: Array<SandboxCommand & { processId: number }>;
+}
+
+export interface SandboxCommand {
+  /** The command as given, for display (one line, shortened). */
+  command: string;
+  startedAt: string;
 }
 
 export interface RunEvent {

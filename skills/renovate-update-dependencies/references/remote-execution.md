@@ -25,7 +25,19 @@ sandbox.
   picked from `.nvmrc`, `.ruby-version`, `.python-version`, `.mise.toml`),
   corepack (pnpm, yarn), agent-browser on the sandbox's Chrome.
 
-`init-run` checks both and creates no run when either is missing.
+`init-run` (and `sandbox check`) verify these and create no run when one is
+missing: the CLI is signed in, the environment exists, the key can use it
+and it is marked safe for third parties (or, with no environment set, the
+key can use the account default), and the image is visible to the key. A
+key's actions cannot be read ahead; a start without `network.write` fails
+with a message naming it.
+
+## Monitoring
+
+The monitor and report show each PR's sandbox: commands running now (and a
+"boat" chip on the PR card), background processes, the last command and its
+exit code, machine time and estimated cost. Each command, the sandbox's start
+and its deletion also appear as notes in the step log.
 
 ## Commands
 

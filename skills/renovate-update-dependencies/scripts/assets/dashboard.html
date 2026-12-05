@@ -173,6 +173,12 @@
     .card .foot { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); }
     .card .foot .t { margin-left: auto; font-family: var(--mono); font-size: 11px; font-variant-numeric: tabular-nums; }
     .card .foot .ico { width: 13px; height: 13px; }
+    .card .foot .sbx { font-family: var(--mono); font-size: 10.5px; padding: 0 5px; border-radius: 4px; color: var(--run); background: var(--run-bg); }
+    .sandbox-cmds { list-style: none; margin: 6px 0 0; padding: 0; font-size: 12.5px; }
+    .sandbox-cmds li { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; }
+    .sandbox-cmds code { font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere; }
+    .sandbox-cmds .k { color: var(--muted); min-width: 74px; }
+    .sandbox-cmds .fail { color: var(--fail); }
     .card.is-queued { background: var(--card-2); box-shadow: inset 0 0 0 1px var(--line); height: 64px; }
     .card.mini { height: 40px; align-content: center; grid-template-columns: 15px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 0 10px; }
     .card.mini .dep { font-size: 12.5px; }
@@ -1246,7 +1252,8 @@
             c = el("button", { type: "button", class: "card", onclick: () => openSheet(p.id) });
             cards.set(p.id, c);
           }
-          const sig = [mode, p.phase, p.message, p.steps.map((x) => x.status).join(), Math.round(p.elapsed), p.dep].join("|");
+          const sbRun = p.view.sandbox && p.view.sandbox.running.length ? p.view.sandbox.running[p.view.sandbox.running.length - 1] : null;
+          const sig = [mode, p.phase, p.message, p.steps.map((x) => x.status).join(), Math.round(p.elapsed), p.dep, sbRun ? sbRun.command : ""].join("|");
           if (c._sig === sig) return c;
           c._sig = sig;
           if (mode === "mini") {
@@ -1270,7 +1277,9 @@
             el("div", { class: "l2" }, el("span", { class: "repo", text: `${p.repo}#${p.number}` }), tagFor(p)),
             p.started ? el("div", { class: "msg", text: p.message, title: p.message }) : null,
             p.started ? el("div", { class: "steps" }, p.steps.map((x) => el("i", { class: x.status, title: `${x.label} · ${x.status}` }))) : null,
-            p.started ? el("div", { class: "foot" }, icon("running"), el("span", { text: st ? st.label : p.phase }), el("span", { class: "t", title: "Total " + fmtDur(p.elapsed), text: fmtDur(currentSpell(st)) })) : null);
+            p.started ? el("div", { class: "foot" }, icon("running"), el("span", { text: st ? st.label : p.phase }),
+              sbRun ? el("span", { class: "sbx", title: `Running in boat.dev sandbox ${p.view.sandbox.id}: ${sbRun.command}`, text: "boat" }) : null,
+              el("span", { class: "t", title: "Total " + fmtDur(p.elapsed), text: fmtDur(currentSpell(st)) })) : null);
           return c;
         }
         /** Time in the current pass of the running step (a step can run more than once). */
@@ -1762,10 +1771,24 @@
           ["Worker", s.harness ? [s.harness, s.model, s.effort].filter(Boolean).join(" · ") : "—"],
           ["Diff", s.diffStats || "—"],
           ["Head", s.headSha ? s.headSha.slice(0, 12) : "—"],
+          ["Runs on", p.view.sandbox ? `boat.dev sandbox · ${p.view.sandbox.status}` : null],
           ["Worker usage", p.view.usage && p.view.usage.worker],
           ["Verifier usage", p.view.usage && p.view.usage.verifier],
         ].filter((r) => r[1]);
         return el("dl", { class: "facts" }, rows.map(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]));
+      }
+      // A report is a snapshot: its clock stops when it was written.
+      const viewNowMs = () => (state.isStatic ? Date.parse(STATIC_DATA.generatedAt) || Date.now() : Date.now());
+      function sandboxBlock(p) {
+        const sb = p.view.sandbox;
+        const rows = [
+          ...sb.running.map((r) => el("li", null, el("span", { class: "k", text: "Running" }), el("code", { text: r.command }), el("span", { class: "muted", text: fmtDur((viewNowMs() - Date.parse(r.startedAt)) / 1000) }))),
+          ...sb.background.map((b) => el("li", null, el("span", { class: "k", text: "Background" }), el("code", { text: b.command }), el("span", { class: "muted", text: `process ${b.processId}` }))),
+          sb.last ? el("li", null, el("span", { class: "k", text: "Last" }), el("code", { text: sb.last.command }), el("span", { class: sb.last.exitCode === 0 ? "muted" : "fail", text: `exit ${sb.last.exitCode} · ${fmtDur(sb.last.durationMs / 1000)}` })) : null,
+        ].filter(Boolean);
+        return el("div", null,
+          el("p", { class: "muted", text: `${sb.id} (${sb.type}) · ${sb.status} · ${sb.usage}` }),
+          rows.length ? el("ul", { class: "sandbox-cmds" }, rows) : el("div", { class: "empty", text: "No commands run yet." }));
       }
       function ciBlock(p) {
         const s = p.entry.state;
@@ -1946,6 +1969,7 @@
         side.append(
           el("div", { class: "twocol" }, el("div", null, el("h3", { text: "Blind verifier" }), verifierBlock(p), concerns.length ? el("ul", { class: "notes", style: { marginTop: "8px" } }, concerns.map((c) => el("li", { text: "⚠ " + c }))) : null), el("div", null, el("h3", { text: "Details" }), factsBlock(p))),
           el("div", null, el("h3", { text: "CI" }), ciBlock(p)),
+          p.view.sandbox ? el("div", null, el("h3", { text: "Sandbox (boat.dev)" }), sandboxBlock(p)) : null,
           el("div", { "data-key": "proof" }, el("h3", { text: `Proof${p.proofs.length ? " · " + p.proofs.length : ""}` }), proofsBlock(p)));
         const lazyDetails = (key, label, name) => {
           const d = el("details", { class: "more", "data-key": key }, el("summary", { text: label }));

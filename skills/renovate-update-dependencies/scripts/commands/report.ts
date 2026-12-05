@@ -29,6 +29,7 @@ import type {
   DiscoveredPr,
   DiscoverResult,
   PrStateRecord,
+  SandboxRecord,
   RunMeta,
   RunEvent,
   RunUsageRecord,
@@ -1160,6 +1161,37 @@ export interface PrViewExtras {
   planned: boolean;
   planTrack?: string;
   usage: { worker?: string; verifier?: string };
+  /** The PR's boat.dev sandbox (`execution.backend: boat`). */
+  sandbox?: SandboxView;
+}
+
+export interface SandboxView {
+  id: string;
+  type: string;
+  status: "running" | "deleted" | "expired" | "delete failed";
+  /** Machine time and list-price estimate, e.g. "5 min, est. $0.0030". */
+  usage: string;
+  /** `sandbox exec` commands running now, with their start time (ISO). */
+  running: Array<{ command: string; startedAt: string }>;
+  background: Array<{ command: string; processId: number }>;
+  last?: { command: string; exitCode: number; durationMs: number };
+}
+
+function sandboxView(sb: SandboxRecord | undefined): SandboxView | undefined {
+  if (!sb) return undefined;
+  const u = sandboxUsage(sb);
+  const live = !sb.deletedAt && u.live;
+  return {
+    id: sb.id,
+    type: sb.type,
+    status: sb.deletedAt ? "deleted" : sb.deleteError ? "delete failed" : u.live ? "running" : "expired",
+    usage: formatSandboxUsage(u.minutes, u.costUsd),
+    running: live ? (sb.running ?? []).map((r) => ({ command: r.command, startedAt: r.startedAt })) : [],
+    background: live ? (sb.background ?? []).map((b) => ({ command: b.command, processId: b.processId })) : [],
+    ...(sb.lastCommand
+      ? { last: { command: sb.lastCommand.command, exitCode: sb.lastCommand.exitCode, durationMs: sb.lastCommand.durationMs } }
+      : {}),
+  };
 }
 
 /** Run-level facts for the dashboard header and usage table. */
@@ -1249,6 +1281,7 @@ export function buildPrViewExtras(
     planned,
     ...(planned ? { planTrack: planTrackLabel(entry as ReportPrEntry) } : {}),
     usage: { ...(worker ? { worker } : {}), ...(verifierUsage ? { verifier: verifierUsage } : {}) },
+    ...(state.sandbox ? { sandbox: sandboxView(state.sandbox) } : {}),
   };
 }
 

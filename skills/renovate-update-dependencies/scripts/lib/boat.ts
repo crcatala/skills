@@ -122,6 +122,22 @@ export async function boatSignedIn(client: BoatClient): Promise<{ ok: boolean; d
   }
 }
 
+export interface BoatEnvironmentInfo {
+  name: string;
+  isDefault: boolean;
+  /** Nothing of the owner's (GitHub access, secrets, agent logins) goes into its sandboxes. */
+  safeForThirdParties: boolean;
+}
+
+/** The environments this API key can see (a key limited to one sees only that one). */
+export async function boatEnvironments(client: BoatClient): Promise<BoatEnvironmentInfo[]> {
+  const objs = await boatJson(client, "env list", ["env", "list"], 30_000);
+  const list = (objs[0]?.environments ?? []) as Array<Record<string, unknown>>;
+  return list
+    .filter((e) => typeof e.name === "string")
+    .map((e) => ({ name: e.name as string, isDefault: e.isDefault === true, safeForThirdParties: e.safeForThirdParties === true }));
+}
+
 export async function boatSavedSnapshotExists(client: BoatClient, name: string): Promise<boolean> {
   const objs = await boatJson(client, "snapshots", ["snapshots"], 30_000);
   const named = (objs[0]?.named ?? []) as Array<{ name?: string; status?: string }>;
@@ -141,7 +157,19 @@ export async function boatCreate(
     // Inbound boat-only, except this host (boat scp runs over SSH). Needs network.write.
     ...(opts.allowFromHost ? ["--allow-from", "me"] : []),
   ];
-  const objs = await boatJson(client, "new", args, 300_000);
+  let objs: Record<string, unknown>[];
+  try {
+    objs = await boatJson(client, "new", args, 300_000);
+  } catch (err) {
+    // Only a real start shows this; preflight cannot read a key's actions.
+    if (err instanceof BoatCommandError && err.code === "api_key_action_forbidden" && /network/i.test(err.message)) {
+      throw new Error(
+        `${err.message} The boat API key needs network.write for execution.boat.inbound "this-host" and for an ` +
+          "environment with a network policy; create one as references/remote-execution.md (Requirements) shows.",
+      );
+    }
+    throw err;
+  }
   const ready = objs.find((o) => o.event === "ready" && typeof o.id === "string");
   const id = (ready?.id ?? objs.find((o) => typeof o.id === "string")?.id) as string | undefined;
   if (!id) throw new BoatCommandError("new", { error: "no sandbox id in output" });

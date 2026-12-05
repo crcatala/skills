@@ -5,7 +5,8 @@
 // scripts/lib/boat.ts). Every call is appended to $FAKE_BOAT_DIR/calls.log.
 //
 // Knobs (environment): FAKE_BOAT_SIGNED_OUT=1, FAKE_BOAT_NO_SNAPSHOT=1,
-// FAKE_BOAT_FAIL_NEW=1, FAKE_BOAT_UNDELETABLE=1.
+// FAKE_BOAT_FAIL_NEW=1, FAKE_BOAT_UNDELETABLE=1, FAKE_BOAT_ENVS=<JSON list of
+// {name, isDefault, safeForThirdParties}> (the environments the key can see).
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -54,6 +55,15 @@ const sb = (id) => s.sandboxes[id];
 switch (cmd) {
   case "status":
     out({ account: { signedIn: process.env.FAKE_BOAT_SIGNED_OUT !== "1", plan: "test" } });
+    break;
+  case "env":
+    if (opts[0] !== "list") fail("unknown_command", `fake boat: unsupported env ${opts[0]}`);
+    out({
+      environments: JSON.parse(
+        process.env.FAKE_BOAT_ENVS ??
+          '[{"name":"base","isDefault":true,"safeForThirdParties":false},{"name":"renovate","isDefault":false,"safeForThirdParties":true}]',
+      ),
+    });
     break;
   case "snapshots":
     out({ named: process.env.FAKE_BOAT_NO_SNAPSHOT === "1" ? [] : [{ name: "renovate-base", status: "ready" }] });

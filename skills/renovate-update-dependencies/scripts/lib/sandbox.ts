@@ -26,15 +26,19 @@ import {
   boatCreate,
   boatDelete,
   boatDownload,
+  type BoatEnvironmentInfo,
+  boatEnvironments,
   boatExecCapture,
   boatExtend,
   boatInfo,
   boatList,
+  boatSavedSnapshotExists,
+  boatSignedIn,
   boatUpload,
   type BoatSandboxInfo,
 } from "./boat.ts";
 import { assertCommandOk } from "./exec.ts";
-import { listPrStates, readRunMeta, runDirPath, upsertPrState } from "./state.ts";
+import { listPrStates, readPrState, readRunMeta, runDirPath, upsertPrState } from "./state.ts";
 import type { BoatSandboxType, CommandRunner, ExecutionConfig, SandboxRecord } from "./types.ts";
 
 export const SANDBOX_PREFIX = "rud-";
@@ -151,6 +155,20 @@ function expiresAt(from: Date, ttlMinutes: number, archiveAfter?: string): strin
   return archiveAfter ?? new Date(from.getTime() + ttlMinutes * 60_000).toISOString();
 }
 
+/**
+ * Writes the sandbox record, keeping the command bookkeeping (`running`,
+ * `lastCommand`, `background`) another `sandbox exec` wrote meanwhile: the
+ * record a sync or TTL extension started from may be older than that.
+ */
+function saveSandbox(ctx: SandboxContext, next: SandboxRecord): void {
+  const current = readPrState(ctx.runDir, ctx.repo, ctx.prNumber)?.sandbox;
+  const live =
+    current?.id === next.id
+      ? { running: current.running, lastCommand: current.lastCommand, background: current.background }
+      : {};
+  upsertPrState(ctx.runDir, ctx.repo, ctx.prNumber, { sandbox: { ...next, ...live } });
+}
+
 /** Creates the PR's sandbox, or returns the live one already recorded. */
 export async function sandboxUp(
   ctx: SandboxContext,
@@ -205,7 +223,7 @@ export async function ensureTtl(ctx: SandboxContext, record: SandboxRecord, ttlM
   const at = nowOf(ctx);
   const archiveAfter = await boatExtend(ctx.client, record.id, ttlMinutes * 60);
   const next = { ...record, expiresAt: expiresAt(at, ttlMinutes, archiveAfter) };
-  upsertPrState(ctx.runDir, ctx.repo, ctx.prNumber, { sandbox: next });
+  saveSandbox(ctx, next);
   return next;
 }
 
@@ -415,7 +433,7 @@ export async function syncToSandbox(
     syncedBase: base,
     syncedAt: nowOf(ctx).toISOString(),
   };
-  upsertPrState(ctx.runDir, ctx.repo, ctx.prNumber, { sandbox: next });
+  saveSandbox(ctx, next);
   const { ok: _ok, detail: _detail, ...result } = res;
   return { record: next, result };
 }
@@ -485,7 +503,7 @@ export async function syncBackFromSandbox(
   await boatDownload(ctx.client, record.id, REMOTE_PATCH, patchFile);
   // The sandbox now holds (tree, commit) whatever happens locally.
   let next: SandboxRecord = { ...record, syncedTree: tree, syncedCommit: commit, syncedAt: nowOf(ctx).toISOString() };
-  upsertPrState(ctx.runDir, ctx.repo, ctx.prNumber, { sandbox: next });
+  saveSandbox(ctx, next);
 
   const apply = await ctx.run("git", ["apply", "--binary", "--whitespace=nowarn", patchFile], { cwd: record.worktreeDir });
   if (apply.exitCode !== 0) {
@@ -503,7 +521,7 @@ export async function syncBackFromSandbox(
   if (localTree !== tree) {
     // E.g. the command wrote a path that sync_exclude leaves out. Force a full resync next time.
     next = { ...next, syncedTree: undefined };
-    upsertPrState(ctx.runDir, ctx.repo, ctx.prNumber, { sandbox: next });
+    saveSandbox(ctx, next);
     note = "worktree and sandbox differ after applying (an excluded path changed?); the next sync re-sends the worktree";
   }
   return { record: next, changes, applied: true, ...(note ? { note } : {}) };
@@ -519,7 +537,7 @@ export async function sandboxDown(ctx: SandboxContext, record: SandboxRecord): P
   } catch (err) {
     next = { ...record, deleteError: (err as Error).message };
   }
-  upsertPrState(ctx.runDir, ctx.repo, ctx.prNumber, { sandbox: next });
+  saveSandbox(ctx, next);
   return next;
 }
 
@@ -694,6 +712,68 @@ export function formatSandboxSummary(records: SandboxRecord[], now = new Date())
   if (live > 0) parts.push(`${live} still running`);
   if (failed > 0) parts.push(`${failed} failed to delete`);
   return parts.join("; ");
+}
+
+export interface BoatReadiness {
+  ok: boolean;
+  /** One line per check, for `sandbox check` and the init-run refusal. */
+  checks: Array<{ check: string; ok: boolean; detail: string }>;
+  error?: string;
+}
+
+/**
+ * What `init-run` (and `sandbox check`) verify before a run uses boat: the CLI
+ * is signed in, the environment exists, this key can see it and it injects
+ * nothing of the owner's, and the image is saved where this key can see it.
+ * A key's actions (network.write) cannot be read; a sandbox start that lacks
+ * one fails with a message saying which.
+ */
+export async function boatReadiness(client: BoatClient, execution: ExecutionConfig): Promise<BoatReadiness> {
+  const checks: BoatReadiness["checks"] = [];
+  const done = (error?: string): BoatReadiness => ({ ok: !error, checks, ...(error ? { error } : {}) });
+
+  const signedIn = await boatSignedIn(client);
+  checks.push({ check: "signed in", ok: signedIn.ok, detail: signedIn.detail });
+  if (!signedIn.ok) return done(signedIn.detail);
+
+  const wanted = execution.boat.environment;
+  let envs: BoatEnvironmentInfo[];
+  try {
+    envs = await boatEnvironments(client);
+  } catch (err) {
+    const detail = `could not list boat environments: ${(err as Error).message}`;
+    checks.push({ check: "environment", ok: false, detail });
+    return done(detail);
+  }
+  const visible = envs.map((e) => e.name).join(", ") || "none";
+  const env = wanted ? envs.find((e) => e.name === wanted) : envs.find((e) => e.isDefault);
+  if (!env) {
+    const detail = wanted
+      ? `boat environment "${wanted}" does not exist or this API key cannot use it (it can use: ${visible})`
+      : `execution.boat.environment is not set and this API key cannot use the account's default environment; set it to one of: ${visible}`;
+    checks.push({ check: "environment", ok: false, detail });
+    return done(detail);
+  }
+  if (wanted && !env.safeForThirdParties) {
+    const detail =
+      `boat environment "${env.name}" is not marked safe for third parties, so it may put the owner's GitHub ` +
+      "access, secrets or agent logins into sandboxes; use one that is (boat env set <name> --safe-for-third-parties true)";
+    checks.push({ check: "environment", ok: false, detail });
+    return done(detail);
+  }
+  checks.push({
+    check: "environment",
+    ok: true,
+    detail: `${env.name}${env.safeForThirdParties ? " (safe for third parties)" : " (account default; sandboxes start with --no-env)"}`,
+  });
+
+  const snapshot = execution.boat.snapshot;
+  const ready = await boatSavedSnapshotExists(client, snapshot).catch(() => false);
+  const snapDetail = ready
+    ? `"${snapshot}" ready`
+    : `saved snapshot "${snapshot}" not found where this API key can see it (a key limited to an environment sees only snapshots taken there); build it or set execution.boat.snapshot`;
+  checks.push({ check: "snapshot", ok: ready, detail: snapDetail });
+  return done(ready ? undefined : snapDetail);
 }
 
 export function configUsesBoat(cfg: { execution: ExecutionConfig; repos: Record<string, { execution?: { backend?: string } }> }): boolean {

@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { NO_HOST_ENV } from "./host-env.ts";
 import { createDefaultConfig, loadConfig } from "../scripts/lib/config.ts";
 import { hostTag, parseSandboxName, reapCandidates, sandboxName } from "../scripts/lib/sandbox.ts";
-import { initRun, readPrState, upsertPrState } from "../scripts/lib/state.ts";
+import { initRun, readEvents, readPrState, sandboxCommandLabel, upsertPrState } from "../scripts/lib/state.ts";
+import { buildPrViewExtras } from "../scripts/commands/report.ts";
 import type { HarnessSpec } from "../scripts/lib/harnesses.ts";
 import type { SandboxRecord } from "../scripts/lib/types.ts";
 import { resolveVerifierIsolation } from "../scripts/lib/verifier-guard.ts";
@@ -516,6 +517,44 @@ describe("cli.ts sandbox (fake boat)", () => {
     assert.equal(loose.stdout, "false-unset\n", loose.stderr);
   });
 
+  test("the step log and the dashboard see what ran in the sandbox", () => {
+    const f = setup();
+    upsertPrState(f.runDir, "acme/app", 1, { worktreeDir: f.worktree, execution: "boat" });
+    assert.equal(runCli(["sandbox", "exec", ...target(f), "--", "cat a.txt"], f.env).status, 0);
+    assert.equal(runCli(["sandbox", "exec", ...target(f), "--", "exit 3"], f.env).status, 3);
+    const bg = JSON.parse(runCli(["sandbox", "exec", ...target(f), "--detach", "--", "sleep 30"], f.env).stdout);
+
+    const rec = record(f);
+    assert.deepEqual(rec.running, []);
+    assert.equal(rec.lastCommand?.command, "exit 3");
+    assert.equal(rec.lastCommand?.exitCode, 3);
+    assert.deepEqual(rec.background?.map((b) => [b.command, b.processId]), [["sleep 30", bg.processId]]);
+
+    const notes = readEvents(f.runDir).flatMap((e) => e.details ?? []);
+    assert.ok(notes.includes("Project commands run in a boat.dev sandbox"), notes.join("\n"));
+    assert.ok(notes.includes(`Sandbox started: ${rec.id} (boat.dev, default)`), notes.join("\n"));
+    assert.ok(notes.some((n) => /^In sandbox: cat a\.txt → exit 0 \(\d+\.\ds\)$/.test(n)), notes.join("\n"));
+    assert.ok(notes.some((n) => /^In sandbox: exit 3 → exit 3 /.test(n)), notes.join("\n"));
+    assert.ok(notes.includes(`In sandbox, in the background: sleep 30 (process ${bg.processId})`), notes.join("\n"));
+
+    const view = buildPrViewExtras(null, readPrState(f.runDir, "acme/app", 1)!, null).sandbox!;
+    assert.equal(view.status, "running");
+    assert.deepEqual(view.background, [{ command: "sleep 30", processId: bg.processId }]);
+    assert.deepEqual({ ...view.last, durationMs: 0 }, { command: "exit 3", exitCode: 3, durationMs: 0 });
+
+    runCli(["sandbox", "kill", ...target(f), "--process", String(bg.processId)], f.env);
+    assert.deepEqual(record(f).background, []);
+    runCli(["sandbox", "down", ...target(f)], f.env);
+    assert.ok(readEvents(f.runDir).some((e) => (e.details ?? []).some((n) => n.startsWith(`Sandbox deleted: ${rec.id} after`))));
+    assert.equal(buildPrViewExtras(null, readPrState(f.runDir, "acme/app", 1)!, null).sandbox?.status, "deleted");
+  });
+
+  test("commands are one short line in notes", () => {
+    assert.equal(sandboxCommandLabel("npm ci &&\n  npm test\t--run"), "npm ci && npm test --run");
+    assert.equal(sandboxCommandLabel("x".repeat(100)).length, 80);
+    assert.ok(sandboxCommandLabel("x".repeat(100)).endsWith("…"));
+  });
+
   test("workspace cleanup deletes the PR's sandbox with its worktree", () => {
     const f = setup();
     const wt = join(f.env.XDG_CACHE_HOME, "renovate-update-dependencies", "worktrees", f.runId, "acme__app__3");
@@ -603,7 +642,25 @@ describe("cli.ts sandbox (fake boat)", () => {
     assert.match(JSON.parse(signedOut.stdout).error, /not signed in/);
     const noSnap = runCli(args, { ...env, FAKE_BOAT_NO_SNAPSHOT: "1" });
     assert.equal(noSnap.status, 1);
-    assert.match(JSON.parse(noSnap.stdout).error, /"renovate-base" was not found/);
+    assert.match(JSON.parse(noSnap.stdout).error, /saved snapshot "renovate-base" not found where this API key can see it/);
+
+    // The environment must exist, be visible to this key and inject nothing of the owner's.
+    const withEnv = (environment: string, envs?: unknown[]) => {
+      writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ execution: { backend: "boat", boat: { environment } } }));
+      return runCli(args, { ...env, ...(envs ? { FAKE_BOAT_ENVS: JSON.stringify(envs) } : {}) });
+    };
+    const missing = withEnv("nope");
+    assert.equal(missing.status, 1);
+    assert.match(JSON.parse(missing.stdout).error, /environment "nope" does not exist or this API key cannot use it \(it can use: base, renovate\)/);
+    const unsafe = withEnv("base");
+    assert.equal(unsafe.status, 1);
+    assert.match(JSON.parse(unsafe.stdout).error, /not marked safe for third parties/);
+    const scopedKey = withEnv("", [{ name: "renovate", isDefault: false, safeForThirdParties: true }]);
+    assert.equal(scopedKey.status, 1);
+    assert.match(JSON.parse(scopedKey.stdout).error, /cannot use the account's default environment; set it to one of: renovate/);
+    const good = withEnv("renovate");
+    assert.equal(good.status, 0, good.stdout);
+    writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ execution: { backend: "boat" } }));
 
     mkdirSync(boatDir, { recursive: true });
     const stale = sandboxName("20200101-000000-abcdef", "acme/app", 9);

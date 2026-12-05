@@ -422,6 +422,44 @@ export function seedDemoState(
     },
     t(18),
   );
+  // Its project commands run in a boat.dev sandbox (execution.backend: boat).
+  const sandbox412: NonNullable<PrStateRecord["sandbox"]> = {
+    provider: "boat",
+    id: "bx_demo412",
+    name: "rud-demo-acme-web-app-412",
+    snapshot: "renovate-base",
+    type: "default",
+    createdAt: t(17).toISOString(),
+    expiresAt: new Date(now.getTime() + 45 * 60_000).toISOString(),
+    worktreeDir: "/demo/worktrees/acme__web-app__412",
+  };
+  upsertPrState(activeRunDir, "acme/web-app", 412, { execution: "boat", sandbox: sandbox412 }, t(17));
+  upsertPrState(
+    activeRunDir,
+    "acme/web-app",
+    412,
+    {
+      sandbox: {
+        ...sandbox412,
+        lastCommand: { command: "pnpm install --frozen-lockfile", startedAt: t(16).toISOString(), exitCode: 0, durationMs: 31_400 },
+      },
+    },
+    t(15),
+  );
+  upsertPrState(
+    activeRunDir,
+    "acme/web-app",
+    412,
+    {
+      sandbox: {
+        ...sandbox412,
+        lastCommand: { command: "pnpm install --frozen-lockfile", startedAt: t(16).toISOString(), exitCode: 0, durationMs: 31_400 },
+        background: [{ command: "pnpm dev --host 127.0.0.1 --port 5173", startedAt: t(14).toISOString(), processId: 4182 }],
+        running: [{ command: "pnpm test && pnpm build", startedAt: t(12).toISOString() }],
+      },
+    },
+    t(12),
+  );
   const pr412Dir = prDirPath(activeRunDir, "acme/web-app", 412);
   writeFileSync(
     join(pr412Dir, "research.md"),

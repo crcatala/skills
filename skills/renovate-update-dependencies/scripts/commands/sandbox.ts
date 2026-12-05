@@ -6,8 +6,6 @@ import {
   boatExecStream,
   boatProcessKill,
   boatProcessStatus,
-  boatSavedSnapshotExists,
-  boatSignedIn,
   boatDownload,
   defaultBoatClient,
   type BoatClient,
@@ -16,6 +14,7 @@ import { getStateRoot, loadConfig } from "../lib/config.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
 import { LEASE_IDLE_MS } from "../lib/leases.ts";
 import {
+  boatReadiness,
   ensureTtl,
   REMOTE_REPO,
   reapSandboxes,
@@ -27,7 +26,7 @@ import {
   syncToSandbox,
 } from "../lib/sandbox.ts";
 import { buildScrubbedEnv } from "../lib/security.ts";
-import { prDirPath, readPrState, readRunMeta, withFileLockAsync } from "../lib/state.ts";
+import { prDirPath, readPrState, readRunMeta, sandboxCommandLabel, upsertPrState, withFileLockAsync } from "../lib/state.ts";
 import type { ResolvedRepoConfig, SandboxRecord } from "../lib/types.ts";
 
 const HELP = [
@@ -160,6 +159,19 @@ export function remoteGuardPrefix(ignoreScripts: boolean): string {
     .join(" ")}\n`;
 }
 
+/** Updates the PR's sandbox record (still `id`) under the PR's sandbox lock. */
+function recordCommands(
+  t: PrTarget,
+  id: string,
+  fn: (sb: SandboxRecord) => Pick<SandboxRecord, "running" | "lastCommand" | "background">,
+): Promise<void> {
+  return withSandboxLock(t, async () => {
+    const sb = readPrState(t.runDir, t.repo, t.prNumber)?.sandbox;
+    if (!sb || sb.id !== id) return;
+    upsertPrState(t.runDir, t.repo, t.prNumber, { sandbox: { ...sb, ...fn(sb) } });
+  });
+}
+
 function lockPath(t: PrTarget): string {
   return join(prDirPath(t.runDir, t.repo, t.prNumber), "sandbox.lock");
 }
@@ -220,16 +232,9 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
   switch (action) {
     case "check": {
       const cfg = loadConfig({ runDir: getStringFlag(flags, "run-dir") });
-      const signedIn = await boatSignedIn(client);
-      const snapshot = signedIn.ok ? await boatSavedSnapshotExists(client, cfg.execution.boat.snapshot) : false;
-      const ok = signedIn.ok && snapshot;
-      print({
-        ok,
-        backend: cfg.execution.backend,
-        boat: signedIn.detail,
-        snapshot: { name: cfg.execution.boat.snapshot, ready: snapshot },
-      });
-      if (!ok) process.exitCode = 1;
+      const ready = await boatReadiness(client, cfg.execution);
+      print({ ok: ready.ok, backend: cfg.execution.backend, checks: ready.checks, ...(ready.error ? { error: ready.error } : {}) });
+      if (!ready.ok) process.exitCode = 1;
       return;
     }
 
@@ -301,6 +306,12 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
       }
       if (getBoolFlag(flags, "detach")) {
         const started = await boatExecDetach(client, record.id, script, { cwd });
+        await recordCommands(t, record.id, (sb) => ({
+          background: [
+            ...(sb.background ?? []),
+            { command: sandboxCommandLabel(command), startedAt: new Date().toISOString(), processId: started.processId },
+          ],
+        }));
         print({
           sandbox: record.id,
           ...started,
@@ -309,11 +320,25 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
         return;
       }
       const startedAt = Date.now();
-      const res = await boatExecStream(client, record.id, script, {
-        cwd,
-        onStdout: (s) => process.stdout.write(s),
-        onStderr: (s) => process.stderr.write(s),
-      });
+      // Shown in the monitor while it runs, then as a step note with its exit code.
+      const entry = { command: sandboxCommandLabel(command), startedAt: new Date(startedAt).toISOString() };
+      const notRunning = (sb: SandboxRecord) => (sb.running ?? []).filter((r) => r.startedAt !== entry.startedAt || r.command !== entry.command);
+      await recordCommands(t, record.id, (sb) => ({ running: [...(sb.running ?? []), entry] }));
+      let res: Awaited<ReturnType<typeof boatExecStream>>;
+      try {
+        res = await boatExecStream(client, record.id, script, {
+          cwd,
+          onStdout: (s) => process.stdout.write(s),
+          onStderr: (s) => process.stderr.write(s),
+        });
+      } catch (err) {
+        await recordCommands(t, record.id, (sb) => ({ running: notRunning(sb) })).catch(() => undefined);
+        throw err;
+      }
+      await recordCommands(t, record.id, (sb) => ({
+        running: notRunning(sb),
+        lastCommand: { ...entry, exitCode: res.exitCode, durationMs: Date.now() - startedAt },
+      }));
       const secs = ((Date.now() - startedAt) / 1000).toFixed(1);
       let trailer = `[sandbox ${record.id}] exit ${res.exitCode} in ${secs}s`;
       if (getBoolFlag(flags, "sync-back")) {
@@ -347,6 +372,9 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
       const res = action === "status"
         ? await boatProcessStatus(client, record.id, pid)
         : await boatProcessKill(client, record.id, pid);
+      if (action === "kill") {
+        await recordCommands(t, record.id, (sb) => ({ background: (sb.background ?? []).filter((b) => b.processId !== pid) }));
+      }
       print({ sandbox: record.id, ...res });
       return;
     }

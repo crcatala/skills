@@ -18,7 +18,10 @@ separately unless they carry `metadata.version` for their own breaking changes.
   tests, dev servers and the browser through `sandbox exec`, which creates the sandbox on first use and
   applies the same install guards as local commands. `workspace cleanup --run-dir --pr` deletes the PR's
   sandbox, and the report shows each sandbox's machine time and estimated cost. Sandboxes accept inbound
-  connections only through boat and from this host (`execution.boat.inbound`).
+  connections only through boat and from this host (`execution.boat.inbound`). `init-run` refuses a run
+  when the boat environment is missing, not visible to the API key, or not marked safe for third parties.
+  The monitor and report show each PR's sandbox: commands running now and in the background, the last
+  command's exit code, step-log notes for each command, start and delete, and a "boat" chip on the card.
 
 ### Changed
 - `renovate-update-dependencies`: the monitor's and report's step logs are no longer mostly empty. Every state

@@ -32,9 +32,9 @@ import { cliSandbox } from "./commands/sandbox.ts";
 import { cliSpawn } from "./commands/spawn.ts";
 import { buildRunSummary, formatRunSummary } from "./commands/summary.ts";
 import { detectHostAgent } from "./lib/host.ts";
-import { boatSavedSnapshotExists, boatSignedIn, defaultBoatClient } from "./lib/boat.ts";
+import { defaultBoatClient } from "./lib/boat.ts";
 import { LEASE_IDLE_MS } from "./lib/leases.ts";
-import { configUsesBoat, reapSandboxes, type ReapEntry } from "./lib/sandbox.ts";
+import { boatReadiness, configUsesBoat, reapSandboxes, type ReapEntry } from "./lib/sandbox.ts";
 import { preflightRunAgents } from "./lib/preflight.ts";
 import { cliWorkspace } from "./commands/workspace.ts";
 import { formatSkillBuild, tryComputeSkillBuild } from "./lib/skill-build.ts";
@@ -432,20 +432,14 @@ async function cliInitRun(argv: string[]): Promise<void> {
   const usesBoat = !planOnly && configUsesBoat(cfg);
   const boat = usesBoat ? defaultBoatClient() : undefined;
   if (boat) {
-    const signedIn = await boatSignedIn(boat);
-    const snapshotReady = signedIn.ok
-      ? await boatSavedSnapshotExists(boat, cfg.execution.boat.snapshot).catch(() => false)
-      : false;
-    if (!signedIn.ok || !snapshotReady) {
+    const ready = await boatReadiness(boat, cfg.execution);
+    if (!ready.ok) {
       console.log(
         JSON.stringify(
           {
             ok: false,
-            error:
-              "Remote execution (execution.backend: boat) is not ready; no run was created. " +
-              (signedIn.ok
-                ? `Saved snapshot "${cfg.execution.boat.snapshot}" was not found (build it, or set execution.boat.snapshot).`
-                : signedIn.detail),
+            error: `Remote execution (execution.backend: boat) is not ready; no run was created. ${ready.error}`,
+            checks: ready.checks,
           },
           null,
           2,
