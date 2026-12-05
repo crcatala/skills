@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { NO_HOST_ENV } from "./host-env.ts";
 import { createDefaultConfig, loadConfig } from "../scripts/lib/config.ts";
 import { hostTag, parseSandboxName, reapCandidates, sandboxName } from "../scripts/lib/sandbox.ts";
-import { initRun, readPrState } from "../scripts/lib/state.ts";
+import { initRun, readPrState, upsertPrState } from "../scripts/lib/state.ts";
 import type { SandboxRecord } from "../scripts/lib/types.ts";
 
 const cliPath = fileURLToPath(new URL("../scripts/cli.ts", import.meta.url));
@@ -107,6 +107,41 @@ function record(f: Fixture, pr = 1): SandboxRecord {
   const sb = readPrState(f.runDir, "acme/app", pr)?.sandbox;
   assert.ok(sb, "sandbox recorded in state.json");
   return sb;
+}
+
+/**
+ * Replaces the fixture's worktree with one made the way `workspace prepare`
+ * makes it: a bare mirror (origin/* refs) and a worktree on the PR branch.
+ * History: c1-c2-c3 on main, the PR branches at c3 (r1, r2), main moves on (c4).
+ */
+function setupMirror(f: Fixture): { origin: string; mirror: string; c: Record<string, string> } {
+  const origin = join(f.tmp, "origin");
+  git(f.tmp, "init", "-q", "-b", "main", origin);
+  const c: Record<string, string> = {};
+  const commit = (name: string, file: string, body: string) => {
+    writeFileSync(join(origin, file), body);
+    git(origin, "add", "-A");
+    git(origin, "commit", "-q", "-m", name);
+    c[name] = git(origin, "rev-parse", "HEAD");
+  };
+  writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
+  commit("c1", "a.txt", "one\n");
+  commit("c2", "secret-history.txt", "only in old history\n");
+  commit("c3", "package.json", '{"name":"x"}\n');
+  git(origin, "checkout", "-q", "-b", "renovate/dep");
+  commit("r1", "package.json", '{"name":"x","dependencies":{"dep":"2"}}\n');
+  commit("r2", "lock.txt", "dep@2\n");
+  git(origin, "checkout", "-q", "main");
+  commit("c4", "b.txt", "main moved\n");
+
+  const mirror = join(f.tmp, "mirror.git");
+  git(f.tmp, "clone", "-q", "--bare", origin, mirror);
+  git(f.tmp, "--git-dir", mirror, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
+  git(f.tmp, "--git-dir", mirror, "fetch", "-q", "--prune", "origin");
+  rmSync(f.worktree, { recursive: true, force: true });
+  git(f.tmp, "--git-dir", mirror, "worktree", "add", "-q", "-B", "renovate-work/x/pr-1", f.worktree, "refs/remotes/origin/renovate/dep");
+  upsertPrState(f.runDir, "acme/app", 1, { baseRef: "main" });
+  return { origin, mirror, c };
 }
 
 describe("sandbox naming and reaping", () => {
@@ -313,6 +348,63 @@ describe("cli.ts sandbox (fake boat)", () => {
     assert.equal(existsSync(join(repo, "stray.txt")), false);
     assert.equal(readFileSync(join(repo, "a.txt"), "utf8"), "one\n");
     assert.equal(readFileSync(join(repo, "b.txt"), "utf8"), "b\n");
+  });
+
+  test("the sandbox gets the real branch, origin/<base> and history back to the merge base", () => {
+    const f = setup();
+    const { origin, mirror, c } = setupMirror(f);
+    const res = up(f);
+    assert.equal(res.sync.full, true);
+    const repo = remoteRepo(f, res.sandbox);
+    // A clean worktree ships its real HEAD commit on the same branch name.
+    assert.equal(git(repo, "rev-parse", "HEAD"), c.r2);
+    assert.equal(git(repo, "symbolic-ref", "--short", "HEAD"), "renovate-work/x/pr-1");
+    assert.equal(git(repo, "rev-parse", "origin/main"), c.c4);
+    assert.equal(git(repo, "merge-base", "origin/main", "HEAD"), c.c3);
+    assert.equal(git(repo, "log", "--format=%s", "origin/main..HEAD"), "r2\nr1");
+    assert.equal(git(repo, "diff", "--name-only", "origin/main...HEAD"), "lock.txt\npackage.json");
+    assert.equal(git(repo, "remote", "get-url", "origin"), "https://github.com/acme/app.git");
+    // History stops at the merge base.
+    assert.equal(git(repo, "rev-parse", "--is-shallow-repository"), "true");
+    assert.equal(readFileSync(join(repo, ".git", "shallow"), "utf8").trim(), c.c3);
+    assert.equal(spawnSync("git", ["cat-file", "-e", c.c2], { cwd: repo }).status, 1);
+    // No temporary refs are left in the mirror.
+    assert.equal(git(f.tmp, "--git-dir", mirror, "for-each-ref", "refs/rud-sync"), "");
+
+    // Uncommitted edits: a sync commit on top of the real HEAD.
+    writeFileSync(join(f.worktree, "a.txt"), "edited\n");
+    let sync = JSON.parse(runCli(["sandbox", "sync", ...target(f)], f.env).stdout).sync;
+    assert.equal(sync.full, false);
+    assert.equal(git(repo, "rev-parse", "HEAD^"), c.r2);
+    assert.equal(readFileSync(join(repo, "a.txt"), "utf8"), "edited\n");
+
+    // The Worker commits: the sandbox gets that real commit, thin.
+    git(f.worktree, "commit", "-q", "-am", "w1");
+    const w1 = git(f.worktree, "rev-parse", "HEAD");
+    sync = JSON.parse(runCli(["sandbox", "sync", ...target(f)], f.env).stdout).sync;
+    assert.equal(sync.full, false);
+    assert.equal(git(repo, "rev-parse", "HEAD"), w1);
+    assert.equal(git(repo, "status", "--porcelain"), "");
+
+    // The base moves and the worktree is rebased onto it: still thin, still right.
+    writeFileSync(join(origin, "c.txt"), "c5\n");
+    git(origin, "add", "-A");
+    git(origin, "commit", "-q", "-m", "c5");
+    git(f.tmp, "--git-dir", mirror, "fetch", "-q", "origin");
+    git(f.worktree, "rebase", "-q", "origin/main");
+    sync = JSON.parse(runCli(["sandbox", "sync", ...target(f)], f.env).stdout).sync;
+    assert.equal(sync.full, false);
+    assert.equal(git(repo, "rev-parse", "HEAD"), git(f.worktree, "rev-parse", "HEAD"));
+    assert.equal(git(repo, "merge-base", "origin/main", "HEAD"), git(origin, "rev-parse", "main"));
+    assert.equal(readFileSync(join(repo, "c.txt"), "utf8"), "c5\n");
+
+    // The sandbox lost its repo (or the thin bundle does not fit): the next sync seeds again.
+    rmSync(join(repo, ".git"), { recursive: true, force: true });
+    writeFileSync(join(f.worktree, "a.txt"), "again\n");
+    sync = JSON.parse(runCli(["sandbox", "sync", ...target(f)], f.env).stdout).sync;
+    assert.equal(sync.full, true);
+    assert.equal(git(repo, "rev-parse", "HEAD^"), git(f.worktree, "rev-parse", "HEAD"));
+    assert.equal(git(repo, "rev-parse", "HEAD^{tree}"), sync.tree);
   });
 
   test("sync_exclude leaves paths out of the upload and still round-trips", () => {

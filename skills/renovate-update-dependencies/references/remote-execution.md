@@ -53,13 +53,18 @@ node {baseDir}/scripts/cli.ts sandbox down ...
 
 The worktree is the source of truth. Its working state (tracked files, plus
 untracked files `.gitignore` does not exclude, minus `sync_exclude`) is
-written as a git tree through a temporary index, wrapped in a commit with
-fixed metadata, and sent as a git bundle: the whole tree the first time,
-only the missing objects after that. The same tree and parent give the same
-commit SHA on both sides, so the sandbox proves it holds exactly that tree.
-The sandbox copy is a fresh repo with one synced commit per state: it has no
-`origin` remote or project history, so scripts that run
-`git merge-base origin/main` behave as in a shallow CI checkout.
+written as a git tree through a temporary index. A clean worktree is sent as
+its real HEAD commit; uncommitted changes as a commit with fixed metadata on
+top of HEAD, so the same tree and parent give the same SHA on both sides and
+the sandbox proves it holds exactly that tree.
+
+The first sync sends a git bundle with the real history of HEAD and
+`origin/<base>` back to their merge base (shallow below it); later syncs send
+only the missing objects. The sandbox repo checks out the worktree's branch
+name and has `origin/<base>` and an `origin` URL without credentials, so
+`git merge-base origin/main HEAD`, `git diff origin/main...HEAD` and
+"changed since" tooling behave as on the host. Older history and tags are
+not there.
 
 ## Lifecycle and cost
 

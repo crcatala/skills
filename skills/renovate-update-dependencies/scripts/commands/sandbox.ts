@@ -102,6 +102,12 @@ function liveRecord(t: PrTarget): SandboxRecord {
   return sb;
 }
 
+/** The PR's base branch, so the sandbox gets `origin/<base>` and history to the merge base. */
+function syncOptions(t: PrTarget): { baseRef?: string } {
+  const baseRef = readPrState(t.runDir, t.repo, t.prNumber)?.baseRef;
+  return baseRef ? { baseRef } : {};
+}
+
 function lockPath(t: PrTarget): string {
   return join(prDirPath(t.runDir, t.repo, t.prNumber), "sandbox.lock");
 }
@@ -201,7 +207,7 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
       const out = await withSandboxLock(t, async () => {
         const existing = readPrState(t.runDir, t.repo, t.prNumber)?.sandbox;
         const { record, created } = await sandboxUp(ctx, { runId, worktreeDir, execution: cfg.execution, existing });
-        const synced = await syncToSandbox(ctx, record, cfg.sync_exclude);
+        const synced = await syncToSandbox(ctx, record, cfg.sync_exclude, syncOptions(t));
         return { created, record: synced.record, sync: synced.result };
       });
       print({
@@ -221,7 +227,7 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
       const cfg = resolvedConfig(t, record.worktreeDir);
       assertRunAllowsSandbox(t, cfg);
       const ctx: SandboxContext = { client, run, ...t };
-      const res = await withSandboxLock(t, async () => syncToSandbox(ctx, liveRecord(t), cfg.sync_exclude));
+      const res = await withSandboxLock(t, async () => syncToSandbox(ctx, liveRecord(t), cfg.sync_exclude, syncOptions(t)));
       print({ sandbox: record.id, sync: res.result });
       return;
     }
@@ -236,7 +242,7 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
       const ctx: SandboxContext = { client, run, ...t };
       record = await ensureTtl(ctx, record, cfg.execution.boat.ttl_minutes);
       if (getBoolFlag(flags, "sync") !== false) {
-        record = (await withSandboxLock(t, async () => syncToSandbox(ctx, liveRecord(t), cfg.sync_exclude))).record;
+        record = (await withSandboxLock(t, async () => syncToSandbox(ctx, liveRecord(t), cfg.sync_exclude, syncOptions(t)))).record;
       }
       if (getBoolFlag(flags, "detach")) {
         const started = await boatExecDetach(client, record.id, command, { cwd });

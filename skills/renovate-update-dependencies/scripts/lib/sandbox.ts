@@ -5,18 +5,22 @@
  *
  * Sync model: the host worktree is the source of truth. Its working state
  * (tracked files plus untracked, non-ignored ones, minus `sync_exclude`) is
- * written as a git tree through a temporary index, wrapped in a commit with
- * fixed author, committer, date and message, and shipped as a git bundle
- * (only the objects the sandbox lacks after the first sync). Because the
- * commit metadata is fixed, the same tree and parent give the same commit SHA
- * on both sides, so the sandbox's `HEAD^{tree}` proves what it holds.
+ * written as a git tree through a temporary index. A clean worktree ships its
+ * real HEAD commit; uncommitted changes go as a commit on top of HEAD with
+ * fixed author, committer, date and message, so the same tree and parent give
+ * the same SHA on both sides and the sandbox's `HEAD^{tree}` proves what it
+ * holds. The first sync sends a shallow seed bundle: real history of HEAD and
+ * `origin/<base>` back to their merge base, so `git merge-base`, `git diff
+ * origin/<base>...HEAD` and "changed since" tooling behave as on the host.
+ * Later syncs send thin bundles with only the objects the sandbox lacks.
  * Sync-back reverses it: changes a command made in the sandbox (a lockfile, a
  * codemod) come back as a binary patch applied to the host worktree's files.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { hostname, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   type BoatClient,
   boatCreate,
@@ -118,24 +122,6 @@ export async function syncCommit(run: CommandRunner, worktreeDir: string, tree: 
   );
 }
 
-/** A bundle of `commit`, thin against `parent` when given. Uses a throwaway ref (bundles need one). */
-async function writeBundle(
-  run: CommandRunner,
-  worktreeDir: string,
-  commit: string,
-  parent: string | undefined,
-  file: string,
-): Promise<string> {
-  const ref = `refs/rud-sync/${randomBytes(6).toString("hex")}`;
-  await git(run, worktreeDir, ["update-ref", ref, commit]);
-  try {
-    await git(run, worktreeDir, ["bundle", "create", "-q", file, ref, ...(parent ? [`^${parent}`] : [])]);
-  } finally {
-    await git(run, worktreeDir, ["update-ref", "-d", ref]).catch(() => undefined);
-  }
-  return ref;
-}
-
 function shq(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
@@ -224,46 +210,171 @@ export async function ensureTtl(ctx: SandboxContext, record: SandboxRecord, ttlM
 
 export interface SyncResult {
   changed: boolean;
+  /** True when this sync sent a shallow seed of the history instead of a thin bundle. */
   full: boolean;
   tree: string;
   commit: string;
+  /** The worktree's real HEAD and the `origin/<base>` commit the sandbox now has. */
+  head?: string;
+  base?: string;
+  /** Commits where the seed's history stops (the sandbox repo is shallow there). */
+  shallow?: string[];
   bundleBytes?: number;
   /** Milliseconds per phase: tree (local index), bundle, upload, apply (in the sandbox). */
   ms?: { tree: number; bundle: number; upload: number; apply: number };
 }
 
-/** Makes the sandbox's ~/repo hold exactly the worktree's current state. */
+/** stdout of a git command, or undefined when it fails (a missing ref, no merge base). */
+async function gitMaybe(run: CommandRunner, cwd: string, args: string[]): Promise<string | undefined> {
+  const res = await run("git", args, { cwd, timeoutMs: 60_000 });
+  const out = res.stdout.trim();
+  return res.exitCode === 0 && out ? out : undefined;
+}
+
+async function validRef(run: CommandRunner, cwd: string, ref: string, branch = false): Promise<boolean> {
+  const res = await run("git", ["check-ref-format", ...(branch ? ["--branch", ref] : [ref])], { cwd, timeoutMs: 60_000 });
+  return res.exitCode === 0;
+}
+
+interface SyncSource {
+  tree: string;
+  head: string;
+  commit: string;
+  /** The worktree's branch (the sandbox checks out the same name), absent when detached. */
+  branch?: string;
+  baseRef?: string;
+  base?: string;
+  /** The shared repository (the bare mirror) the seed is fetched from. */
+  gitDir: string;
+  format: string;
+}
+
+/**
+ * Writes the shallow seed: the history of the sync commit and `origin/<base>`
+ * back to (and including) their merge base, fetched into a throwaway bare repo
+ * over `file://` so git computes the shallow boundary, then bundled whole.
+ * Without a base (or a merge base), only the tips go, as a depth-1 copy.
+ */
+async function writeSeedBundle(
+  run: CommandRunner,
+  src: SyncSource,
+  ns: string,
+  dir: string,
+  file: string,
+): Promise<string[]> {
+  const deepen: string[] = [];
+  const mergeBase = src.base ? await gitMaybe(run, src.gitDir, ["merge-base", src.commit, src.base]) : undefined;
+  if (mergeBase) {
+    const parents = (await git(run, src.gitDir, ["rev-list", "--parents", "-n", "1", mergeBase])).split(" ").slice(1);
+    for (const [i, p] of parents.entries()) {
+      await git(run, src.gitDir, ["update-ref", `${ns}/exclude-${i}`, p]);
+      deepen.push(`--shallow-exclude=${ns}/exclude-${i}`);
+    }
+  } else {
+    deepen.push("--depth=1");
+  }
+  const seed = join(dir, "seed.git");
+  await git(run, dir, ["init", "-q", "--bare", `--object-format=${src.format}`, seed]);
+  const specs = [`+${ns}/head:refs/rud-sync/seed/head`, ...(src.base ? [`+${ns}/base:refs/rud-sync/seed/base`] : [])];
+  await git(run, dir, ["--git-dir", seed, "fetch", "-q", "--no-tags", ...deepen, pathToFileURL(src.gitDir).href, ...specs]);
+  await git(run, dir, ["--git-dir", seed, "bundle", "create", "-q", file, "--all"]);
+  const shallowFile = join(seed, "shallow");
+  return existsSync(shallowFile) ? readFileSync(shallowFile, "utf8").split("\n").filter(Boolean) : [];
+}
+
+/**
+ * Makes the sandbox's ~/repo match the worktree: the same branch name at the
+ * same commit (the real HEAD, or a sync commit on top of it for uncommitted
+ * changes), `origin/<base>` at the mirror's commit, the history back to their
+ * merge base (shallow below it), and the working files of the worktree's tree.
+ */
 export async function syncToSandbox(
   ctx: SandboxContext,
   record: SandboxRecord,
   excludes: string[],
+  opts: { baseRef?: string; remoteUrl?: string } = {},
 ): Promise<{ record: SandboxRecord; result: SyncResult }> {
   const wt = record.worktreeDir;
   if (!existsSync(wt)) throw new Error(`worktree ${wt} no longer exists`);
   const t0 = Date.now();
   const tree = await worktreeTree(ctx.run, wt, excludes);
   const treeMs = Date.now() - t0;
-  if (record.syncedTree === tree && record.syncedCommit) {
-    return { record, result: { changed: false, full: false, tree, commit: record.syncedCommit } };
+  const head = await git(ctx.run, wt, ["rev-parse", "HEAD"]);
+  const gitDir = await git(ctx.run, wt, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  let branch = await gitMaybe(ctx.run, wt, ["symbolic-ref", "-q", "--short", "HEAD"]);
+  if (branch && !(await validRef(ctx.run, wt, branch, true))) branch = undefined;
+  // The PR's base branch, else the mirror's default branch (a bare clone's HEAD).
+  let baseRef = opts.baseRef || (await gitMaybe(ctx.run, wt, ["--git-dir", gitDir, "symbolic-ref", "-q", "--short", "HEAD"]));
+  if (baseRef && !(await validRef(ctx.run, wt, `refs/remotes/origin/${baseRef}`))) baseRef = undefined;
+  const base = baseRef ? await gitMaybe(ctx.run, wt, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${baseRef}^{commit}`]) : undefined;
+  if (record.syncedCommit && record.syncedTree === tree && record.syncedHead === head && record.syncedBase === base) {
+    return { record, result: { changed: false, full: false, tree, commit: record.syncedCommit, head, base } };
   }
-  const format = await git(ctx.run, wt, ["rev-parse", "--show-object-format"]);
-  const attempt = async (parent: string | undefined): Promise<SyncResult & { ok: boolean; detail: string }> => {
+  const headTree = await git(ctx.run, wt, ["rev-parse", "HEAD^{tree}"]);
+  const commit = tree === headTree ? head : await syncCommit(ctx.run, wt, tree, head);
+  const src: SyncSource = {
+    tree,
+    head,
+    commit,
+    branch,
+    baseRef: base ? baseRef : undefined,
+    base,
+    gitDir,
+    format: await git(ctx.run, wt, ["rev-parse", "--show-object-format"]),
+  };
+  // Commits the sandbox already holds (a sync-back commit exists only there, so it drops out).
+  const known: string[] = [];
+  for (const c of new Set([record.syncedCommit, record.syncedHead, record.syncedBase])) {
+    if (c && (await gitMaybe(ctx.run, wt, ["cat-file", "-t", c])) === "commit") known.push(c);
+  }
+  const remoteUrl = opts.remoteUrl ?? `https://github.com/${ctx.repo}.git`;
+
+  const attempt = async (seed: boolean): Promise<SyncResult & { ok: boolean; detail: string }> => {
     const tb = Date.now();
-    const commit = await syncCommit(ctx.run, wt, tree, parent);
+    const ns = `refs/rud-sync/${randomBytes(6).toString("hex")}`;
     const dir = mkdtempSync(join(tmpdir(), "rud-bundle-"));
     try {
+      await git(ctx.run, wt, ["update-ref", `${ns}/head`, commit]);
+      if (base) await git(ctx.run, wt, ["update-ref", `${ns}/base`, base]);
       const file = join(dir, "sync.bundle");
-      const ref = await writeBundle(ctx.run, wt, commit, parent, file);
-      const bytes = statSync(file).size;
+      let shallow: string[] = [];
+      let bytes = 0;
+      if (seed) {
+        shallow = await writeSeedBundle(ctx.run, src, ns, dir, file);
+        bytes = statSync(file).size;
+      } else {
+        const missing = await git(ctx.run, wt, ["rev-list", "-n", "1", commit, ...(base ? [base] : []), "--not", ...known]);
+        if (missing) {
+          const refs = [`${ns}/head`, ...(base ? [`${ns}/base`] : [])];
+          await git(ctx.run, wt, ["bundle", "create", "-q", file, ...refs, ...known.map((c) => `^${c}`)]);
+          bytes = statSync(file).size;
+        }
+      }
       const tu = Date.now();
-      await boatUpload(ctx.client, record.id, file, REMOTE_BUNDLE);
+      if (bytes > 0) await boatUpload(ctx.client, record.id, file, REMOTE_BUNDLE);
       const ta = Date.now();
+      const repoDir = `~/${REMOTE_REPO}`;
       const script = [
         "set -euo pipefail",
         `B="$HOME"/${shq(REMOTE_BUNDLE)}`,
-        `if [ ! -d ~/${REMOTE_REPO}/.git ]; then rm -rf ~/${REMOTE_REPO}; git init -q --object-format=${shq(format)} ~/${REMOTE_REPO}; fi`,
-        `cd ~/${REMOTE_REPO}`,
-        `git fetch -q "$B" ${shq(`+${ref}:refs/rud/synced`)}`,
+        `if [ ! -d ${repoDir}/.git ]; then rm -rf ${repoDir}; git init -q --object-format=${shq(src.format)} ${repoDir}; fi`,
+        `cd ${repoDir}`,
+        ...(shallow.length > 0
+          ? [`printf '%s\\n' ${shallow.map(shq).join(" ")} >> .git/shallow`, "sort -u -o .git/shallow .git/shallow"]
+          : []),
+        ...(bytes > 0
+          ? [
+              `git fetch -q --no-tags "$B" '+refs/rud-sync/*:refs/rud/incoming/*'`,
+              "git for-each-ref --format='delete %(refname)' refs/rud/incoming | git update-ref --stdin",
+            ]
+          : []),
+        `git config remote.origin.url ${shq(remoteUrl)}`,
+        `git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'`,
+        ...(base && src.baseRef ? [`git update-ref ${shq(`refs/remotes/origin/${src.baseRef}`)} ${shq(base)}`] : []),
+        `git update-ref refs/rud/synced ${shq(commit)}`,
+        ...(branch
+          ? [`git update-ref ${shq(`refs/heads/${branch}`)} ${shq(commit)}`, `git symbolic-ref HEAD ${shq(`refs/heads/${branch}`)}`]
+          : [`git update-ref --no-deref HEAD ${shq(commit)}`]),
         `git reset -q --hard ${shq(commit)}`,
         "git clean -fdq",
         'rm -f "$B"',
@@ -276,24 +387,31 @@ export async function syncToSandbox(
         ok: res.exitCode === 0 && remoteTree === tree,
         detail: res.exitCode === 0 ? `sandbox holds tree ${remoteTree}, expected ${tree}` : (res.stderr || res.stdout).trim(),
         changed: true,
-        full: !parent,
+        full: seed,
         tree,
         commit,
+        head,
+        base,
+        ...(seed ? { shallow } : {}),
         bundleBytes: bytes,
         ms: { tree: treeMs, bundle: tu - tb, upload: ta - tu, apply: done - ta },
       };
     } finally {
+      const refs = (await gitMaybe(ctx.run, wt, ["for-each-ref", "--format=%(refname)", ns]))?.split("\n") ?? [];
+      for (const ref of refs) await ctx.run("git", ["update-ref", "-d", ref], { cwd: wt, timeoutMs: 60_000 }).catch(() => undefined);
       rmSync(dir, { recursive: true, force: true });
     }
   };
-  let res = await attempt(record.syncedCommit);
-  // The sandbox lacks the parent (recreated, or a sync-back went half way): send everything.
-  if (!res.ok && record.syncedCommit) res = await attempt(undefined);
+  let res = await attempt(known.length === 0);
+  // The sandbox lacks something the thin bundle assumed (recreated, or history it never got): seed again.
+  if (!res.ok && known.length > 0) res = await attempt(true);
   if (!res.ok) throw new Error(`sync to sandbox ${record.id} failed: ${res.detail}`);
   const next: SandboxRecord = {
     ...record,
     syncedTree: res.tree,
     syncedCommit: res.commit,
+    syncedHead: head,
+    syncedBase: base,
     syncedAt: nowOf(ctx).toISOString(),
   };
   upsertPrState(ctx.runDir, ctx.repo, ctx.prNumber, { sandbox: next });

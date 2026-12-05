@@ -9,7 +9,8 @@ separately unless they carry `metadata.version` for their own breaking changes.
 ### Added
 - `renovate-update-dependencies`: optional remote execution on boat.dev (`execution.backend: "boat"`). New
   `cli.ts sandbox` helpers create a throwaway `--no-env`, `--no-snapshots` sandbox per PR from a saved
-  snapshot, sync the worktree to it as a git bundle (verified by tree hash), run commands with live output and
+  snapshot, sync the worktree to it as a git bundle (verified by tree hash; the real branch, HEAD and
+  `origin/<base>` with history back to the merge base), run commands with live output and
   the remote exit code, bring changed files back (`--sync-back`), pull proof files, and delete it. `init-run`
   checks the boat CLI and image and deletes this host's stale sandboxes; `report --finalize` deletes the run's.
   A repo's own config file can keep its commands local but never send them to boat. The Worker and Verifier

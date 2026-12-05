@@ -637,8 +637,16 @@ export interface SandboxRecord {
   worktreeDir: string;
   /** Git tree the sandbox's ~/repo holds (after the last sync or sync-back). */
   syncedTree?: string;
-  /** Deterministic sync commit of `syncedTree`; the same SHA exists on both sides. */
+  /**
+   * The sandbox's HEAD: the worktree's real HEAD commit when the worktree is
+   * clean, else a deterministic commit of `syncedTree` on top of it (the same
+   * SHA exists on both sides).
+   */
   syncedCommit?: string;
+  /** The worktree's real HEAD commit shipped with the last sync. */
+  syncedHead?: string;
+  /** The `origin/<base>` commit shipped with the last sync. */
+  syncedBase?: string;
   syncedAt?: string;
   deletedAt?: string;
   /** Why the sandbox could not be confirmed deleted. */

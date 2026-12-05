@@ -125,13 +125,25 @@ As built, git bundles rather than `git archive` + patches (`archive` applies
 
 - **Up.** A temporary index (`GIT_INDEX_FILE`: `read-tree HEAD`, `add -A`,
   `rm --cached` for `sync_exclude`, `write-tree`) gives the tree of the
-  worktree's working state without touching its index. `commit-tree` with
-  fixed author, committer, date and message gives the same commit SHA on both
-  sides for the same tree and parent. The first sync sends a full bundle; later
-  ones a thin bundle (`<new> ^<last synced>`, a few hundred bytes for a small
-  edit). The VM fetches it, `reset --hard`, `clean -fd` (ignored files such
-  as `node_modules` stay) and must answer with the expected `HEAD^{tree}`.
-  A failed thin sync retries once in full.
+  worktree's working state without touching its index. A clean worktree
+  ships its real HEAD commit; uncommitted changes go as a `commit-tree` on top
+  of HEAD with fixed author, committer, date and message, so the same tree
+  and parent give the same SHA on both sides.
+- **History.** The first sync sends a shallow seed: HEAD and
+  `origin/<base>` (the PR's `baseRef`, else the mirror's default branch) with
+  real history back to their merge base, fetched over `file://` with
+  `--shallow-exclude=<merge base's parents>` into a throwaway bare repo and
+  bundled whole; the VM appends the boundary to `.git/shallow` before
+  fetching. The VM checks out the worktree's branch name, sets
+  `origin/<base>` and an `origin` URL without credentials, so `git merge-base
+  origin/main HEAD`, `git diff origin/main...HEAD`, commit subjects and
+  "changed since" tooling see what they see on the host. Same size as a plain
+  tree (110 MB for the test repo), since history to the merge base is a few
+  commits. Later syncs send thin bundles (`<new> [<base>] ^<every commit the
+  VM holds>`, a few hundred bytes for a small edit), or nothing when the VM
+  already has the commits. The VM `reset --hard`, `clean -fd` (ignored files
+  such as `node_modules` stay) and must answer with the expected
+  `HEAD^{tree}`. A failed thin sync sends the seed again.
 - **Down.** `--sync-back` / `sandbox sync-back`: the VM commits its changes
   the same deterministic way, sends `git diff --binary`, and the helper
   applies it to the worktree's files (unstaged). Without it, the next sync
@@ -340,9 +352,12 @@ Findings:
    `/etc/profile.d/rud-base.sh`, image rebuilt, `rud-base-check` now asserts
    `CI` is unset (and checks the mise Ruby, not the system one).
 2. **No project history in the VM.** Scripts that need `git merge-base
-   origin/<base>`, `--changed`, or history behave as in a shallow checkout.
-   Phase 3 option: parent the first sync commit on the PR's real base and
-   ship `refs/remotes/origin/<base>` (costs a bigger first bundle).
+   origin/<base>`, `--changed`, or history behaved as in a shallow checkout.
+   Fixed (section 4.3): the seed now carries real history to the merge base,
+   `origin/<base>` and the branch name. Live: 110 MB seed (same as before;
+   tree 0.7 s, bundle 3.4 s, upload 15.7 s, apply 1.8 s), the VM reports the
+   real branch, HEAD and merge base, and the repo's Vitest suite passes even
+   with `CI=1` (145/145), which needed `origin/main` before.
 3. **One slow `up` (172 s)** right after the image was re-saved; the next two
    took 20-24 s, and a bare create from the image 3.8 s. Likely first-deploy
    hydration of a fresh snapshot; watch for it in Phase 3.
@@ -360,5 +375,5 @@ Findings:
   (`~/.cache` is not saved except `ms-playwright` and `deno`.)
 - Is per-PR sandbox (clean) or per-repo sandbox reused across that repo's PRs
   (faster installs) the better default? Per-PR for now.
-- Ship project history (finding 1-2 above) by default, or only per repo?
-- Answered: rsync is not needed (bundles); the reaper uses names (no labels).
+- Answered: rsync is not needed (bundles); the reaper uses names (no labels);
+  project history ships by default, back to the merge base (finding 2).
