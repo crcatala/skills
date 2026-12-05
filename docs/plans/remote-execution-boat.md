@@ -423,7 +423,13 @@ Findings:
    cannot save a name an invisible snapshot already holds (404). The image
    script now builds in `ENVIRONMENT` (default `renovate`); the old
    `renovate-base` (built in the default environment) must be removed by the
-   owner before the rebuild can take its name.
+   owner before the rebuild can take its name. Done: rebuilt in `renovate`
+   (provision 115 s, 18/18 checks), and a full check with the scoped key
+   passed (sandbox in `renovate`, inbound `boat-only` + host, `npm ci`,
+   Vitest 145/145, cleanup deleted it).
+8. **The first sandbox from a freshly saved image is slow again**: 2 min 40 s
+   from `exec` to synced (172 s after the previous re-save, 20-50 s
+   otherwise). Expect it once per image save; watch whether it recurs.
 
 ## 7. Open questions
 
