@@ -11,8 +11,10 @@ sandbox.
 
 ## Requirements
 
-- The `boat` CLI, signed in (`boat status --check`), ideally with a `ci`
-  preset API key: it can create, use and delete only the sandboxes it made.
+- The `boat` CLI, signed in (`boat status --check`) with an API key limited
+  to the boat environment the skill uses (`boat api-key create --env <id>`).
+  Starting a sandbox in an environment that has a network policy needs
+  `network.write`, which the `ci` preset lacks.
 - A saved snapshot named by `execution.boat.snapshot` (default
   `renovate-base`) with the toolchains: mise (Node, Ruby, Python versions
   picked from `.nvmrc`, `.ruby-version`, `.python-version`, `.mise.toml`),

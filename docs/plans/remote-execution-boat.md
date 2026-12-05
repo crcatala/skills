@@ -406,6 +406,17 @@ Findings:
    most of it if this matters at scale.
 4. The real `exec --kill` answers `{running:false, signaled:true}`; the fake
    now does too.
+5. **The `ci` key cannot start a sandbox in an environment with a network
+   policy** (`boat new --environment renovate` → 403 `api_key_action_forbidden`,
+   "needs network.write"), with or without `--no-env`. The `renovate`
+   environment (safe for third parties, inbound `boat-only`, outbound open)
+   needs a key with `network.write`; limit it to that environment
+   (`api-key create --env`), which also stops it reaching the owner's other
+   sandboxes (the `ci` key has `exec`, `ssh` and `host` on all of them).
+6. **`boat scp` and `boat push` run over SSH** (they need `ssh-keygen`).
+   Whether inbound `boat-only` lets them through boat's own path is untested
+   until the new key exists; if not, `--allow-from <this host>` on the
+   environment keeps inbound closed to everyone else.
 
 ## 7. Open questions
 
