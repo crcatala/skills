@@ -8,8 +8,9 @@
  * written as a git tree through a temporary index. A clean worktree ships its
  * real HEAD commit; uncommitted changes go as a commit on top of HEAD with
  * fixed author, committer, date and message, so the same tree and parent give
- * the same SHA on both sides and the sandbox's `HEAD^{tree}` proves what it
- * holds. The first sync sends a shallow seed bundle: real history of HEAD and
+ * the same SHA on both sides; the sandbox's `HEAD^{tree}` after a sync shows
+ * its tracked, non-ignored files match (ignored files such as node_modules
+ * persist there). The first sync sends a shallow seed bundle: real history of HEAD and
  * `origin/<base>` back to their merge base, so `git merge-base`, `git diff
  * origin/<base>...HEAD` and "changed since" tooling behave as on the host.
  * Later syncs send thin bundles with only the objects the sandbox lacks.
@@ -19,7 +20,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { hostname, tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   type BoatClient,
@@ -61,16 +62,28 @@ const SYNC_IDENTITY: Record<string, string> = {
   GIT_COMMITTER_DATE: "1970-01-01T00:00:00+0000",
 };
 const SYNC_MESSAGE = "rud sync";
+/** A git object id (SHA-1 or SHA-256). */
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** Six hex chars naming this host+user, so a reap never touches another machine's sandboxes. */
-export function hostTag(): string {
+export function hostTag(stateRoot?: string): string {
   let user = "";
   try {
     user = userInfo().username;
   } catch {
     // No passwd entry (some containers).
   }
-  return createHash("sha256").update(`${hostname()}\0${user}`).digest("hex").slice(0, 6);
+  // The state root too: a run under another root (a test, a scratch setup) is
+  // invisible to this one, so its sandboxes must never look reapable here.
+  return createHash("sha256")
+    .update(`${hostname()}\0${user}\0${stateRoot ? resolve(stateRoot) : ""}`)
+    .digest("hex")
+    .slice(0, 6);
+}
+
+/** The state root a run dir lives under (`<stateRoot>/runs/<runId>`). */
+export function stateRootOf(runDir: string): string {
+  return dirname(dirname(resolve(runDir)));
 }
 
 export function sandboxName(runId: string, repo: string, prNumber: number, tag = hostTag()): string {
@@ -241,7 +254,7 @@ export async function sandboxUp(
   if (retired) retireSandbox(ctx, { ...retired, replacedAt: nowOf(ctx).toISOString(), running: [], background: [] });
 
   const b = opts.execution.boat;
-  const name = sandboxName(opts.runId, ctx.repo, ctx.prNumber);
+  const name = sandboxName(opts.runId, ctx.repo, ctx.prNumber, hostTag(stateRootOf(ctx.runDir)));
   for (let attempt = 1; ; attempt += 1) {
     const created = await boatCreate(ctx.client, {
       name,
@@ -312,6 +325,8 @@ export interface SyncResult {
   base?: string;
   /** Commits where the seed's history stops (the sandbox repo is shallow there). */
   shallow?: string[];
+  /** The worktree was unchanged, but changes made in the sandbox were discarded. */
+  reset?: boolean;
   bundleBytes?: number;
   /** Milliseconds per phase: tree (local index), bundle, upload, apply (in the sandbox). */
   ms?: { tree: number; bundle: number; upload: number; apply: number };
@@ -399,12 +414,40 @@ export async function syncToSandbox(
   // The PR's base branch, else the mirror's default branch (a bare clone's HEAD).
   let baseRef = opts.baseRef || (await gitMaybe(ctx.run, wt, ["--git-dir", gitDir, "symbolic-ref", "-q", "--short", "HEAD"]));
   if (baseRef && !(await validRef(ctx.run, wt, `refs/remotes/origin/${baseRef}`))) baseRef = undefined;
-  const base = baseRef ? await gitMaybe(ctx.run, wt, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${baseRef}^{commit}`]) : undefined;
+  // No base with sync_exclude: its commits would carry the excluded files too.
+  const base =
+    baseRef && excludes.length === 0
+      ? await gitMaybe(ctx.run, wt, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${baseRef}^{commit}`])
+      : undefined;
   if (record.syncedCommit && record.syncedTree === tree && record.syncedHead === head && record.syncedBase === base) {
-    return { record, result: { changed: false, full: false, tree, commit: record.syncedCommit, head, base } };
+    // Nothing to send, but a command may have changed files in the sandbox:
+    // put them back, so what runs next is exactly the worktree's state.
+    const check = await boatExecCapture(
+      ctx.client,
+      record.id,
+      [
+        `cd ~/${REMOTE_REPO}`,
+        'if [ -n "$(git status --porcelain)" ]; then git reset -q --hard HEAD && git clean -fdq && echo RUD_RESET; fi',
+        "git rev-parse 'HEAD^{tree}'",
+      ].join("\n"),
+      { timeoutSeconds: 120 },
+    );
+    const remoteTree = check.stdout.trim().split("\n").pop() ?? "";
+    if (check.exitCode === 0 && remoteTree === tree) {
+      const reset = check.stdout.includes("RUD_RESET");
+      return { record, result: { changed: reset, full: false, tree, commit: record.syncedCommit, head, base, ...(reset ? { reset: true } : {}) } };
+    }
+    // The sandbox does not hold what the record says: send it again below.
   }
   const headTree = await git(ctx.run, wt, ["rev-parse", "HEAD^{tree}"]);
-  const commit = tree === headTree ? head : await syncCommit(ctx.run, wt, tree, head);
+  // With sync_exclude, real commits would carry the excluded files in their
+  // trees, so the sandbox gets the tree alone: one commit, no history, no base.
+  const withHistory = excludes.length === 0;
+  const commit = !withHistory
+    ? await syncCommit(ctx.run, wt, tree)
+    : tree === headTree
+      ? head
+      : await syncCommit(ctx.run, wt, tree, head);
   const src: SyncSource = {
     tree,
     head,
@@ -553,6 +596,8 @@ export async function syncBackFromSandbox(
   patchDir: string,
 ): Promise<{ record: SandboxRecord; changes: RemoteChange[]; applied: boolean; patchFile?: string; note?: string }> {
   if (!record.syncedCommit) throw new Error("sandbox has never been synced; nothing to bring back");
+  // Step 1 commits the sandbox's changes and writes the patch, but leaves HEAD
+  // alone: if the download fails, a retry still sees the same changes.
   const script = [
     "set -euo pipefail",
     `cd ~/${REMOTE_REPO}`,
@@ -562,7 +607,6 @@ export async function syncBackFromSandbox(
     `C=$(${SYNC_ENV_SH} git commit-tree --no-gpg-sign "$T" -p HEAD -m ${shq(SYNC_MESSAGE)})`,
     `git diff --binary --no-renames HEAD "$C" > "$HOME"/${shq(REMOTE_PATCH)}`,
     "git diff --name-status --no-renames HEAD \"$C\"",
-    "git reset -q \"$C\"",
     "echo \"RUD_SYNCED $T $C\"",
   ].join("\n");
   const res = await boatExecCapture(ctx.client, record.id, script, { timeoutSeconds: 300 });
@@ -571,11 +615,28 @@ export async function syncBackFromSandbox(
   const marker = res.stdout.split("\n").find((l) => l.startsWith("RUD_SYNCED "));
   if (!marker) throw new Error(`sync-back: unexpected sandbox output: ${res.stdout.slice(-400)}`);
   const [, tree, commit] = marker.split(" ");
+  // These come from the sandbox (untrusted) and reach git commands here.
+  if (!OBJECT_ID.test(tree ?? "") || !OBJECT_ID.test(commit ?? "")) {
+    throw new Error(`sync-back: the sandbox returned invalid object ids: ${marker.slice(0, 200)}`);
+  }
   const changes = parseNameStatus(res.stdout.split("\n").filter((l) => !l.startsWith("RUD_")).join("\n"));
 
   const patchFile = join(patchDir, `syncback-${Date.now()}.patch`);
   await boatDownload(ctx.client, record.id, REMOTE_PATCH, patchFile);
-  // The sandbox now holds (tree, commit) whatever happens locally.
+  // A symlink or submodule entry could point the worktree at files outside it.
+  const links = readFileSync(patchFile, "latin1").match(/^(?:new file mode|new mode|deleted file mode|old mode) (?:120000|160000)$/m);
+  if (links) {
+    return {
+      record,
+      changes,
+      applied: false,
+      patchFile,
+      note: `refused: the sandbox's changes add or change a symlink or submodule (${links[0]}); nothing was applied. Inspect ${patchFile}`,
+    };
+  }
+  // Step 2, only now: the sandbox's HEAD moves to the commit the host has the patch for.
+  const moved = await boatExecCapture(ctx.client, record.id, `cd ~/${REMOTE_REPO} && git reset -q ${shq(commit)}`, { timeoutSeconds: 60 });
+  if (moved.exitCode !== 0) throw new Error(`sync-back: could not update the sandbox: ${(moved.stderr || moved.stdout).trim()}`);
   let next: SandboxRecord = { ...record, syncedTree: tree, syncedCommit: commit, syncedAt: nowOf(ctx).toISOString() };
   saveSandbox(ctx, next);
 
@@ -601,7 +662,7 @@ export async function syncBackFromSandbox(
   return { record: next, changes, applied: true, ...(note ? { note } : {}) };
 }
 
-const PULL_NAME = /^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$/;
+export const PULL_NAME = /^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$/;
 
 /**
  * Copies several sandbox files into `destDir` with one transfer: the sandbox
@@ -638,15 +699,14 @@ export async function pullFiles(
     const local = join(dir, "pull.tgz");
     await boatDownload(ctx.client, record.id, archive, local);
     await boatExecCapture(ctx.client, record.id, `rm -f ~/${shq(archive)}`, { timeoutSeconds: 60 }).catch(() => undefined);
-    // Every entry must be a regular file (`-` in the long listing) with an expected name, nothing else.
-    const listing = await ctx.run("tar", ["-tvzf", local], { cwd: dir, timeoutMs: 60_000 });
+    // Exactly the expected names (portable `tar -t`, GNU and bsdtar alike);
+    // each must unpack as a regular file, checked with lstat below.
+    const listing = await ctx.run("tar", ["-tzf", local], { cwd: dir, timeoutMs: 60_000 });
     if (listing.exitCode !== 0) throw new Error(`pulled archive is unreadable: ${listing.stderr.trim()}`);
-    const entries = listing.stdout.split("\n").filter(Boolean);
+    const entries = listing.stdout.split("\n").filter(Boolean).map((e) => e.replace(/^\.\//, ""));
     const expected = new Set(names);
-    if (entries.length !== names.length) throw new Error(`pulled archive has ${entries.length} entries, expected ${names.length}`);
-    for (const line of entries) {
-      const entryName = line.split(/\s+/).slice(5).join(" ");
-      if (!line.startsWith("-") || !expected.delete(entryName)) throw new Error(`unexpected entry in pulled archive: ${line}`);
+    if (entries.length !== names.length || !entries.every((e) => expected.delete(e))) {
+      throw new Error(`pulled archive does not hold exactly the expected files: ${entries.slice(0, 10).join(", ")}`);
     }
     const out = join(dir, "out");
     mkdirSync(out);
@@ -719,7 +779,7 @@ export function reapCandidates(
   sandboxes: BoatSandboxInfo[],
   opts: { stateRoot: string; runId?: string; now: Date; idleMs: number; tag?: string },
 ): ReapEntry[] {
-  const tag = opts.tag ?? hostTag();
+  const tag = opts.tag ?? hostTag(opts.stateRoot);
   const out: ReapEntry[] = [];
   for (const sb of sandboxes) {
     const parsed = parseSandboxName(sb.name);
@@ -792,7 +852,9 @@ export async function reapRunSandboxes(
     else failed.push({ id: sb.id, error: next.deleteError ?? "unknown" });
   }
   if (meta) {
-    const named = reapCandidates(await boatList(client), { stateRoot, runId: meta.runId, now: new Date(), idleMs: 0 });
+    // The run's own root (names carry its tag), whatever root the caller uses.
+    const root = existsSync(runDirPath(stateRoot, meta.runId)) ? stateRoot : stateRootOf(runDir);
+    const named = reapCandidates(await boatList(client), { stateRoot: root, runId: meta.runId, now: new Date(), idleMs: 0 });
     for (const e of named) {
       if (seen.has(e.id)) continue;
       try {
@@ -802,6 +864,15 @@ export async function reapRunSandboxes(
         failed.push({ id: e.id, error: (err as Error).message });
       }
     }
+  }
+  // A replaced sandbox the sweep deleted: its history entry says so now.
+  const at = new Date().toISOString();
+  for (const st of listPrStates(runDir)) {
+    const history = st.sandboxHistory ?? [];
+    if (!history.some((h) => deleted.includes(h.id) && !h.deletedAt)) continue;
+    upsertPrState(runDir, st.repo, st.prNumber, {
+      sandboxHistory: history.map((h) => (deleted.includes(h.id) && !h.deletedAt ? { ...h, deletedAt: at, deleteError: undefined } : h)),
+    });
   }
   return { deleted, failed };
 }
@@ -818,15 +889,17 @@ export const BOAT_HOURLY_USD: Record<BoatSandboxType, number> = { small: 0.018, 
 export function sandboxUsage(record: SandboxRecord, now = new Date()): { minutes: number; costUsd: number; live: boolean } {
   const start = Date.parse(record.createdAt);
   const deadline = Date.parse(record.expiresAt);
-  const end = record.deletedAt
-    ? Date.parse(record.deletedAt)
+  // A replaced sandbox stopped counting when it was replaced (deleted, or already gone).
+  const stopped = record.deletedAt ?? record.replacedAt;
+  const end = stopped
+    ? Date.parse(stopped)
     : Math.min(now.getTime(), Number.isFinite(deadline) ? deadline : now.getTime());
   const ms = Number.isFinite(start) && end > start ? end - start : 0;
   const minutes = ms / 60_000;
   return {
     minutes,
     costUsd: (minutes / 60) * (BOAT_HOURLY_USD[record.type] ?? BOAT_HOURLY_USD.default),
-    live: !record.deletedAt && Number.isFinite(deadline) && deadline > now.getTime(),
+    live: !stopped && Number.isFinite(deadline) && deadline > now.getTime(),
   };
 }
 
@@ -919,6 +992,16 @@ export async function boatReadiness(client: BoatClient, execution: ExecutionConf
   return done(ready ? undefined : snapDetail);
 }
 
-export function configUsesBoat(cfg: { execution: ExecutionConfig; repos: Record<string, { execution?: { backend?: string } }> }): boolean {
+/**
+ * Whether a run would use boat: for its repos when they are known (an entry
+ * for another repo must not make a local run need boat), else for any repo.
+ */
+export function configUsesBoat(
+  cfg: { execution: ExecutionConfig; repos: Record<string, { execution?: { backend?: string } }> },
+  runRepos?: string[],
+): boolean {
+  if (runRepos && runRepos.length > 0) {
+    return runRepos.some((r) => (cfg.repos[r]?.execution?.backend ?? cfg.execution.backend) === "boat");
+  }
   return cfg.execution.backend === "boat" || Object.values(cfg.repos).some((r) => r.execution?.backend === "boat");
 }

@@ -7,7 +7,7 @@ import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { NO_HOST_ENV } from "./host-env.ts";
 import { createDefaultConfig, loadConfig } from "../scripts/lib/config.ts";
-import { hostTag, parseSandboxName, reapCandidates, sandboxName } from "../scripts/lib/sandbox.ts";
+import { configUsesBoat, hostTag, parseSandboxName, reapCandidates, sandboxName, sandboxUsage, stateRootOf } from "../scripts/lib/sandbox.ts";
 import { initRun, readEvents, readPrState, sandboxCommandLabel, upsertPrState } from "../scripts/lib/state.ts";
 import { buildPrViewExtras } from "../scripts/commands/report.ts";
 import type { HarnessSpec } from "../scripts/lib/harnesses.ts";
@@ -233,6 +233,38 @@ describe("execution config", () => {
   });
 });
 
+describe("sandbox accounting and scope", () => {
+  test("a replaced sandbox stops counting time when it is replaced", () => {
+    const now = new Date("2026-12-05T12:00:00Z");
+    const base: SandboxRecord = {
+      provider: "boat",
+      id: "bx_a",
+      name: "rud-x",
+      snapshot: "renovate-base",
+      type: "default",
+      createdAt: "2026-12-05T11:00:00Z",
+      expiresAt: "2026-12-05T13:00:00Z",
+      worktreeDir: "/w",
+    };
+    assert.equal(sandboxUsage(base, now).live, true);
+    assert.equal(Math.round(sandboxUsage(base, now).minutes), 60);
+    const replaced = sandboxUsage({ ...base, replacedAt: "2026-12-05T11:10:00Z", replacedReason: "gone" }, now);
+    assert.equal(replaced.live, false);
+    assert.equal(Math.round(replaced.minutes), 10);
+  });
+
+  test("a run needs boat only for its own repos", () => {
+    const cfg = createDefaultConfig();
+    cfg.repos = { "acme/boaty": { execution: { backend: "boat" } } } as typeof cfg.repos;
+    assert.equal(configUsesBoat(cfg, ["acme/app"]), false);
+    assert.equal(configUsesBoat(cfg, ["acme/app", "acme/boaty"]), true);
+    assert.equal(configUsesBoat(cfg), true);
+    cfg.execution.backend = "boat";
+    cfg.repos = { "acme/app": { execution: { backend: "local" } } } as typeof cfg.repos;
+    assert.equal(configUsesBoat(cfg, ["acme/app"]), false);
+  });
+});
+
 describe("verifier isolation with remote execution", () => {
   test("a boat PR's verifier runs guarded (it needs the network), or refuses under required", async () => {
     const spec = { harness: "codex", model: "m" } as unknown as HarnessSpec;
@@ -271,7 +303,7 @@ describe("cli.ts sandbox (fake boat)", () => {
     assert.equal(created.type, "default");
     // Inbound closed to all but this host (boat scp needs SSH from here).
     assert.equal(created.allowFrom, "me");
-    assert.ok(String(created.name).startsWith(`rud-${f.runId}-${hostTag()}-acme-app-1`));
+    assert.ok(String(created.name).startsWith(`rud-${f.runId}-${hostTag(stateRootOf(f.runDir))}-acme-app-1`));
 
     const rec = record(f);
     assert.equal(rec.id, res.sandbox);
@@ -621,6 +653,80 @@ describe("cli.ts sandbox (fake boat)", () => {
     assert.equal(created.allowFrom, undefined);
   });
 
+  test("a sync with nothing to send still discards files changed only in the sandbox", () => {
+    const f = setup();
+    const { sandbox } = up(f);
+    assert.equal(runCli(["sandbox", "exec", ...target(f), "--", "echo X >> a.txt && echo stray > stray.txt"], f.env).status, 0);
+    // The host is unchanged; the next command must still see the worktree's files.
+    const cat = runCli(["sandbox", "exec", ...target(f), "--", "cat a.txt; ls stray.txt 2>/dev/null || echo no-stray"], f.env);
+    assert.equal(cat.stdout, "one\nno-stray\n", cat.stderr);
+    assert.match(cat.stderr, /discarded files changed only in the sandbox/);
+    // Nothing to discard: no note, no change.
+    const again = JSON.parse(runCli(["sandbox", "sync", ...target(f)], f.env).stdout).sync;
+    assert.equal(again.changed, false);
+    assert.equal(git(remoteRepo(f, sandbox), "status", "--porcelain"), "");
+  });
+
+  test("sync-back keeps the changes retryable when the download fails, and exec fails when nothing applies", () => {
+    const f = setup();
+    const { sandbox } = up(f);
+    runCli(["sandbox", "exec", ...target(f), "--", "echo gen > gen.txt"], f.env);
+    const failed = runCli(["sandbox", "sync-back", ...target(f)], { ...f.env, FAKE_BOAT_FAIL_DOWNLOAD: "1" });
+    assert.notEqual(failed.status, 0);
+    assert.equal(existsSync(join(f.worktree, "gen.txt")), false);
+    // The sandbox did not move on: a retry brings the change back.
+    const retry = runCli(["sandbox", "sync-back", ...target(f)], f.env);
+    assert.equal(retry.status, 0, retry.stderr + retry.stdout);
+    assert.deepEqual(JSON.parse(retry.stdout).changes.map((c: { path: string }) => c.path), ["gen.txt"]);
+    assert.equal(readFileSync(join(f.worktree, "gen.txt"), "utf8"), "gen\n");
+
+    // The command passes but its change cannot be applied (the worktree moved on): exec fails.
+    writeFileSync(join(f.worktree, "a.txt"), "host edit\n");
+    const conflict = runCli(["sandbox", "exec", ...target(f), "--no-sync", "--sync-back", "--", "echo sandbox edit > a.txt"], f.env);
+    assert.equal(conflict.status, 1, conflict.stderr);
+    assert.match(conflict.stderr, /NOT applied 1 changed file\(s\)/);
+    assert.equal(readFileSync(join(f.worktree, "a.txt"), "utf8"), "host edit\n");
+    assert.ok(sandbox);
+  });
+
+  test("sync-back refuses symlinks from the sandbox", () => {
+    const f = setup();
+    up(f);
+    const res = runCli(["sandbox", "exec", ...target(f), "--sync-back", "--", "ln -s /etc/hostname evil-link"], f.env);
+    assert.equal(res.status, 1, res.stderr);
+    assert.match(res.stderr, /refused: the sandbox's changes add or change a symlink or submodule/);
+    assert.equal(existsSync(join(f.worktree, "evil-link")), false);
+  });
+
+  test("with sync_exclude the sandbox gets the filtered tree alone, never history holding the excluded files", () => {
+    const f = setup({ config: { execution: { backend: "boat" }, repos: { "acme/app": { execution: { sync_exclude: ["lock.txt"] } } } } });
+    setupMirror(f);
+    const excludedBlob = git(f.worktree, "rev-parse", "HEAD:lock.txt");
+    const res = up(f);
+    const repo = remoteRepo(f, res.sandbox);
+    assert.equal(existsSync(join(repo, "lock.txt")), false);
+    assert.notEqual(spawnSync("git", ["cat-file", "-e", excludedBlob], { cwd: repo }).status, 0);
+    assert.equal(git(repo, "rev-list", "--count", "--all"), "1");
+    assert.equal(spawnSync("git", ["rev-parse", "--verify", "-q", "origin/main"], { cwd: repo }).status, 1);
+    assert.equal(readFileSync(join(repo, "package.json"), "utf8"), '{"name":"x","dependencies":{"dep":"2"}}\n');
+  });
+
+  test("a boat start that fails after creating a sandbox deletes it", () => {
+    const f = setup({ boatEnv: { FAKE_BOAT_FAIL_AFTER_CREATE: "1", RUD_BOAT_POLL_MS: "5" } });
+    const res = runCli(["sandbox", "up", ...target(f), "--worktree", f.worktree], f.env);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /sandbox failed to start/);
+    assert.deepEqual(boatState(f).sandboxes, {});
+  });
+
+  test("single-file pull validates --name instead of trimming it", () => {
+    const f = setup();
+    up(f);
+    runCli(["sandbox", "exec", ...target(f), "--", "echo png > shot.png"], f.env);
+    assert.equal(runCli(["sandbox", "pull", ...target(f), "--from", "shot.png", "--name", "../x.png"], f.env).status, 2);
+    assert.equal(runCli(["sandbox", "pull", ...target(f), "--from", "shot.png", "--name", "sub/x.png"], f.env).status, 2);
+  });
+
   test("a sandbox on a host that corrupts data is deleted and replaced, and stays in the report", () => {
     const f = setup({ boatEnv: { FAKE_BOAT_CORRUPT: "1", RUD_BOAT_POLL_MS: "5" } });
     const res = up(f);
@@ -733,8 +839,13 @@ describe("cli.ts sandbox (fake boat)", () => {
     writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ execution: { backend: "boat" } }));
 
     mkdirSync(boatDir, { recursive: true });
-    const stale = sandboxName("20200101-000000-abcdef", "acme/app", 9);
-    const otherHost = sandboxName("20200101-000000-abcdef", "acme/app", 9, hostTag() === "000000" ? "111111" : "000000");
+    // Names carry a tag of this host, user and state root.
+    const root = join(tmp, "state", "renovate-update-dependencies");
+    const stale = sandboxName("20200101-000000-abcdef", "acme/app", 9, hostTag(root));
+    const otherHost = sandboxName("20200101-000000-abcdef", "acme/app", 9, hostTag(root) === "000000" ? "111111" : "000000");
+    // A run under another state root on this machine (tests, a scratch setup) is not this root's to reap.
+    const otherRoot = sandboxName("20200101-000000-abcdef", "acme/app", 9, hostTag(join(tmp, "elsewhere")));
+    assert.notEqual(hostTag(join(tmp, "elsewhere")), hostTag(root));
     const recent = new Date().toISOString();
     writeFileSync(
       join(boatDir, "state.json"),
@@ -743,6 +854,7 @@ describe("cli.ts sandbox (fake boat)", () => {
         sandboxes: {
           bx_stale: { id: "bx_stale", name: stale, state: "ready", createdAt: recent },
           bx_other: { id: "bx_other", name: otherHost, state: "ready", createdAt: recent },
+          bx_root: { id: "bx_root", name: otherRoot, state: "ready", createdAt: recent },
           bx_user: { id: "bx_user", name: "my-own-box", state: "ready", createdAt: recent },
         },
       }),
@@ -751,7 +863,7 @@ describe("cli.ts sandbox (fake boat)", () => {
     assert.equal(ok.status, 0, ok.stderr + ok.stdout);
     const out = JSON.parse(ok.stdout) as { sandboxes: { reaped: Array<{ id: string; deleted: boolean; reason: string }> } };
     assert.deepEqual(out.sandboxes.reaped.map((r) => [r.id, r.deleted, r.reason]), [["bx_stale", true, "run not found on this host"]]);
-    assert.deepEqual(Object.keys(boatState({ boatDir } as Fixture).sandboxes).sort(), ["bx_other", "bx_user"]);
+    assert.deepEqual(Object.keys(boatState({ boatDir } as Fixture).sandboxes).sort(), ["bx_other", "bx_root", "bx_user"]);
 
     // plan-only never touches boat.
     const plan = runCli(["init-run", "--plan-only", "--repos", "acme/app", "--skip-preflight"], { ...env, FAKE_BOAT_SIGNED_OUT: "1" });

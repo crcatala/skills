@@ -130,8 +130,13 @@ The worktree is the source of truth. Its working state (tracked files, plus
 untracked files `.gitignore` does not exclude, minus `sync_exclude`) is
 written as a git tree through a temporary index. A clean worktree is sent as
 its real HEAD commit; uncommitted changes as a commit with fixed metadata on
-top of HEAD, so the same tree and parent give the same SHA on both sides and
-the sandbox proves it holds exactly that tree.
+top of HEAD, so the same tree and parent give the same SHA on both sides.
+After each sync the sandbox must report that tree for its checkout: tracked
+and non-ignored files match the worktree at that moment. Ignored files
+(`node_modules`, build output) are not synced and persist in the sandbox
+between commands, between the Worker and the Verifier, as they would in a
+local worktree. A sync with nothing to send still discards files a command
+changed only in the sandbox.
 
 The first sync sends a git bundle with the real history of HEAD and
 `origin/<base>` back to their merge base (shallow below it); later syncs send
@@ -139,7 +144,9 @@ only the missing objects. The sandbox repo checks out the worktree's branch
 name and has `origin/<base>` and an `origin` URL without credentials, so
 `git merge-base origin/main HEAD`, `git diff origin/main...HEAD` and
 "changed since" tooling behave as on the host. Older history and tags are
-not there.
+not there. With `sync_exclude`, real commits would carry the excluded files,
+so the sandbox gets the filtered tree as a single commit: no history, no
+`origin/<base>`.
 
 ## Lifecycle and cost
 

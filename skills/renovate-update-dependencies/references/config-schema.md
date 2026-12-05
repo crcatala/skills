@@ -207,7 +207,8 @@ throwaway boat.dev sandbox per PR through `cli.ts sandbox`; see
   address (`boat scp` runs over SSH, so the host needs a way in); `environment`
   leaves it to the environment. `this-host` needs a key with `network.write`.
 - Per repo: `execution.backend` and `execution.sync_exclude` (git pathspecs
-  left out of the upload). A repo's own `.renovate-update-dependencies.json`
+  left out of the upload; such a repo's sandbox gets no git history, since
+  real commits would carry the excluded files). A repo's own `.renovate-update-dependencies.json`
   may set `backend: "local"` but never `"boat"`: sending a repo's code to
   boat is the operator's call.
 

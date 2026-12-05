@@ -48,7 +48,17 @@ decode() {
     });
     rl.on("close", () => process.exit(code));'
 }
-rx() { local id="$1"; shift; boat exec "$id" --timeout 0 -- bash -lc "$1" | decode; }
+rx() { local id="$1"; shift; boat exec "$id" --timeout 0 --json -- bash -lc "$1" | decode; }
+
+# A check run passes only with exit 0, no failed check, the browser check, and
+# at least MIN_CHECKS passing ones (empty or cut-off output must not pass).
+MIN_CHECKS="${MIN_CHECKS:-15}"
+checks_pass() { # checks_pass <rc> <jsonl file>
+  [ "$1" -eq 0 ] || return 1
+  ! grep -q '"ok":false' "$2" || return 1
+  grep -q '"tool":"browser","ok":true' "$2" || return 1
+  [ "$(grep -c '"ok":true' "$2")" -ge "$MIN_CHECKS" ]
+}
 
 new_sandbox() { # new_sandbox <outfile> <boat new args...>; prints id
   local out="$1"; shift
@@ -98,8 +108,9 @@ if [ "${VERIFY_ONLY:-}" != "1" ]; then
   [ $rc -eq 0 ] && grep -q PROVISION_OK "$LOG" || { log "provision failed; tail:"; tail -40 "$LOG" >&2; exit 1; }
 
   rx "$BUILDER" 'rud-base-check' > "$OUT_DIR/builder-check.jsonl" 2>>"$LOG"
-  log "builder check: $(grep -c '"ok":true' "$OUT_DIR/builder-check.jsonl") ok, $(grep -c '"ok":false' "$OUT_DIR/builder-check.jsonl") failed"
-  grep -q '"ok":false' "$OUT_DIR/builder-check.jsonl" && { cat "$OUT_DIR/builder-check.jsonl" >&2; log "not saving an image with failed checks"; exit 1; }
+  rc=$?
+  log "builder check (exit $rc): $(grep -c '"ok":true' "$OUT_DIR/builder-check.jsonl") ok, $(grep -c '"ok":false' "$OUT_DIR/builder-check.jsonl") failed"
+  checks_pass "$rc" "$OUT_DIR/builder-check.jsonl" || { cat "$OUT_DIR/builder-check.jsonl" >&2; log "not saving an image whose checks did not all pass"; exit 1; }
 
   # --- 3. Save -----------------------------------------------------------------
   t=$(date +%s.%N)
@@ -129,6 +140,7 @@ VERIFIER="$(new_sandbox "$OUT_DIR/verifier.jsonl" --from "$NAME" --type default 
 log "verifier $VERIFIER from $NAME ready in $(elapsed "$t")s"
 t=$(date +%s.%N)
 rx "$VERIFIER" 'cat ~/.rud-base.json; rud-base-check' > "$OUT_DIR/verify-check.jsonl" 2>>"$LOG"
-log "verify check ($(elapsed "$t")s): $(grep -c '"ok":true' "$OUT_DIR/verify-check.jsonl") ok, $(grep -c '"ok":false' "$OUT_DIR/verify-check.jsonl") failed"
+rc=$?
+log "verify check ($(elapsed "$t")s, exit $rc): $(grep -c '"ok":true' "$OUT_DIR/verify-check.jsonl") ok, $(grep -c '"ok":false' "$OUT_DIR/verify-check.jsonl") failed"
 cat "$OUT_DIR/verify-check.jsonl" >&2
-! grep -q '"ok":false' "$OUT_DIR/verify-check.jsonl"
+checks_pass "$rc" "$OUT_DIR/verify-check.jsonl"

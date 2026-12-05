@@ -429,7 +429,7 @@ async function cliInitRun(argv: string[]): Promise<void> {
 
   // Remote execution: the boat CLI must be signed in and the image saved, or
   // the first `sandbox up` would fail mid-run.
-  const usesBoat = !planOnly && configUsesBoat(cfg);
+  const usesBoat = !planOnly && configUsesBoat(cfg, effectiveRepos);
   const boat = usesBoat ? defaultBoatClient() : undefined;
   if (boat) {
     const ready = await boatReadiness(boat, cfg.execution);

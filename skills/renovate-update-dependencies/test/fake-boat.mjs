@@ -5,7 +5,8 @@
 // scripts/lib/boat.ts). Every call is appended to $FAKE_BOAT_DIR/calls.log.
 //
 // Knobs (environment): FAKE_BOAT_SIGNED_OUT=1, FAKE_BOAT_NO_SNAPSHOT=1,
-// FAKE_BOAT_FAIL_NEW=1, FAKE_BOAT_UNDELETABLE=1, FAKE_BOAT_ENVS=<JSON list of
+// FAKE_BOAT_FAIL_NEW=1, FAKE_BOAT_FAIL_AFTER_CREATE=1 (created, then an error),
+// FAKE_BOAT_UNDELETABLE=1, FAKE_BOAT_FAIL_DOWNLOAD=1 (scp from a sandbox fails), FAKE_BOAT_ENVS=<JSON list of
 // {name, isDefault, safeForThirdParties}> (the environments the key can see),
 // FAKE_BOAT_CORRUPT=<n,m> (the n-th, m-th created sandboxes return a different
 // sha256 on every read, like a host with bad memory).
@@ -92,6 +93,7 @@ switch (cmd) {
     mkdirSync(homeOf(id), { recursive: true });
     save(s);
     out({ event: "created", id, ttlSeconds: ttl });
+    if (process.env.FAKE_BOAT_FAIL_AFTER_CREATE === "1") fail("start_failed", "sandbox failed to start", 500);
     out({ event: "state", id, state: "ready" });
     out({ event: "ready", id, state: "ready", archiveAfter: s.sandboxes[id].archiveAfter });
     break;
@@ -133,6 +135,7 @@ switch (cmd) {
     const from = r ? r.path : src;
     const to = d ? d.path : dst;
     if ((r && !sb(r.id)) || (d && !sb(d.id))) fail("not_found", "no such sandbox", 404);
+    if (r && process.env.FAKE_BOAT_FAIL_DOWNLOAD === "1") fail("scp_failed", "connection reset");
     if (!existsSync(from)) fail("scp_failed", `no such file: ${src}`);
     if (!existsSync(dirname(to))) fail("scp_failed", `no such directory for ${dst}`);
     copyFileSync(from, to);

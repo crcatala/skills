@@ -16,6 +16,7 @@ import { LEASE_IDLE_MS } from "../lib/leases.ts";
 import {
   boatReadiness,
   ensureTtl,
+  PULL_NAME,
   pullFiles,
   REMOTE_REPO,
   reapSandboxes,
@@ -175,6 +176,9 @@ function recordCommands(
   });
 }
 
+/** How often a running `exec` checks the auto-stop deadline (it extends below 20 minutes left). */
+const KEEPALIVE_MS = 5 * 60_000;
+
 function lockPath(t: PrTarget): string {
   return join(prDirPath(t.runDir, t.repo, t.prNumber), "sandbox.lock");
 }
@@ -306,7 +310,9 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
       const script = remoteGuardPrefix(cfg.policy.ignore_scripts) + command;
       // A sandbox made just now has no copy yet, --no-sync or not.
       if (created || getBoolFlag(flags, "sync") !== false) {
-        record = (await withSandboxLock(t, async () => syncToSandbox(ctx, liveRecord(t), cfg.sync_exclude, syncOptions(t)))).record;
+        const synced = await withSandboxLock(t, async () => syncToSandbox(ctx, liveRecord(t), cfg.sync_exclude, syncOptions(t)));
+        record = synced.record;
+        if (synced.result.reset) process.stderr.write(`[sandbox ${record.id}] discarded files changed only in the sandbox\n`);
       }
       if (getBoolFlag(flags, "detach")) {
         const started = await boatExecDetach(client, record.id, script, { cwd });
@@ -329,6 +335,12 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
       const notRunning = (sb: SandboxRecord) => (sb.running ?? []).filter((r) => r.startedAt !== entry.startedAt || r.command !== entry.command);
       await recordCommands(t, record.id, (sb) => ({ running: [...(sb.running ?? []), entry] }));
       let res: Awaited<ReturnType<typeof boatExecStream>>;
+      // A long command must not outlive the auto-stop deadline: keep pushing it out while it runs.
+      const keepAlive = setInterval(() => {
+        const sb = readPrState(t.runDir, t.repo, t.prNumber)?.sandbox;
+        if (sb && sb.id === record.id && !sb.deletedAt) ensureTtl(ctx, sb, cfg.execution.boat.ttl_minutes).catch(() => undefined);
+      }, KEEPALIVE_MS);
+      keepAlive.unref();
       try {
         res = await boatExecStream(client, record.id, script, {
           cwd,
@@ -338,12 +350,15 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
       } catch (err) {
         await recordCommands(t, record.id, (sb) => ({ running: notRunning(sb) })).catch(() => undefined);
         throw err;
+      } finally {
+        clearInterval(keepAlive);
       }
       await recordCommands(t, record.id, (sb) => ({
         running: notRunning(sb),
         lastCommand: { ...entry, exitCode: res.exitCode, durationMs: Date.now() - startedAt },
       }));
       const secs = ((Date.now() - startedAt) / 1000).toFixed(1);
+      let syncBackFailed = false;
       let trailer = `[sandbox ${record.id}] exit ${res.exitCode} in ${secs}s`;
       if (getBoolFlag(flags, "sync-back")) {
         const back = await withSandboxLock(t, async () =>
@@ -353,6 +368,8 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
           ? `; ${back.applied ? "applied" : "NOT applied"} ${back.changes.length} changed file(s) to the worktree: ${back.changes.map((c) => c.path).join(", ")}`
           : "; no files changed";
         if (back.note) trailer += ` (${back.note})`;
+        // The command's changes did not reach the worktree: that is a failure even if the command passed.
+        if (!back.applied && res.exitCode === 0) syncBackFailed = true;
       } else {
         const changes = await remoteChanges(ctx, record).catch(() => []);
         if (changes.length) {
@@ -363,7 +380,7 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
         }
       }
       process.stderr.write(`${trailer}\n`);
-      process.exitCode = res.exitCode;
+      process.exitCode = syncBackFailed ? 1 : res.exitCode;
       return;
     }
 
@@ -409,8 +426,8 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
       const proofDir = join(prDirPath(t.runDir, t.repo, t.prNumber), "proof");
       mkdirSync(proofDir, { recursive: true });
       if (remotes.length === 1) {
-        const name = basename(getStringFlag(flags, "name") ?? remotes[0]);
-        if (!name || name.startsWith(".")) throw new UsageError("--name must be a plain file name");
+        const name = getStringFlag(flags, "name") ?? basename(remotes[0]);
+        if (!PULL_NAME.test(name)) throw new UsageError(`--name must be a plain file name (letters, digits, . _ @ + -): ${name}`);
         const local = join(proofDir, name);
         await boatDownload(client, record.id, remotes[0], local);
         print({ sandbox: record.id, from: remotes[0], file: local });

@@ -38,10 +38,13 @@ export interface BoatError {
 export class BoatCommandError extends Error {
   readonly code?: string;
   readonly status?: number;
-  constructor(action: string, err: BoatError) {
+  /** Everything the command printed before failing (e.g. a `created` event). */
+  readonly events: Record<string, unknown>[];
+  constructor(action: string, err: BoatError, events: Record<string, unknown>[] = []) {
     super(`boat ${action} failed${err.code ? ` (${err.code})` : ""}: ${err.error}`);
     this.code = err.code;
     this.status = err.status;
+    this.events = events;
   }
 }
 
@@ -80,7 +83,7 @@ async function boatJson(
   const res = await client.run(client.bin, [...args, "--json"], { env: BOAT_ENV, timeoutMs });
   const objs = parseJsonLines(res.stdout);
   const err = errorOf(objs) ?? errorOf(parseJsonLines(res.stderr));
-  if (err) throw new BoatCommandError(action, err);
+  if (err) throw new BoatCommandError(action, err, objs);
   // `exec` exits with the remote command's code; its JSON result says so.
   if (options.resultCarriesExit && objs.some((o) => typeof o.exitCode === "number")) return objs;
   if (res.exitCode !== 0) {
@@ -161,6 +164,9 @@ export async function boatCreate(
   try {
     objs = await boatJson(client, "new", args, 300_000);
   } catch (err) {
+    // Created, then failed (e.g. never became ready): delete it rather than leave it billing unrecorded.
+    const leaked = err instanceof BoatCommandError ? err.events.find((o) => typeof o.id === "string")?.id : undefined;
+    if (typeof leaked === "string") await boatDelete(client, leaked).catch(() => undefined);
     // Only a real start shows this; preflight cannot read a key's actions.
     if (err instanceof BoatCommandError && err.code === "api_key_action_forbidden" && /network/i.test(err.message)) {
       throw new Error(
