@@ -1,6 +1,6 @@
 # Design Plan: remote execution on boat.dev for `renovate-update-dependencies`
 
-> **Status:** Phase 0 (spike) passed on one web repo (section 6). Phase 1 next. December 2026.
+> **Status:** Phase 0 (spike) and Phase 1 (`renovate-base` image) done (section 6). Phase 2 (helpers) next. December 2026.
 > **Target skill:** `skills/renovate-update-dependencies/` (optional backend; `local` stays the default)
 > **Lifecycle note:** Temporary design plan. When the backend ships, condense
 > the lasting choices into `docs/decisions/renovate-update-dependencies.md`,
@@ -184,7 +184,7 @@ The Verifier re-runs commands through the same PR sandbox after a fresh
 | Phase | Work | Exit criterion |
 | --- | --- | --- |
 | 0. Spike | `docs/plans/remote-execution-spike.sh` by hand on one real Renovate PR of a web repo: create, sync, strict install, tests, dev server, agent-browser screenshot, pull, delete | Works end to end; latency per `exec`, install time and cost recorded in section 6; snapshot cache behavior known |
-| 1. Base snapshot | `renovate-base`: mise, corepack pnpm/yarn, agent-browser + Chromium, common build deps | `boat new --from renovate-base` ready and tools on PATH |
+| 1. Base snapshot | `renovate-base`: mise, corepack pnpm/yarn, agent-browser + Chromium, common build deps (`remote-execution-base-image.sh`) | `boat new --from renovate-base` ready and tools on PATH |
 | 2. Helpers | `cli.ts sandbox up/sync/exec/pull/down/reap`, config keys, run-state fields, `init-run` reap, cleanup/finalize hooks; tests with a fake `boat` binary | `scripts/test.sh` green; dry-run on a real repo with `backend: boat` |
 | 3. Playbooks | Worker and Verifier playbooks route project commands through `sandbox exec`; report shows sandbox time and cost per PR | A dry-run and a pr-only run with 3+ repos in parallel without host pressure |
 | 4. Hardening | Outbound allow-list, REST instead of CLI, per-repo warm snapshots if install time dominates | Decided from Phase 3 data |
@@ -243,6 +243,47 @@ Findings:
 7. Trial limits apply until the first payment: 2 sandboxes at once, 25 h
    compute, TTL max 2 h, no `large`. Concurrency testing (Phase 3) needs the
    paid plan active.
+
+### Base image build: 2026-12-05, `renovate-base` (Phase 1)
+
+`docs/plans/remote-execution-base-image.sh` (driver) runs
+`remote-execution-base-provision.sh` in a `large`, `--no-env` builder, saves
+it as the `renovate-base` saved snapshot, deletes the builder, then verifies
+a fresh `--no-env --no-snapshots` sandbox from the image. Paid plan
+(standard limits; 10 saved snapshots included). Re-running the driver
+replaces the image under the same name.
+
+| Step | Seconds |
+| --- | ---: |
+| builder create → ready | 1.4 |
+| provision (apt, mise, runtimes, corepack, agent-browser, Playwright deps) | 112 |
+| save snapshot → `ready` | 13 |
+| new sandbox `--from renovate-base` → ready | 5.3 (vs 1.4 for a plain sandbox) |
+| `rud-base-check` (17 checks incl. a browser open) | 12.5 |
+
+Image contents (`~/.rud-base.json`): mise 2026.12.2; Node 22.23.5, 24.23.0
+(global default), 26.13.1, 26.14.0; Ruby 4.0.10; Python 3.12 / 3.13.18
+(global); uv 0.12.0; corepack 0.36.0 with pnpm/yarn shims; agent-browser
+0.38.1 with `AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/google-chrome`; Playwright
+Chromium system libraries. Preinstalled by boat: Chrome 151, Docker 29.7,
+gh 2.97, Bun 1.3.14. Environment comes from `/etc/profile.d/rud-base.sh`, so
+commands must run through a login shell (`bash -lc`).
+
+Probe in a fresh sandbox from the image: `.ruby-version` → Ruby 4.0.10,
+`.nvmrc` → Node 22, `.python-version` → Python 3.12, `.mise.toml` → Node
+26.13.1 + Ruby 4.0.10, `packageManager` → exact pnpm 10.12.1 / yarn 4.9.2 via
+corepack, and a missing Node (20) auto-installed in 2.5 s. Outside a project,
+`ruby` falls through to the system Ruby 4.0.1 (no global Ruby is set), so
+`rud-base-check`'s plain `ruby --version` line is not a test of the mise
+Ruby; tighten it when the provision script next changes.
+
+Findings:
+
+1. The saved snapshot records the builder's size (`type: large`); always pass
+   `--type` on `boat new --from`.
+2. A `ci`-preset key can save and list saved snapshots (no admin needed).
+3. Starting from the image adds ~4 s over a plain sandbox but saves the
+   runtime installs; worth it for every PR.
 
 ## 7. Open questions
 
