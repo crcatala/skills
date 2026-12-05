@@ -290,6 +290,71 @@ async function getOriginUrl(
   return res.exitCode === 0 && res.stdout.trim() ? res.stdout.trim() : undefined;
 }
 
+/**
+ * Fetches branches from the worktree's origin into `origin/<ref>`, with the
+ * same credential and prompt settings as the mirror (the worktree's own remote
+ * has no credentials). The worktree shares the mirror's refs, so the fetch
+ * takes the mirror lock.
+ */
+export async function fetchOriginRefs(
+  worktreeDir: string,
+  refs: string[],
+  runner: CommandRunner = defaultCommandRunner,
+): Promise<void> {
+  const originUrl = await getOriginUrl(worktreeDir, runner);
+  const net = buildGitNetworkConfig(originUrl);
+  const fetchArgs = [...net.argsPrefix, "fetch", "origin", ...refs];
+  const commonRes = await runner("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    cwd: worktreeDir,
+  });
+  const commonDir = commonRes.exitCode === 0 ? commonRes.stdout.trim() : "";
+  const fetch = () => runner("git", fetchArgs, { cwd: worktreeDir, env: net.env });
+  const fetchRes = commonDir ? await withMirrorLock(commonDir, fetch) : await fetch();
+  assertCommandOk("git", ["fetch", "origin", ...refs], fetchRes);
+}
+
+/**
+ * Moves the worktree's branch to `onto` and cherry-picks `commits` (oldest
+ * first) on top, with user hooks off so they can't rewrite the commits. On a
+ * conflict nothing changes: the cherry-pick is aborted and the branch is put
+ * back where it was.
+ */
+export async function replayCommitsOnto(
+  worktreeDir: string,
+  onto: string,
+  commits: string[],
+  runner: CommandRunner = defaultCommandRunner,
+): Promise<{ status: "clean"; headSha: string } | { status: "conflict"; conflictFiles: string[]; headSha: string }> {
+  const git = (args: string[]) => runner("git", args, { cwd: worktreeDir });
+  const before = assertCommandOk("git", ["rev-parse", "HEAD"], await git(["rev-parse", "HEAD"])).trim();
+  const branch = (await git(["symbolic-ref", "--quiet", "--short", "HEAD"])).stdout.trim();
+  const move = branch ? ["checkout", "-q", "-B", branch, onto] : ["checkout", "-q", "--detach", onto];
+  assertCommandOk("git", move, await git(move));
+  if (commits.length > 0) {
+    const nullHooksPath = process.platform === "win32" ? "NUL" : "/dev/null";
+    const pickWith = (emptyFlag: string) =>
+      git(["-c", `core.hooksPath=${nullHooksPath}`, "cherry-pick", "--allow-empty", emptyFlag, ...commits]);
+    // A commit the new head already has (Renovate kept it, or it was pushed)
+    // becomes empty: drop it rather than stop as if it conflicted. Git before
+    // 2.45 has no --empty (usage error 129): keep it as an empty commit instead.
+    let pick = await pickWith("--empty=drop");
+    if (pick.exitCode === 129) pick = await pickWith("--keep-redundant-commits");
+    if (pick.exitCode !== 0) {
+      const conflicts = await git(["diff", "--name-only", "--diff-filter=U"]);
+      await git(["cherry-pick", "--abort"]);
+      const back = branch ? ["checkout", "-q", "-B", branch, before] : ["checkout", "-q", "--detach", before];
+      assertCommandOk("git", back, await git(back));
+      return {
+        status: "conflict",
+        headSha: before,
+        conflictFiles: conflicts.stdout.split("\n").map((l) => l.trim()).filter(Boolean),
+      };
+    }
+  }
+  const head = assertCommandOk("git", ["rev-parse", "HEAD"], await git(["rev-parse", "HEAD"])).trim();
+  return { status: "clean", headSha: head };
+}
+
 export async function rebaseWorktreeOntoBase(
   worktreeDir: string,
   baseRef: string,
@@ -304,17 +369,7 @@ export async function rebaseWorktreeOntoBase(
   error?: string;
 }> {
   const runner = options.runner ?? defaultCommandRunner;
-  const originUrl = await getOriginUrl(worktreeDir, runner);
-  const net = buildGitNetworkConfig(originUrl);
-  const fetchArgs = [...net.argsPrefix, "fetch", "origin", baseRef];
-  // The worktree shares the mirror's refs, so its fetch takes the mirror lock.
-  const commonRes = await runner("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
-    cwd: worktreeDir,
-  });
-  const commonDir = commonRes.exitCode === 0 ? commonRes.stdout.trim() : "";
-  const fetch = () => runner("git", fetchArgs, { cwd: worktreeDir, env: net.env });
-  const fetchRes = commonDir ? await withMirrorLock(commonDir, fetch) : await fetch();
-  assertCommandOk("git", ["fetch", "origin", baseRef], fetchRes);
+  await fetchOriginRefs(worktreeDir, [baseRef], runner);
 
   // Disable user git hooks during rebase so hooks like prepare-commit-msg or
   // commit-msg cannot rewrite Renovate's replayed commits (e.g. appending
@@ -540,20 +595,42 @@ export async function pushWorktreeBranch(
   headRef: string,
   options: {
     forceWithLease?: boolean;
+    /**
+     * The branch head this push may replace (the head the run prepared from or
+     * last pushed). With `forceWithLease` it is the explicit lease, so a fetch
+     * that moved `origin/<headRef>` since (a failed `workspace refresh`) can't
+     * let the push overwrite commits the run never saw.
+     */
+    expectedRemoteSha?: string;
     runner?: CommandRunner;
   } = {},
-): Promise<{ headSha: string; headRef: string; pushed: true }> {
+): Promise<{ headSha: string; headRef: string; pushed: true; replacedSha?: string }> {
   const runner = options.runner ?? defaultCommandRunner;
   const originUrl = await getOriginUrl(worktreeDir, runner);
   const net = buildGitNetworkConfig(originUrl);
 
   const headRes = await runner("git", ["rev-parse", "HEAD"], { cwd: worktreeDir });
   const headSha = assertCommandOk("git", ["rev-parse", "HEAD"], headRes).trim();
+  // The lease names the head GitHub may keep reporting for a few seconds after
+  // the push (ci-wait waits through that). Without an expected head, it is the
+  // remote-tracking ref, as for a bare --force-with-lease.
+  let lease = options.expectedRemoteSha ?? "";
+  if (!lease) {
+    const leaseRes = await runner("git", ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${headRef}`], {
+      cwd: worktreeDir,
+    });
+    lease = leaseRes.exitCode === 0 ? leaseRes.stdout.trim() : "";
+  }
+  const replacedSha = /^[0-9a-f]{40}$/i.test(lease) && lease !== headSha ? lease : undefined;
+  const leaseFlag =
+    options.expectedRemoteSha && /^[0-9a-f]{40}$/i.test(options.expectedRemoteSha)
+      ? `--force-with-lease=refs/heads/${headRef}:${options.expectedRemoteSha}`
+      : "--force-with-lease";
 
   const pushArgs = [
     ...net.argsPrefix,
     "push",
-    ...(options.forceWithLease ? ["--force-with-lease"] : []),
+    ...(options.forceWithLease ? [leaseFlag] : []),
     "origin",
     `HEAD:refs/heads/${headRef}`,
   ];
@@ -563,5 +640,5 @@ export async function pushWorktreeBranch(
   });
   assertCommandOk("git", ["push", "origin", `HEAD:refs/heads/${headRef}`], pushRes);
 
-  return { headSha, headRef, pushed: true };
+  return { headSha, headRef, pushed: true, ...(replacedSha ? { replacedSha } : {}) };
 }

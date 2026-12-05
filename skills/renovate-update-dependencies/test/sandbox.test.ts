@@ -10,6 +10,7 @@ import { createDefaultConfig, loadConfig } from "../scripts/lib/config.ts";
 import { configUsesBoat, hostTag, parseSandboxName, reapCandidates, sandboxName, sandboxUsage, stateRootOf } from "../scripts/lib/sandbox.ts";
 import { initRun, readEvents, readPrState, sandboxCommandLabel, upsertPrState } from "../scripts/lib/state.ts";
 import { buildPrViewExtras } from "../scripts/commands/report.ts";
+import { remoteCwd } from "../scripts/commands/sandbox.ts";
 import type { HarnessSpec } from "../scripts/lib/harnesses.ts";
 import type { SandboxRecord } from "../scripts/lib/types.ts";
 import { resolveVerifierIsolation } from "../scripts/lib/verifier-guard.ts";
@@ -251,6 +252,18 @@ describe("sandbox accounting and scope", () => {
     const replaced = sandboxUsage({ ...base, replacedAt: "2026-12-05T11:10:00Z", replacedReason: "gone" }, now);
     assert.equal(replaced.live, false);
     assert.equal(Math.round(replaced.minutes), 10);
+  });
+
+  test("exec --cwd takes a repo subfolder or a folder under the sandbox home", () => {
+    assert.equal(remoteCwd(undefined), "repo");
+    assert.equal(remoteCwd("packages/web"), "repo/packages/web");
+    assert.equal(remoteCwd("./packages/web"), "repo/packages/web");
+    // A baseline checkout lives at ~/baseline (worker playbook), outside the repo.
+    assert.equal(remoteCwd("~/baseline"), "baseline");
+    assert.equal(remoteCwd("~/baseline/"), "baseline");
+    assert.throws(() => remoteCwd("~"), /name a folder/);
+    assert.throws(() => remoteCwd("~/../etc"), /\.\./);
+    assert.throws(() => remoteCwd("/etc"), /absolute/);
   });
 
   test("a run needs boat only for its own repos", () => {

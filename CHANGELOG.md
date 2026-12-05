@@ -76,6 +76,33 @@ separately unless they carry `metadata.version` for their own breaking changes.
   `--frames`, `--frame-duration`), and markup-guided edits (`--markup`, also on 2.5). Documents
   that 2.6 uses 3–4x more output tokens than 2.5 at low and medium quality.
 
+### Fixed
+- `renovate-update-dependencies`: fixes from a boat.dev dogfood run (13 PRs, 5 repos).
+  - `ci-wait` no longer reports `sha-mismatch` when GitHub still shows the head the run's own push replaced.
+    `workspace push` records that head, and the wait polls through it for up to 60 s. Before, a check 1 s after
+    a push could turn a good PR into a hold. The grace window for checks to register starts when the pushed head
+    appears, so a head with no checks yet can't read green on a branch that requires none.
+  - New `workspace refresh`: after Renovate pushes to a PR branch mid-PR, it fetches the new head, replays the
+    run's commits on top (dropping any the new head already has), or adopts the head when there are none, and
+    records the new diff base. It refuses a worktree with uncommitted changes, and a conflict changes nothing. A
+    push refused because the branch moved now names this command. Before, recovering meant fetching and
+    replaying by hand, and the diff fell back to the target branch, counted Renovate's lockfile commit as the
+    skill's edits, forced extra Verifier rounds and labelled a clean merge "migrated".
+  - `workspace push --force-with-lease` leases on the branch head the run prepared from or last pushed
+    (recorded in state), not on `origin/<branch>`, which a fetch can move. A retried push after a failed refresh
+    can no longer overwrite Renovate's newer commit.
+  - When Renovate's commit in the worktree was re-made (same author and subject, new date), `workspace rebase`
+    still places the diff base on it and reports `anchorRematched`.
+  - `ci-wait` returns failing-job logs again when CI prints colour. Newer `gh` refuses to print escape sequences
+    unless asked, which left `failingLogs` empty; the log is fetched with `--allow-escape-sequences` when needed
+    and stripped of escape codes.
+  - `workspace prepare` reports a PR merged or closed after discovery as skipped instead of failing with git's
+    "invalid reference", and leaves a PR the run already finished as it was.
+  - `sandbox exec --cwd ~/<dir>` runs in a folder under the sandbox home (a baseline checkout).
+  - The worker playbook and `references/remote-execution.md` now cover choosing the runtime
+    (`mise exec node@<v>`), npm `pre`/`post` hooks and native addons being skipped with lifecycle scripts off,
+    colourless output, and the `emit --track` values. SKILL.md asks for Workers that don't block the other repos.
+
 ### Added
 - `renovate-update-dependencies`: user-invoked skill (graduated from `.experimental`) that triages,
   researches, migrates, verifies, and safely merges open Renovate dependency PRs across the current

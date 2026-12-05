@@ -47,7 +47,7 @@ const HELP = [
   "  exec    [--cwd <dir>] [--no-sync] [--sync-back] [--detach] -- <command>",
   "                              Sync, run <command> in the sandbox's copy (bash login shell), stream its",
   "                              output and exit with its exit code. One argument is a shell script; several",
-  "                              are quoted and joined. --cwd is relative to the repo root. --sync-back",
+  "                              are quoted and joined. --cwd is relative to the repo root, or ~/<dir>. --sync-back",
   "                              brings files the command changed (lockfile, codemod) into the worktree.",
   "                              --detach starts a server in the background and prints its processId.",
   "                              Runs under `set -o pipefail`, with the same guards as local commands: npm_config_yes=false and, with",
@@ -200,8 +200,12 @@ export function commandFromPositionals(positionals: string[]): string {
 
 export function remoteCwd(sub: string | undefined): string {
   if (!sub || sub === ".") return REMOTE_REPO;
-  if (sub.startsWith("/") || sub.split("/").includes("..")) {
-    throw new UsageError("--cwd must be a path inside the repo (relative, no ..)");
+  if (sub.split("/").includes("..")) throw new UsageError("--cwd must not contain ..");
+  // `~/x` is under the sandbox home (a baseline checkout, say), as with `pull --from`.
+  if (sub === "~" || sub === "~/") throw new UsageError("--cwd ~ is the sandbox home; name a folder under it (~/baseline)");
+  if (sub.startsWith("~/")) return sub.slice(2).replace(/\/+$/, "");
+  if (sub.startsWith("/")) {
+    throw new UsageError("--cwd must be relative to the repo root or start with ~/ (no absolute paths)");
   }
   return `${REMOTE_REPO}/${sub.replace(/^\.\//, "")}`;
 }

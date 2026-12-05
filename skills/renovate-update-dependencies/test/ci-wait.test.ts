@@ -124,6 +124,84 @@ describe("runCiWait", () => {
     assert.equal(res.observedHeadSha, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
   });
 
+  const A = "a".repeat(40);
+  const OLD = "0".repeat(40);
+  const OTHER = "b".repeat(40);
+  const green = [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }];
+  const lagged = (heads: string[]) => {
+    let clock = 0;
+    let calls = 0;
+    const runner: CommandRunner = async () => {
+      const headSha = heads[Math.min(calls, heads.length - 1)];
+      calls += 1;
+      return { stdout: makeLivePayload({ headSha, checks: green }), stderr: "", exitCode: 0 };
+    };
+    return { runner, now: () => clock, sleep: async (ms: number) => void (clock += ms) };
+  };
+
+  test("waits while GitHub still shows the head this run's push replaced", async () => {
+    const res = await runCiWait({
+      repo: "acme/app",
+      prNumber: 10,
+      expectedHeadSha: A,
+      pushReplacedSha: OLD,
+      ...lagged([OLD, OLD, A]),
+    });
+    assert.equal(res.status, "green");
+    assert.equal(res.polls, 3);
+  });
+
+  test("still reports sha-mismatch when the replaced head outlasts the push lag", async () => {
+    const res = await runCiWait({
+      repo: "acme/app",
+      prNumber: 10,
+      expectedHeadSha: A,
+      pushReplacedSha: OLD,
+      pushLagSeconds: 20,
+      ...lagged([OLD]),
+    });
+    assert.equal(res.status, "sha-mismatch");
+    assert.equal(res.observedHeadSha, OLD);
+    assert.ok(res.elapsedSeconds >= 20);
+  });
+
+  test("the wait for checks to register starts when the pushed head appears, not before", async () => {
+    // Unprotected branch: no required checks, so zero checks could read green.
+    let clock = 0;
+    const runner: CommandRunner = async () => {
+      const t = clock / 1000;
+      const headSha = t < 30 ? OLD : A;
+      // CI registers its check 10 s after GitHub shows the new head.
+      const checks = t < 40 ? [] : green;
+      return { stdout: makeLivePayload({ headSha, checks, requiresStatusChecks: false }), stderr: "", exitCode: 0 };
+    };
+    const res = await runCiWait({
+      repo: "acme/app",
+      prNumber: 10,
+      expectedHeadSha: A,
+      pushReplacedSha: OLD,
+      graceSeconds: 20,
+      pollSeconds: 5,
+      runner,
+      now: () => clock,
+      sleep: async (ms) => void (clock += ms),
+    });
+    assert.equal(res.status, "green");
+    assert.equal(res.checks.length, 1);
+  });
+
+  test("a head other than the replaced one is a real move and stops at once", async () => {
+    const res = await runCiWait({
+      repo: "acme/app",
+      prNumber: 10,
+      expectedHeadSha: A,
+      pushReplacedSha: OLD,
+      ...lagged([OTHER]),
+    });
+    assert.equal(res.status, "sha-mismatch");
+    assert.equal(res.polls, 1);
+  });
+
   test("stops immediately with cooldown-pending on renovate/stability-days", async () => {
     const runner: CommandRunner = async () => ({
       stdout: makeLivePayload({
@@ -191,6 +269,39 @@ describe("runCiWait", () => {
     assert.equal(res.failingLogs.length, 1);
     assert.equal(res.failingLogs[0].jobId, "98765");
     assert.match(res.failingLogs[0].tail, /Error: expected 1 to equal 2/);
+  });
+
+  test("fetches a coloured log that gh refuses to print by default, without its escape codes", async () => {
+    const calls: string[][] = [];
+    const runner: CommandRunner = async (_cmd, args) => {
+      calls.push(args);
+      if (args[1] === "graphql") {
+        return {
+          stdout: makeLivePayload({
+            checks: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE", databaseId: 4242 }],
+          }),
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      if (args.join(" ") === "api repos/acme/app/actions/jobs/4242/logs") {
+        return {
+          stdout: "",
+          stderr: "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway",
+          exitCode: 1,
+        };
+      }
+      if (args.join(" ") === "api --allow-escape-sequences repos/acme/app/actions/jobs/4242/logs") {
+        return { stdout: "\x1b[41m FAIL \x1b[49m tests/room.test.ts\n\x1b[31mAssertionError\x1b[39m: expected true to be false\n", stderr: "", exitCode: 0 };
+      }
+      throw new Error(`Unexpected call: ${args.join(" ")}`);
+    };
+
+    const res = await runCiWait({ repo: "acme/app", prNumber: 10, expectedHeadSha: "a".repeat(40), runner });
+
+    assert.equal(res.status, "failed");
+    assert.equal(res.failingLogs[0].tail, "FAIL  tests/room.test.ts\nAssertionError: expected true to be false");
+    assert.equal(calls.filter((a) => a.at(-1) === "repos/acme/app/actions/jobs/4242/logs").length, 2);
   });
 
   test("times out cleanly when checks remain pending past timeoutMinutes", async () => {

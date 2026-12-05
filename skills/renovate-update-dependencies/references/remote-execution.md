@@ -105,14 +105,20 @@ node {baseDir}/scripts/cli.ts sandbox down ...
   when the auto-stop deadline erased the old one. After `sandbox down` or
   `workspace cleanup`, only `sandbox up` starts another.
 - `exec` runs in a bash login shell at the repo root (`--cwd <dir>` for a
-  subfolder), streams the output and exits with the command's exit code. One
-  argument after `--` is a shell script; several are quoted and joined.
+  subfolder, `--cwd ~/<dir>` for a folder under the sandbox home such as a
+  baseline checkout), streams the output and exits with the command's exit
+  code, without a terminal. One argument after `--` is a shell script;
+  several are quoted and joined.
 - It runs under `set -o pipefail`, so `npm test | tail -50` exits with npm's
   code (a command cut off by `head` can then exit 141; use `tail`).
 - It exports the same install guards as local commands: `npm_config_yes=false`
   and, with `policy.ignore_scripts`, lifecycle scripts off for npm, pnpm, yarn
-  and bun. Nothing else from this host's environment goes along; set what a
-  command needs inside it (`'NO_COLOR=1 npm test'`).
+  and bun (which also skips npm's `pre`/`post` hooks for `npm run`). Nothing
+  else from this host's environment goes along; set what a command needs
+  inside it (`'NO_COLOR=1 npm test'`).
+- Runtimes come from the repo's version files (`.nvmrc`, `.node-version`,
+  `.tool-versions`, `mise.toml`…); without one the image default runs. Pick
+  another with `mise exec node@<version> -- …` (see the worker playbook).
 - Before each `exec` the worktree is synced (skip with `--no-sync`), and the
   auto-stop deadline is pushed out when less than 20 minutes remain.
 - After an `exec`, the last stderr line reports files the command changed in

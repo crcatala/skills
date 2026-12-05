@@ -321,6 +321,7 @@ describe("git helpers", () => {
       headRef: "renovate/push-test",
       remoteUrl: originDir,
     });
+    const before = git(originDir, "rev-parse", "refs/heads/renovate/push-test");
     writeFileSync(join(wt.worktreeDir, "app.txt"), "v2\n");
     git(wt.worktreeDir, "add", "-A");
     git(wt.worktreeDir, "commit", "-q", "-m", "fix: migrate");
@@ -333,6 +334,8 @@ describe("git helpers", () => {
       git(originDir, "rev-parse", "refs/heads/renovate/push-test"),
       pushed.headSha,
     );
+    // The head it replaced is what GitHub may still show right after (ci-wait waits through it).
+    assert.equal(pushed.replacedSha, before);
   });
 
   test("rebase recomputes the @types/node note from the rebased tree", async () => {

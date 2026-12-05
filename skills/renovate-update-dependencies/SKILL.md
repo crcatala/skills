@@ -237,7 +237,8 @@ restrictive of `run.json` and CLI flags. Every helper rejects unknown flags
   caveats. You keep every gate: `diff-scope`, the Blind Verifier (built from
   the diff, never the Worker's summary), push, `ci-wait`, `safe-merge`,
   comments and cleanup. While Workers run, carry other repos' PRs through
-  their gates. On
+  their gates: don't block on one Worker (start it in the background where
+  your host allows), or one long PR stalls every other repo. On
   `CHANGES_REQUESTED` or red CI, send the findings to that PR's Worker (or a
   new one given the worktree and findings). With `worker_dispatch: "inline"`,
   or when the user says not to use subagents, or your host has none, do the
@@ -262,7 +263,8 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
 
    `prepare` also reports `execution`: `boat` means the PR's project commands
    run in a boat.dev sandbox through `sandbox exec`, never on this host
-   (`references/remote-execution.md`); the first `exec` creates it.
+   (`references/remote-execution.md`); the first `exec` creates it. A PR
+   closed since discovery gets `skipped: true` and no worktree: move on.
    Record `diffBaseSha` from `rebase` (or from `prepare` if no rebase was
    needed) as `rebasedBaseSha`. It is the PR head, unless the PR already
    carries non-Renovate commits (an earlier run's migration, or a human's):
@@ -279,8 +281,15 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
    author, date and subject and puts the diff base on it, so every commit
    above it is diffed (`ownCommits` says how many); use the new `diffBaseSha`
    for `diff-scope`. It refuses if Renovate's commits now change files they
-   didn't before, and if Renovate's commit is gone it diffs from the target
-   branch (`anchorMissing`).
+   didn't before; a re-dated copy matches on author and subject
+   (`anchorRematched`); with none it diffs from the target (`anchorMissing`).
+   If Renovate pushes to the PR branch mid-PR (`workspace push` refuses:
+   the branch moved), run `workspace refresh` (same flags as `rebase` plus
+   `--head-ref`; commit first): it replays this run's commits onto
+   Renovate's new head (`replayed`), or takes that head as is (`adopted`:
+   nothing to push). Then `diff-scope` with the new `diffBaseSha` and, with
+   edits, a new Verifier round. On `conflict` nothing changed and `push`
+   still refuses: give the Worker a fresh worktree.
 
 2. **Dispatch Worker** (following `references/worker-playbook.md`,
    `references/hold-policy.md`, and `references/supply-chain.md`):
@@ -419,7 +428,8 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
         On `status: "failed"`, feed `failingLogs` back to the Worker, re-run
         `diff-scope` + Blind Verifier + push + `ci-wait` (up to
         `orchestration.max_ci_retries`, default `3`). Escalate to `held` on
-        retry exhaustion or `sha-mismatch` / `timeout`. If Renovate re-pushes
+        retry exhaustion, a real `sha-mismatch` (it waits out GitHub lag
+        after your push) or `timeout`. If Renovate re-pushes
         the branch after your push, wait for CI on its new head: `safe-merge`
         merges it only when its files match what you pushed and tested, and
         otherwise refuses so you re-run the PR.
