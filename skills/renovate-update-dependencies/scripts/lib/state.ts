@@ -14,7 +14,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   VALID_PR_PHASES,
   type DiscoverResult,
@@ -474,6 +474,70 @@ export function listPrStates(runDir: string): PrStateRecord[] {
   });
 }
 
+const MAX_PROOF_NAMES = 5;
+// Letters and digits in any script, plus common file-name punctuation; no
+// colon, slash, quote or angle bracket.
+const PROOF_NAME = /^[\p{L}\p{N}\p{M}_@+()[\] .,#~-]{1,120}$/u;
+
+/**
+ * Short notes describing what a state update changed, for the step log in the
+ * monitor and report. Only facts a reader can't get from the phase alone are
+ * described: fields that are new or different from `existing`. A note the
+ * update's own `message` already says is left out: the message contains the
+ * note itself (`Blind verifier: APPROVE — …`) or the phrase given for that
+ * field (`CI green on …` for `CI: green`). Bare values are never matched, so
+ * "Nothing to migrate" doesn't hide `Track: migrate`.
+ */
+export function describePrChange(
+  existing: PrStateRecord | null,
+  patch: Partial<PrStateRecord>,
+): string[] {
+  const notes: string[] = [];
+  const said = patch.message ?? "";
+  const add = (note: string, ...phrases: string[]): void => {
+    if ([note, ...phrases].some((p) => said.includes(p))) return;
+    notes.push(note);
+  };
+  const changed = <K extends keyof PrStateRecord>(key: K): boolean =>
+    patch[key] !== undefined && patch[key] !== null && patch[key] !== existing?.[key];
+
+  if (changed("track")) add(`Track: ${patch.track}`);
+  // `discover` says "Skipped during discovery: cooldown".
+  if (changed("skipReason")) add(`Skip reason: ${patch.skipReason}`, `: ${patch.skipReason}`);
+  // Free text is matched whole: a message quoting the summary or reason already says it.
+  if (changed("refactorSummary")) add(`Summary: ${patch.refactorSummary}`, patch.refactorSummary!);
+  if (patch.diffScope && patch.diffScope.checkedAt !== existing?.diffScope?.checkedAt) {
+    const d = patch.diffScope;
+    const files = `${d.changedFiles.length} file${d.changedFiles.length === 1 ? "" : "s"} changed`;
+    const forbidden = d.forbiddenTouches.length ? `; forbidden: ${d.forbiddenTouches.join(", ")}` : "";
+    notes.push(`Diff scope: ${files}${d.hasEdits ? " (agent edits)" : ""}${forbidden}`);
+  }
+  if (changed("diffStats")) add(`Diff: ${patch.diffStats}`, patch.diffStats!);
+  if (patch.proofFiles?.length) {
+    const had = new Set(existing?.proofFiles ?? []);
+    // Only plain file names: a registered path is a string from the agent,
+    // and the note is shown verbatim in the monitor and the report.
+    // A name that isn't plain is counted but not shown.
+    const added = patch.proofFiles.filter((f) => !had.has(f));
+    const names = added.map((f) => basename(f)).filter((name) => PROOF_NAME.test(name));
+    const shown = names.slice(0, MAX_PROOF_NAMES);
+    const more = added.length - shown.length;
+    if (shown.length) notes.push(`Proof added: ${shown.join(", ")}${more ? ` +${more} more` : ""}`);
+    else if (added.length) notes.push(`Proof added: ${added.length} file${added.length === 1 ? "" : "s"}`);
+  }
+  if (
+    patch.verifierVerdict &&
+    (patch.verifierVerdict !== existing?.verifierVerdict ||
+      (patch.verifierApprovedSha !== undefined && patch.verifierApprovedSha !== existing?.verifierApprovedSha))
+  ) {
+    add(`Blind verifier: ${patch.verifierVerdict}`);
+  }
+  // `ci-wait` messages start "CI green on …", "CI failed on …" and so on.
+  if (changed("ciState")) add(`CI: ${patch.ciState}`, `CI ${patch.ciState}`);
+  if (changed("holdReason")) add(`Hold: ${patch.holdReason}`, patch.holdReason!);
+  return notes;
+}
+
 export function upsertPrState(
   runDir: string,
   repo: string,
@@ -504,6 +568,7 @@ export function upsertPrState(
     }
 
     writeJsonAtomic(statePath, next);
+    const details = describePrChange(existing, patch);
     appendEvent(runDir, {
       ts: next.updatedAt,
       type:
@@ -514,6 +579,7 @@ export function upsertPrState(
       prNumber,
       phase: next.phase,
       message: patch.message,
+      ...(details.length ? { details } : {}),
       data: {
         ...(next.headSha ? { headSha: next.headSha } : {}),
         ...(next.track ? { track: next.track } : {}),

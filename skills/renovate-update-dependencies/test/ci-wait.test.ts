@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
-import { runCiWait } from "../scripts/commands/ci-wait.ts";
-import type { CommandRunner } from "../scripts/lib/types.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import { describeCiWait, recordCiWait, runCiWait, type CiWaitResult } from "../scripts/commands/ci-wait.ts";
+import { initRun, readEvents, readPrState, upsertPrState } from "../scripts/lib/state.ts";
+import type { CommandRunner, NormalizedCheck } from "../scripts/lib/types.ts";
 
 function makeLivePayload(opts: {
   state?: string;
@@ -322,5 +326,103 @@ describe("runCiWait", () => {
       }),
       /GitHub GraphQL error/,
     );
+  });
+});
+
+describe("CI wait step notes", () => {
+  const tempDirs: string[] = [];
+  after(() => {
+    for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
+  });
+  const sha = "f8fb2ad6aa13f8fb2ad6aa13f8fb2ad6aa13f8fb";
+  const check = (name: string, state: NormalizedCheck["state"]): NormalizedCheck => ({
+    name, state, rawState: state.toUpperCase(), kind: "check-run", isRenovateGate: false, isBaselineFailure: false,
+  });
+  const result = (over: Partial<CiWaitResult>): CiWaitResult => ({
+    status: "green", repo: "acme/app", prNumber: 7, expectedHeadSha: sha, observedHeadSha: sha, elapsedSeconds: 248, polls: 9,
+    checks: [check("test", "pass"), check("build", "pass")], renovateGates: [], effectiveFailingChecks: [], effectivePendingChecks: [],
+    missingRequiredChecks: [], failingLogs: [], ...over,
+  });
+
+  test("describes each result in one line", () => {
+    assert.equal(describeCiWait(result({})), "CI green on f8fb2ad: 2 passed (4m 08s)");
+    // Skipped, neutral and base-branch failures are not counted as passed.
+    const mixed = [check("test", "pass"), check("lint", "skipped"), check("docs", "neutral"), { ...check("e2e", "fail"), isBaselineFailure: true }];
+    assert.equal(
+      describeCiWait(result({ checks: mixed, elapsedSeconds: 61 })),
+      "CI green on f8fb2ad: 1 passed, 2 skipped, 1 failing on the base branch too (ignored) (1m 01s)",
+    );
+    assert.equal(
+      describeCiWait(result({ status: "failed", effectiveFailingChecks: [check("test", "fail")], elapsedSeconds: 42 })),
+      "CI failed on f8fb2ad: test (42s)",
+    );
+    assert.equal(
+      describeCiWait(result({ status: "timeout", elapsedSeconds: 1800, effectivePendingChecks: [check("e2e", "pending")], missingRequiredChecks: ["deploy-preview"] })),
+      "CI timeout on f8fb2ad after 30m 00s; still waiting on e2e, deploy-preview",
+    );
+    assert.match(describeCiWait(result({ status: "sha-mismatch", observedHeadSha: "1234567" + "0".repeat(33) })), /expected f8fb2ad, found 1234567/);
+  });
+
+  const newRun = (id: string) => {
+    const stateRoot = mkdtempSync(join(tmpdir(), "renovate-deps-ciwait-"));
+    tempDirs.push(stateRoot);
+    return initRun({ stateRoot, mode: "autonomous", repos: ["acme/app"], configSources: [], keepRuns: 5, runId: `20261202-100000-${id}` }).runDir;
+  };
+  const prEvents = (runDir: string, n = 7) =>
+    readEvents(runDir).filter((e) => e.prNumber === n).map((e) => [e.phase, e.message, e.details]);
+
+  test("records the wait and its result on a PR of the run, and nothing for other PRs", () => {
+    const runDir = newRun("ciwai1");
+    upsertPrState(runDir, "acme/app", 7, { phase: "verifying" });
+
+    recordCiWait(runDir, "acme/app", 7, { start: sha });
+    recordCiWait(runDir, "acme/app", 7, { result: result({}) });
+    recordCiWait(runDir, "acme/app", 99, { start: sha });
+
+    const state = readPrState(runDir, "acme/app", 7);
+    assert.equal(state?.phase, "ci-wait");
+    assert.equal(state?.ciState, "green");
+    assert.deepEqual(prEvents(runDir).slice(1), [
+      ["ci-wait", "CI pending on f8fb2ad; waiting for checks", undefined],
+      ["ci-wait", "CI green on f8fb2ad: 2 passed (4m 08s)", undefined],
+    ]);
+    assert.equal(readPrState(runDir, "acme/app", 99), null);
+  });
+
+  test("a moved head or closed PR ends the wait's pending as unknown", () => {
+    const runDir = newRun("ciwai2");
+    upsertPrState(runDir, "acme/app", 7, { phase: "verifying", ciState: "green" });
+    recordCiWait(runDir, "acme/app", 7, { start: sha });
+    recordCiWait(runDir, "acme/app", 7, { result: result({ status: "sha-mismatch", observedHeadSha: "1".repeat(40) }) });
+    assert.equal(readPrState(runDir, "acme/app", 7)?.ciState, "unknown");
+  });
+
+  test("never reopens a finished PR, and ignores the result of a wait a newer one replaced", () => {
+    const runDir = newRun("ciwai3");
+    upsertPrState(runDir, "acme/app", 7, { phase: "ready-for-human-merge", ciState: "green" });
+    recordCiWait(runDir, "acme/app", 7, { start: sha });
+    recordCiWait(runDir, "acme/app", 7, { result: result({ status: "failed", effectiveFailingChecks: [check("test", "fail")] }) });
+    assert.equal(readPrState(runDir, "acme/app", 7)?.phase, "ready-for-human-merge");
+    assert.equal(readPrState(runDir, "acme/app", 7)?.ciState, "green");
+    assert.equal(prEvents(runDir).length, 1, "nothing recorded on the finished PR");
+
+    const newer = "b".repeat(40);
+    upsertPrState(runDir, "acme/app", 8, { phase: "verifying" });
+    recordCiWait(runDir, "acme/app", 8, { start: sha });
+    recordCiWait(runDir, "acme/app", 8, { start: newer });
+    recordCiWait(runDir, "acme/app", 8, { result: result({ status: "failed", effectiveFailingChecks: [check("test", "fail")] }) });
+    const st = readPrState(runDir, "acme/app", 8);
+    assert.equal(st?.ciState, "pending", "the older wait's failure doesn't overwrite the newer wait");
+    assert.equal(st?.message, "CI pending on bbbbbbb; waiting for checks");
+  });
+
+  test("records a wait that errored instead of leaving it pending", () => {
+    const runDir = newRun("ciwai4");
+    upsertPrState(runDir, "acme/app", 7, { phase: "verifying" });
+    recordCiWait(runDir, "acme/app", 7, { start: sha });
+    recordCiWait(runDir, "acme/app", 7, { sha, error: new Error("gh: HTTP 502 Bad Gateway\n<html>…") });
+    const st = readPrState(runDir, "acme/app", 7);
+    assert.equal(st?.ciState, "unknown");
+    assert.equal(st?.message, "CI wait on f8fb2ad failed: gh: HTTP 502 Bad Gateway");
   });
 });

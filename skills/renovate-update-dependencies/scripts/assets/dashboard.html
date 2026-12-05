@@ -365,6 +365,11 @@
     .job-log { display: none; margin: 0 6px 6px 37px; font: 11.5px/1.6 var(--mono); color: var(--muted); border-left: 1.5px solid var(--line-2); padding: 2px 0 2px 10px; overflow-wrap: anywhere; }
     .job.open .job-log { display: grid; }
     .job-log span b { color: var(--faint); font-weight: 400; margin-right: 8px; }
+    .job-log .empty-log { color: var(--faint); }
+    .job-ref { all: unset; cursor: pointer; justify-self: start; color: var(--muted); text-decoration: underline dotted; text-underline-offset: 3px; }
+    .job-ref:hover { color: var(--text); }
+    .job-ref:focus-visible { outline: 2px solid var(--run); }
+    .job-fact b { color: var(--faint); font-weight: 400; margin-right: 8px; }
     .jobs-foot { margin: 8px 8px 2px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); display: grid; gap: 2px; }
     .jobs-foot b { color: var(--text); font-weight: 500; }
     .side { overflow: auto; padding: 14px 22px 24px; display: grid; gap: 18px; align-content: start; }
@@ -871,6 +876,8 @@
           const t = sinceStart(e.ts, ctx.startMs);
           if (!Number.isFinite(t)) continue;
           if (e.message) messages.push({ t, phase: e.phase, text: e.message });
+          // `details` are notes derived from what the update changed (proof added, CI state…).
+          if (Array.isArray(e.details)) for (const d of e.details) if (typeof d === "string" && d) messages.push({ t, phase: e.phase, text: d, auto: true });
           if (!e.phase) continue;
           if (!trans.length || trans[trans.length - 1].phase !== e.phase) trans.push({ phase: e.phase, t });
         }
@@ -944,7 +951,8 @@
           const d = deriveSteps(evs, s, outcome, ctx);
           const dep = v.dependency || { name: s.title || key };
           const current = outcome ? null : d.steps.find((st) => st.status === "running") || null;
-          const latestMsg = d.messages.length ? d.messages[d.messages.length - 1].text : null;
+          const said = d.messages.filter((m) => !m.auto);
+          const latestMsg = said.length ? said[said.length - 1].text : null;
           const started = d.hasWork || (outcome !== null && outcome !== "skipped" && outcome !== "unfinished");
           let message;
           if (outcome === "held") message = s.holdReason || s.message || latestMsg || "Held for a human decision";
@@ -1878,6 +1886,9 @@
           const iv = st && st.intervals[Number(n.dataset.iv)];
           if (iv) Object.assign(n.style, barGeom(p, iv));
         }
+        // A running step can overtake the slowest one between rebuilds.
+        const slow = sheet.querySelector("[data-live-slowest]");
+        if (slow) put(slow, slowestParts(p));
         const tot = sheet.querySelector("[data-live-total]");
         if (tot) setText(tot, fmtDur(p.elapsed));
         const ax = sheet.querySelector("[data-axis-end]");
@@ -1901,7 +1912,7 @@
           el("div", { class: "sub" }, p.url ? el("a", { href: p.url, target: "_blank", rel: "noopener noreferrer" }, icon("branch"), `${p.repo}#${p.number}`, icon("ext")) : el("span", { text: `${p.repo}#${p.number}` }),
             el("span", { text: p.title }), el("span", { text: PRIORITY[p.priority] || p.priority })));
 
-        const longest = p.steps.reduce((a, b) => (["done", "failed", "held"].includes(b.status) && b.duration > (a ? a.duration : 0) ? b : a), null);
+        const longest = slowestStep(p);
         const jobs = el("div", { class: "jobs" }, el("h3", null, "Steps", el("span", { "data-live-total": "", text: fmtDur(p.elapsed) })));
         if (p.started) jobs.appendChild(el("div", { class: "jobs-axis" }, el("span", { text: fmtWall(p.startT) }), el("span", { "data-axis-end": "", text: "+" + fmtDur(p.elapsed) })));
         for (const st of p.steps) {
@@ -1915,15 +1926,15 @@
           jobs.appendChild(el("div", { class: "job s-" + st.status + (open ? " open" : "") },
             el("button", { class: "job-h", type: "button", "aria-expanded": String(open), onclick: () => { if (open) state.openSteps.delete(st.id); else state.openSteps.add(st.id); renderSheet(); } },
               icon(stepIcon(st.status)), icon("chevron", "chev"), el("span", { text: st.label }), el("span", { class: "d", "data-live": st.status === "running" ? st.id : null, text: dText }), bar),
-            el("div", { class: "job-log" }, lines.length ? lines.map((l) => el("span", null, el("b", { text: fmtWallS(l.t) }), l.text)) : el("span", { text: st.status === "skipped" ? "Not needed on this track." : st.status === "pending" ? "Not started." : "No messages." }))));
+            el("div", { class: "job-log" }, stepLog(p, st, lines))));
         }
         jobs.appendChild(el("div", { class: "jobs-foot" },
           el("span", null, p.started ? ["Started ", el("b", { text: fmtWall(p.startT) }), p.queuedFor > 30 ? ` after ${fmtDur(p.queuedFor)} in the queue` : ""] : p.finished ? "Finished without running any step" : "Waiting for a repo lease"),
-          longest && longest.duration ? el("span", null, "Slowest step ", el("b", { text: `${longest.label} · ${fmtDur(longest.duration)}` }), ` (${Math.round((longest.duration / Math.max(1, p.elapsed)) * 100)}%)`) : null));
+          el("span", { "data-live-slowest": "" }, slowestParts(p))));
 
         const side = el("div", { class: "side" });
         if (p.outcome === "held") {
-          const slot = el("div", { class: "decision" }, el("p", { class: "lead", text: p.message }), el("div", { class: "empty", text: p.artifacts.assessment ? "Loading the decision brief…" : "No decision brief was written." }));
+          const slot = el("div", { class: "decision", "data-key": "decision" }, el("p", { class: "lead", text: p.message }), el("div", { class: "empty", text: p.artifacts.assessment ? "Loading the decision brief…" : "No decision brief was written." }));
           side.appendChild(slot);
           if (p.artifacts.assessment || (p.embedded && p.embedded.assessment)) fillAsync(slot, p, "assessment.md", (md) => decisionBlock(p, md));
         } else {
@@ -1934,7 +1945,7 @@
         side.append(
           el("div", { class: "twocol" }, el("div", null, el("h3", { text: "Blind verifier" }), verifierBlock(p), concerns.length ? el("ul", { class: "notes", style: { marginTop: "8px" } }, concerns.map((c) => el("li", { text: "⚠ " + c }))) : null), el("div", null, el("h3", { text: "Details" }), factsBlock(p))),
           el("div", null, el("h3", { text: "CI" }), ciBlock(p)),
-          el("div", null, el("h3", { text: `Proof${p.proofs.length ? " · " + p.proofs.length : ""}` }), proofsBlock(p)));
+          el("div", { "data-key": "proof" }, el("h3", { text: `Proof${p.proofs.length ? " · " + p.proofs.length : ""}` }), proofsBlock(p)));
         const lazyDetails = (key, label, name) => {
           const d = el("details", { class: "more", "data-key": key }, el("summary", { text: label }));
           const body = el("div", { class: "empty", text: "Loading…" });
@@ -1973,6 +1984,63 @@
           side.scrollTop = sideScroll;
           jobs.scrollTop = jobsScroll;
         }
+      }
+
+      /** A step still running counts too: an hour-long Prove is the slowest step before it ends. */
+      function slowestStep(p) {
+        return p.steps.reduce((a, b) => (["done", "failed", "held", "running"].includes(b.status) && b.duration > (a ? a.duration : 0) ? b : a), null);
+      }
+      function slowestParts(p) {
+        const st = slowestStep(p);
+        if (!st || !st.duration) return [];
+        return ["Slowest step ", el("b", { text: `${st.label} · ${fmtDur(st.duration)}` }), ` (${Math.round((st.duration / Math.max(1, p.elapsed)) * 100)}%)`];
+      }
+
+      const RAN = new Set(["done", "running", "failed", "held", "stalled"]);
+      /**
+       * What a step's state and artifacts add to its log: facts the events may
+       * not carry (runs recorded before events had `details`), and links to the
+       * artifact the step wrote, shown in the side panel.
+       */
+      function stepRefs(p, st, lines) {
+        if (!RAN.has(st.status)) return [];
+        const s = p.entry.state;
+        // Same rule as the notes `emit` derives: the log already has the fact
+        // itself or the phrase given for it, never just the bare value.
+        const says = (phrases) => lines.some((l) => phrases.some((ph) => l.text.includes(ph)));
+        const refs = [];
+        const fact = (label, text, ...phrases) => {
+          if (text && !says([`${label}: ${text}`, ...phrases])) refs.push({ text: `${label}: ${text}` });
+        };
+        if (st.id === "research" && p.artifacts.research) refs.push({ key: "research", text: "Research notes" });
+        if (st.id === "plan") fact("Track", s.track);
+        if (st.id === "migrate") fact("Diff", s.diffStats, s.diffStats);
+        if (st.id === "prove" && p.proofs.length) refs.push({ key: "proof", text: `${p.proofs.length} proof file${p.proofs.length === 1 ? "" : "s"}` });
+        if (st.id === "verify") {
+          fact("Blind verifier", s.verifierVerdict);
+          if (p.artifacts.verifierMd) refs.push({ key: "verifier", text: "verifier.md" });
+        }
+        if (st.id === "ci") fact("CI", s.ciState, `CI ${s.ciState}`);
+        // The brief belongs to the step the PR was held in, whichever that was.
+        if (st.status === "held" && p.artifacts.assessment) refs.push({ key: "decision", text: "Decision brief" });
+        return refs;
+      }
+      /** Opens and scrolls to a side-panel section of the open sheet. */
+      function revealSide(key) {
+        const target = $("sheet").querySelector(`.side [data-key="${key}"]`);
+        if (!target) return;
+        if (target.tagName === "DETAILS") target.open = true;
+        target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+      function stepLog(p, st, lines) {
+        const refs = stepRefs(p, st, lines);
+        const out = lines.map((l) => el("span", null, el("b", { text: fmtWallS(l.t) }), l.text));
+        for (const r of refs) out.push(r.key
+          ? el("button", { type: "button", class: "job-ref", onclick: () => revealSide(r.key) }, `↳ ${r.text}`)
+          : el("span", { class: "job-fact" }, el("b", { text: "·" }), r.text));
+        if (out.length) return out;
+        const empty = { skipped: "Not needed on this track.", pending: "Not started.", notrun: "Not run.", waiting: "Waiting for a human to merge.", running: "Working; no notes yet." }[st.status] || "No notes recorded for this step.";
+        return el("span", { class: "empty-log", text: empty });
       }
 
       function decisionBlock(p, md) {

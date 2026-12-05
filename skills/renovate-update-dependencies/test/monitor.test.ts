@@ -30,6 +30,7 @@ import {
   initRun,
   prDirPath,
   prKey,
+  readEvents,
   upsertPrState,
   writeDiscoveryResult,
   writeVerifierRecord,
@@ -1253,12 +1254,48 @@ describe("init-run monitor commands and opt-in auto_launch", () => {
     assert.equal(step(retried, "research").status, "running");
     assert.deepEqual(step(retried, "research").intervals, [{ start: 5, end: 60 }, { start: 800, end: 900 }]);
 
+    // Derived `details` notes join the step's log after its message, marked as derived.
+    const noted = sandbox.deriveSteps!(
+      [ev(5, "researching"), { ts: at(30), type: "pr.updated", phase: "proving", message: "pnpm test passed", details: ["Proof added: test.txt"] }, ev(60, "ci-wait")],
+      { phase: "ci-wait", updatedAt: at(60) },
+      null,
+      ctx,
+    );
+    assert.deepEqual(step(noted, "prove").messages.map((m: any) => [m.text, Boolean(m.auto)]), [["pnpm test passed", false], ["Proof added: test.txt", true]]);
+
     // Still running: the current step runs until now; later steps are pending.
     const running = sandbox.deriveSteps!([ev(700, "preflight"), ev(760, "researching")], { phase: "researching", updatedAt: at(760) }, null, ctx);
     assert.equal(step(running, "research").status, "running");
     assert.deepEqual(step(running, "research").intervals, [{ start: 760, end: 900 }]);
     assert.equal(step(running, "plan").status, "pending");
     assert.equal(running.endT, 900);
+  });
+
+  test("step log adds the state's facts and artifact links a step's events don't carry", () => {
+    const html = readFileSync(dashboardPath, "utf8");
+    const script = html.match(/<script>([\s\S]*?)<\/script>/)![1];
+    const refs = script.match(/(const RAN = new Set[\s\S]*?function stepRefs\([\s\S]*?\n      \})/);
+    assert.ok(refs, "Expected RAN and stepRefs in dashboard.html");
+    const sandbox: { stepRefs?: (...args: unknown[]) => any } = {};
+    runInNewContext(`${refs[1]}\nthis.stepRefs = stepRefs;`, sandbox, { timeout: 1000 });
+    const pr = {
+      entry: { state: { track: "fast-path", ciState: "green", verifierVerdict: "APPROVE" } },
+      artifacts: { research: true, verifierMd: true },
+      proofs: [{}, {}, {}],
+      outcome: "merged-clean",
+    };
+    const call = (id: string, status: string, lines: Array<{ text: string }> = []) => JSON.parse(JSON.stringify(sandbox.stepRefs!(pr, { id, status }, lines)));
+    assert.deepEqual(call("research", "done"), [{ key: "research", text: "Research notes" }]);
+    assert.deepEqual(call("plan", "done"), [{ text: "Track: fast-path" }]);
+    assert.deepEqual(call("plan", "done", [{ text: "Track: fast-path" }]), [], "a fact the log already states isn't repeated");
+    assert.deepEqual(call("plan", "done", [{ text: "Nothing on the fast-path list" }]), [{ text: "Track: fast-path" }], "a bare value in other words isn't the fact");
+    assert.deepEqual(call("prove", "running"), [{ key: "proof", text: "3 proof files" }]);
+    assert.deepEqual(call("verify", "done"), [{ text: "Blind verifier: APPROVE" }, { key: "verifier", text: "verifier.md" }]);
+    assert.deepEqual(call("ci", "done", [{ text: "CI green on f8fb2ad: 2 checks passed" }]), []);
+    assert.deepEqual(call("prove", "skipped"), [], "a step that never ran gets no links");
+    // The decision brief goes on whichever step the PR was held in.
+    const held = { ...pr, outcome: "held", artifacts: { assessment: true } };
+    assert.deepEqual(JSON.parse(JSON.stringify(sandbox.stepRefs!(held, { id: "research", status: "held" }, []))), [{ key: "decision", text: "Decision brief" }]);
   });
 
   test("monitor --demo seeds multi-repo fixture with proofs, briefs, historical run, and live simulation", async () => {
@@ -1290,6 +1327,18 @@ describe("init-run monitor commands and opt-in auto_launch", () => {
     assert.ok(pr398);
     assert.equal(pr398.proofs.length, 3);
     assert.equal(pr398.artifacts.verifierMd, true);
+
+    // Each fact is recorded in its own phase, so its derived note lands on that step.
+    const notes = readEvents(seeded.activeRunDir)
+      .filter((e) => e.prNumber === 398)
+      .flatMap((e) => (e.details ?? []).map((d) => `${e.phase}: ${d}`));
+    assert.deepEqual(notes, [
+      "planning: Track: migrate",
+      "migrating: Summary: Removed deprecated context.getFilename() calls in 2 custom lint rules",
+      "migrating: Diff scope: 5 files changed (agent edits)",
+      "migrating: Diff: 5 files changed, 41 insertions(+), 37 deletions(-)",
+      "proving: Proof added: eslint-smoke.svg, pixel.png, lint-output.txt",
+    ]);
 
     // Live simulation advances PR #412 from migrating -> proving
     const stop = startDemoSimulation(seeded.activeRunDir, { intervalMs: 250 });

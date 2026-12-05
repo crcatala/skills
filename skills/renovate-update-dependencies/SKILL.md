@@ -324,6 +324,15 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
    - Emit `researching` when each PR starts and its result as soon as that PR
      finishes. Don't batch emits at the end of the repo or run, or `monitor`
      shows nothing until everything is done.
+   - Emit each phase (`planning`, `migrating`, `proving`) as the PR enters it,
+     with a `--message` saying what the step is doing or found, and repeat
+     `--message` at least every 5 minutes during long installs and test runs.
+     These lines are the monitor's and report's step logs; `emit` already adds
+     notes for track, proof, verdict, CI and diff-scope changes, so the message
+     needn't repeat those. A note lands on the step named by that emit's
+     `--phase`, so record proof with `proving`, and the summary and diff stats
+     with the step that produced them, not with the next phase. A Worker emits
+     these itself (`references/worker-playbook.md`, Progress notes).
 
 3. **Inspect & persist diff scope**:
 
@@ -401,6 +410,7 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
           --repo <repo> --pr <num> --expected-sha <currentHeadSha>
         ```
 
+        It records the wait and its result on the PR (the monitor's CI step).
         On `status: "failed"`, feed `failingLogs` back to the Worker, re-run
         `diff-scope` + Blind Verifier + push + `ci-wait` (up to
         `orchestration.max_ci_retries`, default `3`). Escalate to `held` on

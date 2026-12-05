@@ -45,6 +45,7 @@ import {
 } from "./report.ts";
 import { seedDemoState, startDemoSimulation } from "../lib/demo-fixture.ts";
 import { prKey, runsDir } from "../lib/state.ts";
+import { TERMINAL_PR_PHASES } from "../lib/types.ts";
 import type {
   DiscoverResult,
   ExecutionMode,
@@ -106,15 +107,7 @@ const DASHBOARD_CSP = [
 
 const SVG_SANDBOX_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
-const TERMINAL_PHASES = new Set<PrPhase>([
-  "dry-run-verified",
-  "merged-clean",
-  "migrated-merged",
-  "ready-for-human-merge",
-  "held",
-  "skipped",
-  "failed",
-]);
+const TERMINAL_PHASES = TERMINAL_PR_PHASES;
 
 const PRIORITY_SORT_ORDER: Record<PrPriority, number> = {
   osv: 0,
@@ -1168,7 +1161,7 @@ export function renderTuiFrame(
         ev.repo && ev.prNumber !== undefined
           ? `${ev.repo}#${ev.prNumber}`
           : ev.runId ?? "run";
-      const detailText = ev.message ?? ev.phase ?? ev.type;
+      const detailText = ev.message ?? ev.details?.join("; ") ?? ev.phase ?? ev.type;
       const line = `[${formatEventTime(ev.ts)}] ${stripTerminalControlChars(target)} (${stripTerminalControlChars(ev.type)}): ${stripTerminalControlChars(detailText)}`;
       lines.push(truncateCell(line, cols));
     }
