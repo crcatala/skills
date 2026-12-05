@@ -42,6 +42,17 @@ export const VALID_PR_PHASES: ReadonlySet<PrPhase> = new Set<PrPhase>([
   "failed",
 ]);
 
+/** Phases a PR ends in; a held or failed PR can still be resumed by a new emit. */
+export const TERMINAL_PR_PHASES: ReadonlySet<PrPhase> = new Set<PrPhase>([
+  "dry-run-verified",
+  "merged-clean",
+  "migrated-merged",
+  "ready-for-human-merge",
+  "held",
+  "skipped",
+  "failed",
+]);
+
 export type SkipReason =
   | "cooldown"
   | "action-age"
@@ -566,6 +577,8 @@ export interface PrStateRecord {
   model?: string;
   effort?: string;
   ciState?: "pending" | "green" | "failed" | "timeout" | "unknown";
+  /** Head SHA of the latest `ci-wait`; only that wait's result is recorded. */
+  ciWaitSha?: string;
   message?: string;
   holdReason?: string;
   refactorSummary?: string;

@@ -329,8 +329,10 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
      `--message` at least every 5 minutes during long installs and test runs.
      These lines are the monitor's and report's step logs; `emit` already adds
      notes for track, proof, verdict, CI and diff-scope changes, so the message
-     needn't repeat those. A Worker emits these itself
-     (`references/worker-playbook.md`, Progress notes).
+     needn't repeat those. A note lands on the step named by that emit's
+     `--phase`, so record proof with `proving`, and the summary and diff stats
+     with the step that produced them, not with the next phase. A Worker emits
+     these itself (`references/worker-playbook.md`, Progress notes).
 
 3. **Inspect & persist diff scope**:
 

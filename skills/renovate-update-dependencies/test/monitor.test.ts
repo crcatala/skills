@@ -1288,10 +1288,14 @@ describe("init-run monitor commands and opt-in auto_launch", () => {
     assert.deepEqual(call("research", "done"), [{ key: "research", text: "Research notes" }]);
     assert.deepEqual(call("plan", "done"), [{ text: "Track: fast-path" }]);
     assert.deepEqual(call("plan", "done", [{ text: "Track: fast-path" }]), [], "a fact the log already states isn't repeated");
+    assert.deepEqual(call("plan", "done", [{ text: "Nothing on the fast-path list" }]), [{ text: "Track: fast-path" }], "a bare value in other words isn't the fact");
     assert.deepEqual(call("prove", "running"), [{ key: "proof", text: "3 proof files" }]);
     assert.deepEqual(call("verify", "done"), [{ text: "Blind verifier: APPROVE" }, { key: "verifier", text: "verifier.md" }]);
     assert.deepEqual(call("ci", "done", [{ text: "CI green on f8fb2ad: 2 checks passed" }]), []);
     assert.deepEqual(call("prove", "skipped"), [], "a step that never ran gets no links");
+    // The decision brief goes on whichever step the PR was held in.
+    const held = { ...pr, outcome: "held", artifacts: { assessment: true } };
+    assert.deepEqual(JSON.parse(JSON.stringify(sandbox.stepRefs!(held, { id: "research", status: "held" }, []))), [{ key: "decision", text: "Decision brief" }]);
   });
 
   test("monitor --demo seeds multi-repo fixture with proofs, briefs, historical run, and live simulation", async () => {

@@ -1886,6 +1886,9 @@
           const iv = st && st.intervals[Number(n.dataset.iv)];
           if (iv) Object.assign(n.style, barGeom(p, iv));
         }
+        // A running step can overtake the slowest one between rebuilds.
+        const slow = sheet.querySelector("[data-live-slowest]");
+        if (slow) put(slow, slowestParts(p));
         const tot = sheet.querySelector("[data-live-total]");
         if (tot) setText(tot, fmtDur(p.elapsed));
         const ax = sheet.querySelector("[data-axis-end]");
@@ -1909,8 +1912,7 @@
           el("div", { class: "sub" }, p.url ? el("a", { href: p.url, target: "_blank", rel: "noopener noreferrer" }, icon("branch"), `${p.repo}#${p.number}`, icon("ext")) : el("span", { text: `${p.repo}#${p.number}` }),
             el("span", { text: p.title }), el("span", { text: PRIORITY[p.priority] || p.priority })));
 
-        // A step still running counts too: an hour-long Prove is the slowest step before it ends.
-        const longest = p.steps.reduce((a, b) => (["done", "failed", "held", "running"].includes(b.status) && b.duration > (a ? a.duration : 0) ? b : a), null);
+        const longest = slowestStep(p);
         const jobs = el("div", { class: "jobs" }, el("h3", null, "Steps", el("span", { "data-live-total": "", text: fmtDur(p.elapsed) })));
         if (p.started) jobs.appendChild(el("div", { class: "jobs-axis" }, el("span", { text: fmtWall(p.startT) }), el("span", { "data-axis-end": "", text: "+" + fmtDur(p.elapsed) })));
         for (const st of p.steps) {
@@ -1928,7 +1930,7 @@
         }
         jobs.appendChild(el("div", { class: "jobs-foot" },
           el("span", null, p.started ? ["Started ", el("b", { text: fmtWall(p.startT) }), p.queuedFor > 30 ? ` after ${fmtDur(p.queuedFor)} in the queue` : ""] : p.finished ? "Finished without running any step" : "Waiting for a repo lease"),
-          longest && longest.duration ? el("span", null, "Slowest step ", el("b", { text: `${longest.label} · ${fmtDur(longest.duration)}` }), ` (${Math.round((longest.duration / Math.max(1, p.elapsed)) * 100)}%)`) : null));
+          el("span", { "data-live-slowest": "" }, slowestParts(p))));
 
         const side = el("div", { class: "side" });
         if (p.outcome === "held") {
@@ -1984,6 +1986,16 @@
         }
       }
 
+      /** A step still running counts too: an hour-long Prove is the slowest step before it ends. */
+      function slowestStep(p) {
+        return p.steps.reduce((a, b) => (["done", "failed", "held", "running"].includes(b.status) && b.duration > (a ? a.duration : 0) ? b : a), null);
+      }
+      function slowestParts(p) {
+        const st = slowestStep(p);
+        if (!st || !st.duration) return [];
+        return ["Slowest step ", el("b", { text: `${st.label} · ${fmtDur(st.duration)}` }), ` (${Math.round((st.duration / Math.max(1, p.elapsed)) * 100)}%)`];
+      }
+
       const RAN = new Set(["done", "running", "failed", "held", "stalled"]);
       /**
        * What a step's state and artifacts add to its log: facts the events may
@@ -1993,21 +2005,24 @@
       function stepRefs(p, st, lines) {
         if (!RAN.has(st.status)) return [];
         const s = p.entry.state;
-        const says = (word) => lines.some((l) => l.text.includes(word));
+        // Same rule as the notes `emit` derives: the log already has the fact
+        // itself or the phrase given for it, never just the bare value.
+        const says = (phrases) => lines.some((l) => phrases.some((ph) => l.text.includes(ph)));
         const refs = [];
-        const fact = (label, text) => { if (text && !says(text)) refs.push({ text: `${label}: ${text}` }); };
+        const fact = (label, text, ...phrases) => {
+          if (text && !says([`${label}: ${text}`, ...phrases])) refs.push({ text: `${label}: ${text}` });
+        };
         if (st.id === "research" && p.artifacts.research) refs.push({ key: "research", text: "Research notes" });
-        if (st.id === "plan") {
-          fact("Track", s.track);
-          if (p.outcome === "held" && p.artifacts.assessment) refs.push({ key: "decision", text: "Decision brief" });
-        }
-        if (st.id === "migrate") fact("Diff", s.diffStats);
+        if (st.id === "plan") fact("Track", s.track);
+        if (st.id === "migrate") fact("Diff", s.diffStats, s.diffStats);
         if (st.id === "prove" && p.proofs.length) refs.push({ key: "proof", text: `${p.proofs.length} proof file${p.proofs.length === 1 ? "" : "s"}` });
         if (st.id === "verify") {
           fact("Blind verifier", s.verifierVerdict);
           if (p.artifacts.verifierMd) refs.push({ key: "verifier", text: "verifier.md" });
         }
-        if (st.id === "ci") fact("CI", s.ciState);
+        if (st.id === "ci") fact("CI", s.ciState, `CI ${s.ciState}`);
+        // The brief belongs to the step the PR was held in, whichever that was.
+        if (st.status === "held" && p.artifacts.assessment) refs.push({ key: "decision", text: "Decision brief" });
         return refs;
       }
       /** Opens and scrolls to a side-panel section of the open sheet. */

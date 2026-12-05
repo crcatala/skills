@@ -342,7 +342,7 @@ export function seedDemoState(
     ["verifying", 1430, { verifierVerdict: "APPROVE", verifierApprovedSha: sha398, message: "Blind verifier: APPROVE — Custom rules migrated and RuleTester coverage added" }],
     ["ci-wait", 1400, { message: `Pushed ${sha398.slice(0, 7)} to renovate/eslint-10.x` }],
     ["ci-wait", 1395, { ciState: "pending", message: `CI pending on ${sha398.slice(0, 7)}; waiting for checks` }],
-    ["ci-wait", 1235, { ciState: "green", message: `CI green on ${sha398.slice(0, 7)}: 2 checks passed (2m 40s)` }],
+    ["ci-wait", 1235, { ciState: "green", message: `CI green on ${sha398.slice(0, 7)}: 2 passed (2m 40s)` }],
   ]);
   replayPhases(activeRunDir, "acme/web-app", 412, t, [
     ["preflight", 1170],
@@ -364,7 +364,7 @@ export function seedDemoState(
     ["verifying", 1700, "Running blind verifier (claude/claude-fable-5-2)"],
     ["verifying", 1530, { verifierVerdict: "APPROVE", verifierApprovedSha: sha209 }],
     ["ci-wait", 1500, { ciState: "pending", message: `CI pending on ${sha209.slice(0, 7)}; waiting for checks` }],
-    ["ci-wait", 1150, { ciState: "green", message: `CI green on ${sha209.slice(0, 7)}: 3 checks passed (5m 50s)` }],
+    ["ci-wait", 1150, { ciState: "green", message: `CI green on ${sha209.slice(0, 7)}: 3 passed (5m 50s)` }],
   ]);
   replayPhases(activeRunDir, "acme/api-server", 205, t, [
     ["preflight", 1090],
@@ -397,7 +397,7 @@ export function seedDemoState(
     ["proving", 1150, "CLI smoke: 18 checks passed"],
     ["proving", 1080, { proofFiles: ["proof/cli-smoke.svg"] }],
     ["ci-wait", 1060, { ciState: "pending", message: `CI pending on ${sha88.slice(0, 7)}; waiting for checks` }],
-    ["ci-wait", 900, { ciState: "green", message: `CI green on ${sha88.slice(0, 7)}: 1 check passed (2m 40s)` }],
+    ["ci-wait", 900, { ciState: "green", message: `CI green on ${sha88.slice(0, 7)}: 1 passed (2m 40s)` }],
   ]);
 
   // PR 1: Active OSV security bump (migrating -> will tick live during simulation!)
@@ -937,7 +937,7 @@ export function startDemoSimulation(
       upsertPrState(runDir, "acme/web-app", 412, {
         phase: "ci-wait",
         ciState: "green",
-        message: `CI green on ${sha412.slice(0, 7)}: 2 checks passed (1m 55s)`,
+        message: `CI green on ${sha412.slice(0, 7)}: 2 passed (1m 55s)`,
       });
       upsertPrState(runDir, "acme/web-app", 412, {
         phase: "migrated-merged",

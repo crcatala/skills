@@ -132,6 +132,13 @@ describe("step notes derived from state changes", () => {
       [],
     );
     assert.deepEqual(describePrChange(base, { phase: "verifying", verifierVerdict: "APPROVE" }), ["Blind verifier: APPROVE"]);
+    // Field phrases: ci-wait's "CI green on …", discover's "Skipped during discovery: cooldown".
+    assert.deepEqual(describePrChange(base, { phase: "ci-wait", ciState: "green", message: "CI green on f8fb2ad: 2 passed" }), []);
+    assert.deepEqual(describePrChange(base, { phase: "skipped", skipReason: "cooldown", message: "Skipped during discovery: cooldown" }), []);
+    // A bare value inside other words is not the note: "Nothing to migrate" doesn't say the track.
+    assert.deepEqual(describePrChange(base, { phase: "planning", track: "migrate", message: "Nothing to migrate" }), ["Track: migrate"]);
+    assert.deepEqual(describePrChange(base, { phase: "held", holdReason: "Needs a threshold decision", message: "threshold" }), ["Hold: Needs a threshold decision"]);
+    assert.deepEqual(describePrChange(base, { phase: "ci-wait", ciState: "green", message: "All CI checks green" }), ["CI: green"]);
     // A new approval of a new head is a new verdict even when the verdict word is the same.
     assert.deepEqual(
       describePrChange({ ...base, verifierVerdict: "APPROVE", verifierApprovedSha: "a".repeat(40) }, {
@@ -151,7 +158,9 @@ describe("step notes derived from state changes", () => {
     assert.equal(scope, "Diff scope: 2 files changed (agent edits); forbidden: .github/workflows/ci.yml");
     const many = Array.from({ length: 8 }, (_, i) => `proof/p${i}.txt`);
     assert.deepEqual(describePrChange(null, { phase: "proving", proofFiles: many }), ["Proof added: p0.txt, p1.txt, p2.txt, p3.txt, p4.txt +3 more"]);
-    assert.deepEqual(describePrChange(null, { phase: "proving", proofFiles: ["javascript:alert(1)", "<img src=x>.png"] }), []);
+    // Names that aren't plain are counted, not shown; letters in any script are plain.
+    assert.deepEqual(describePrChange(null, { phase: "proving", proofFiles: ["javascript:alert(1)", "<img src=x>.png"] }), ["Proof added: 2 files"]);
+    assert.deepEqual(describePrChange(null, { phase: "proving", proofFiles: ["proof/résumé.png", "proof/a#1.png", "x:y"] }), ["Proof added: résumé.png, a#1.png +1 more"]);
   });
 
   test("upsertPrState puts the notes on the event, next to the message", () => {

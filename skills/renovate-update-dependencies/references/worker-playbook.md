@@ -67,9 +67,14 @@ node {baseDir}/scripts/cli.ts emit --run-dir <runDir> --repo <repo> --pr <num> \
   the call sites you changed, a test result). A step with no emit shows no
   timing and no log.
 - During long installs, builds or test runs, emit a `--message` heartbeat at
-  least every 5 minutes, or the step looks stuck.
+  least every 5 minutes, or the step looks stuck. If a command runs longer
+  than that, start it in the background and emit while it runs; where that
+  isn't possible, emit before it starts (naming the command) and when it ends.
 - `emit` adds notes for `--track`, `--proof`, `--refactor-summary`,
   `--diff-stats` and verdict changes itself; don't repeat them in `--message`.
+  A note lands on the step named by that emit's `--phase`: register proof with
+  `--phase proving`, and record `--refactor-summary` and `--diff-stats` with
+  the phase you're in when you finish that work, not the next one.
 
 ### Step 1: Preflight & Rebase
 - Confirm the worktree is on the Renovate branch prepared by
