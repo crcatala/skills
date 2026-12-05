@@ -1,0 +1,343 @@
+import { mkdirSync } from "node:fs";
+import { basename, join } from "node:path";
+import { getBoolFlag, getNumberFlag, getStringFlag, parseArgs, UsageError } from "../lib/args.ts";
+import {
+  boatExecDetach,
+  boatExecStream,
+  boatProcessKill,
+  boatProcessStatus,
+  boatSavedSnapshotExists,
+  boatSignedIn,
+  boatDownload,
+  defaultBoatClient,
+  type BoatClient,
+} from "../lib/boat.ts";
+import { getStateRoot, loadConfig } from "../lib/config.ts";
+import { defaultCommandRunner } from "../lib/exec.ts";
+import { LEASE_IDLE_MS } from "../lib/leases.ts";
+import {
+  ensureTtl,
+  REMOTE_REPO,
+  reapSandboxes,
+  remoteChanges,
+  sandboxDown,
+  type SandboxContext,
+  sandboxUp,
+  syncBackFromSandbox,
+  syncToSandbox,
+} from "../lib/sandbox.ts";
+import { prDirPath, readPrState, readRunMeta, withFileLockAsync } from "../lib/state.ts";
+import type { ResolvedRepoConfig, SandboxRecord } from "../lib/types.ts";
+
+const HELP = [
+  "Usage: cli.ts sandbox <action> [options]",
+  "",
+  "Runs a PR's project commands in a throwaway boat.dev sandbox (execution.backend: boat).",
+  "The worktree stays on this host and is the source of truth; see references/remote-execution.md.",
+  "Every action except check and reap takes --run-dir <dir> --repo <o/r> --pr <n>.",
+  "",
+  "Actions:",
+  "  check                       boat CLI signed in and the configured snapshot saved",
+  "  up      --worktree <path>   Create the PR's sandbox (or reuse its live one) and sync the worktree",
+  "  sync                        Send the worktree's current state (no-op when unchanged)",
+  "  exec    [--cwd <dir>] [--no-sync] [--sync-back] [--detach] -- <command>",
+  "                              Sync, run <command> in the sandbox's copy (bash login shell), stream its",
+  "                              output and exit with its exit code. One argument is a shell script; several",
+  "                              are quoted and joined. --cwd is relative to the repo root. --sync-back",
+  "                              brings files the command changed (lockfile, codemod) into the worktree.",
+  "                              --detach starts a server in the background and prints its processId.",
+  "  status  --process <pid>     Status and recent output of a --detach process",
+  "  kill    --process <pid>     Stop a --detach process and everything it started",
+  "  sync-back                   Bring files changed in the sandbox into the worktree",
+  "  pull    --from <path> [--name <file>]",
+  "                              Copy a sandbox file (relative to the repo root, ~/…, or /tmp/…) into prs/<id>/proof/",
+  "  down                        Delete the PR's sandbox and confirm it is gone",
+  "  reap    [--run-dir <dir>] [--state-root <dir>] [--dry-run]",
+  "                              Delete this host's skill sandboxes whose run finished, vanished or went idle",
+  "                              (with --run-dir: every sandbox of that run)",
+].join("\n");
+
+interface PrTarget {
+  runDir: string;
+  repo: string;
+  prNumber: number;
+}
+
+function requireTarget(flags: Record<string, string | boolean | string[]>, action: string): PrTarget {
+  const runDir = getStringFlag(flags, "run-dir");
+  const repo = getStringFlag(flags, "repo");
+  const prNumber = getNumberFlag(flags, "pr");
+  if (!runDir || !repo || prNumber === undefined) {
+    throw new UsageError(`sandbox ${action} requires --run-dir, --repo and --pr`);
+  }
+  return { runDir, repo, prNumber };
+}
+
+function resolvedConfig(t: PrTarget, worktreeDir?: string): ResolvedRepoConfig {
+  return loadConfig({
+    runDir: t.runDir,
+    repo: t.repo,
+    // The PR's own config file can only narrow settings (e.g. keep commands local).
+    repoRoot: worktreeDir,
+  });
+}
+
+function assertRunAllowsSandbox(t: PrTarget, cfg: ResolvedRepoConfig): string {
+  const meta = readRunMeta(t.runDir);
+  if (!meta) throw new Error(`No run.json found in run directory ${t.runDir}`);
+  if (meta.mode === "plan-only") throw new Error("plan-only runs never run project commands; no sandbox");
+  if (cfg.execution.backend !== "boat") {
+    throw new Error(
+      `execution.backend is "${cfg.execution.backend}" for ${t.repo}; run project commands on this host instead`,
+    );
+  }
+  return meta.runId;
+}
+
+function liveRecord(t: PrTarget): SandboxRecord {
+  const sb = readPrState(t.runDir, t.repo, t.prNumber)?.sandbox;
+  if (!sb || sb.deletedAt) {
+    throw new Error(`no live sandbox for ${t.repo}#${t.prNumber}; run \`sandbox up --worktree <path>\` first`);
+  }
+  return sb;
+}
+
+function lockPath(t: PrTarget): string {
+  return join(prDirPath(t.runDir, t.repo, t.prNumber), "sandbox.lock");
+}
+
+/** Sync and sandbox creation hold the PR's lock: a dev server and a test run may start together. */
+function withSandboxLock<T>(t: PrTarget, fn: () => Promise<T>): Promise<T> {
+  mkdirSync(prDirPath(t.runDir, t.repo, t.prNumber), { recursive: true });
+  return withFileLockAsync(lockPath(t), fn, { timeoutMs: 15 * 60_000, staleMs: 20 * 60_000, expireLiveHolder: false });
+}
+
+function shellQuote(arg: string): string {
+  return /^[A-Za-z0-9_./:=@%+-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
+}
+
+export function commandFromPositionals(positionals: string[]): string {
+  if (positionals.length === 0) throw new UsageError("sandbox exec needs a command after --");
+  return positionals.length === 1 ? positionals[0] : positionals.map(shellQuote).join(" ");
+}
+
+export function remoteCwd(sub: string | undefined): string {
+  if (!sub || sub === ".") return REMOTE_REPO;
+  if (sub.startsWith("/") || sub.split("/").includes("..")) {
+    throw new UsageError("--cwd must be a path inside the repo (relative, no ..)");
+  }
+  return `${REMOTE_REPO}/${sub.replace(/^\.\//, "")}`;
+}
+
+/** A sandbox path for scp: relative to the sandbox home, or under /tmp. */
+export function remoteSourcePath(from: string): string {
+  if (from.split("/").includes("..")) throw new UsageError("--from must not contain ..");
+  if (from.startsWith("~/")) return from.slice(2);
+  if (from.startsWith("/")) {
+    if (!from.startsWith("/tmp/")) {
+      throw new UsageError("--from must be relative to the repo root, start with ~/, or be under /tmp");
+    }
+    return from;
+  }
+  return `${REMOTE_REPO}/${from.replace(/^\.\//, "")}`;
+}
+
+function print(obj: unknown): void {
+  console.log(JSON.stringify(obj, null, 2));
+}
+
+export async function cliSandbox(argv: string[], deps: { client?: BoatClient } = {}): Promise<void> {
+  const [action, ...rest] = argv;
+  const { flags, positionals } = parseArgs(rest, {
+    booleanFlags: ["help", "sync", "sync-back", "detach", "dry-run"],
+    valueFlags: ["run-dir", "repo", "pr", "worktree", "cwd", "process", "from", "name", "state-root"],
+  });
+  if (!action || action === "--help" || action === "help" || getBoolFlag(flags, "help")) {
+    console.log(HELP);
+    return;
+  }
+  const client = deps.client ?? defaultBoatClient();
+  const run = defaultCommandRunner;
+
+  switch (action) {
+    case "check": {
+      const cfg = loadConfig({ runDir: getStringFlag(flags, "run-dir") });
+      const signedIn = await boatSignedIn(client);
+      const snapshot = signedIn.ok ? await boatSavedSnapshotExists(client, cfg.execution.boat.snapshot) : false;
+      const ok = signedIn.ok && snapshot;
+      print({
+        ok,
+        backend: cfg.execution.backend,
+        boat: signedIn.detail,
+        snapshot: { name: cfg.execution.boat.snapshot, ready: snapshot },
+      });
+      if (!ok) process.exitCode = 1;
+      return;
+    }
+
+    case "reap": {
+      const runDir = getStringFlag(flags, "run-dir");
+      const stateRoot = getStringFlag(flags, "state-root") ?? getStateRoot();
+      const runId = runDir ? readRunMeta(runDir)?.runId : undefined;
+      if (runDir && !runId) throw new Error(`No run.json found in run directory ${runDir}`);
+      const entries = await reapSandboxes(client, {
+        stateRoot,
+        runId,
+        idleMs: LEASE_IDLE_MS,
+        dryRun: getBoolFlag(flags, "dry-run") ?? false,
+      });
+      print({ reaped: entries });
+      if (entries.some((e) => e.deleted === false)) process.exitCode = 1;
+      return;
+    }
+
+    case "up": {
+      const t = requireTarget(flags, action);
+      const worktreeDir = getStringFlag(flags, "worktree");
+      if (!worktreeDir) throw new UsageError("sandbox up requires --worktree <path>");
+      const cfg = resolvedConfig(t, worktreeDir);
+      const runId = assertRunAllowsSandbox(t, cfg);
+      const ctx: SandboxContext = { client, run, ...t };
+      const out = await withSandboxLock(t, async () => {
+        const existing = readPrState(t.runDir, t.repo, t.prNumber)?.sandbox;
+        const { record, created } = await sandboxUp(ctx, { runId, worktreeDir, execution: cfg.execution, existing });
+        const synced = await syncToSandbox(ctx, record, cfg.sync_exclude);
+        return { created, record: synced.record, sync: synced.result };
+      });
+      print({
+        sandbox: out.record.id,
+        name: out.record.name,
+        created: out.created,
+        expiresAt: out.record.expiresAt,
+        sync: out.sync,
+        next: `cli.ts sandbox exec --run-dir ${t.runDir} --repo ${t.repo} --pr ${t.prNumber} -- '<command>'`,
+      });
+      return;
+    }
+
+    case "sync": {
+      const t = requireTarget(flags, action);
+      const record = liveRecord(t);
+      const cfg = resolvedConfig(t, record.worktreeDir);
+      assertRunAllowsSandbox(t, cfg);
+      const ctx: SandboxContext = { client, run, ...t };
+      const res = await withSandboxLock(t, async () => syncToSandbox(ctx, liveRecord(t), cfg.sync_exclude));
+      print({ sandbox: record.id, sync: res.result });
+      return;
+    }
+
+    case "exec": {
+      const t = requireTarget(flags, action);
+      const command = commandFromPositionals(positionals);
+      const cwd = remoteCwd(getStringFlag(flags, "cwd"));
+      let record = liveRecord(t);
+      const cfg = resolvedConfig(t, record.worktreeDir);
+      assertRunAllowsSandbox(t, cfg);
+      const ctx: SandboxContext = { client, run, ...t };
+      record = await ensureTtl(ctx, record, cfg.execution.boat.ttl_minutes);
+      if (getBoolFlag(flags, "sync") !== false) {
+        record = (await withSandboxLock(t, async () => syncToSandbox(ctx, liveRecord(t), cfg.sync_exclude))).record;
+      }
+      if (getBoolFlag(flags, "detach")) {
+        const started = await boatExecDetach(client, record.id, command, { cwd });
+        print({
+          sandbox: record.id,
+          ...started,
+          next: `cli.ts sandbox status|kill --run-dir ${t.runDir} --repo ${t.repo} --pr ${t.prNumber} --process ${started.processId}`,
+        });
+        return;
+      }
+      const startedAt = Date.now();
+      const res = await boatExecStream(client, record.id, command, {
+        cwd,
+        onStdout: (s) => process.stdout.write(s),
+        onStderr: (s) => process.stderr.write(s),
+      });
+      const secs = ((Date.now() - startedAt) / 1000).toFixed(1);
+      let trailer = `[sandbox ${record.id}] exit ${res.exitCode} in ${secs}s`;
+      if (getBoolFlag(flags, "sync-back")) {
+        const back = await withSandboxLock(t, async () =>
+          syncBackFromSandbox(ctx, liveRecord(t), cfg.sync_exclude, prDirPath(t.runDir, t.repo, t.prNumber)),
+        );
+        trailer += back.changes.length
+          ? `; ${back.applied ? "applied" : "NOT applied"} ${back.changes.length} changed file(s) to the worktree: ${back.changes.map((c) => c.path).join(", ")}`
+          : "; no files changed";
+        if (back.note) trailer += ` (${back.note})`;
+      } else {
+        const changes = await remoteChanges(ctx, record).catch(() => []);
+        if (changes.length) {
+          trailer += `; the command changed ${changes.length} file(s) in the sandbox only: ${changes
+            .slice(0, 10)
+            .map((c) => c.path)
+            .join(", ")}${changes.length > 10 ? ", …" : ""} (\`sandbox sync-back\` applies them; the next sync discards them)`;
+        }
+      }
+      process.stderr.write(`${trailer}\n`);
+      process.exitCode = res.exitCode;
+      return;
+    }
+
+    case "status":
+    case "kill": {
+      const t = requireTarget(flags, action);
+      const pid = getNumberFlag(flags, "process");
+      if (pid === undefined) throw new UsageError(`sandbox ${action} requires --process <pid>`);
+      const record = liveRecord(t);
+      const res = action === "status"
+        ? await boatProcessStatus(client, record.id, pid)
+        : await boatProcessKill(client, record.id, pid);
+      print({ sandbox: record.id, ...res });
+      return;
+    }
+
+    case "sync-back": {
+      const t = requireTarget(flags, action);
+      const record = liveRecord(t);
+      const cfg = resolvedConfig(t, record.worktreeDir);
+      assertRunAllowsSandbox(t, cfg);
+      const ctx: SandboxContext = { client, run, ...t };
+      const back = await withSandboxLock(t, async () =>
+        syncBackFromSandbox(ctx, liveRecord(t), cfg.sync_exclude, prDirPath(t.runDir, t.repo, t.prNumber)),
+      );
+      print({ sandbox: record.id, applied: back.applied, changes: back.changes, ...(back.patchFile ? { patchFile: back.patchFile } : {}), ...(back.note ? { note: back.note } : {}) });
+      if (!back.applied) process.exitCode = 1;
+      return;
+    }
+
+    case "pull": {
+      const t = requireTarget(flags, action);
+      const from = getStringFlag(flags, "from");
+      if (!from) throw new UsageError("sandbox pull requires --from <path>");
+      const remote = remoteSourcePath(from);
+      const name = basename(getStringFlag(flags, "name") ?? remote);
+      if (!name || name.startsWith(".")) throw new UsageError("--name must be a plain file name");
+      const record = liveRecord(t);
+      const proofDir = join(prDirPath(t.runDir, t.repo, t.prNumber), "proof");
+      mkdirSync(proofDir, { recursive: true });
+      const local = join(proofDir, name);
+      await boatDownload(client, record.id, remote, local);
+      print({ sandbox: record.id, from: remote, file: local });
+      return;
+    }
+
+    case "down": {
+      const t = requireTarget(flags, action);
+      const sb = readPrState(t.runDir, t.repo, t.prNumber)?.sandbox;
+      if (!sb) {
+        print({ deleted: false, reason: "no sandbox recorded for this PR" });
+        return;
+      }
+      if (sb.deletedAt) {
+        print({ sandbox: sb.id, deleted: true, deletedAt: sb.deletedAt });
+        return;
+      }
+      const next = await sandboxDown({ client, run, ...t }, sb);
+      print({ sandbox: sb.id, deleted: Boolean(next.deletedAt), ...(next.deleteError ? { error: next.deleteError } : {}) });
+      if (!next.deletedAt) process.exitCode = 1;
+      return;
+    }
+
+    default:
+      throw new UsageError(`Unknown sandbox action: ${action}\n\n${HELP}`);
+  }
+}

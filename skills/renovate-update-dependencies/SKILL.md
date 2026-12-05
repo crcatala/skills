@@ -22,6 +22,7 @@ Reference playbooks (read before dispatching the corresponding role):
 - [references/verifier-isolation.md](references/verifier-isolation.md) — why the Verifier runs guarded, when an OS sandbox applies, `policy.verifier_sandbox`
 - [references/usage.md](references/usage.md) — the user-facing guide shown for `help`: modes, scope, flags, common settings
 - [references/pr-comments.md](references/pr-comments.md) — the scrubbed review comment: when it posts, what it never contains, `github.post_comments` / `attach_screenshots`
+- [references/remote-execution.md](references/remote-execution.md) — optional boat.dev sandboxes for a PR's project commands (`execution.backend: boat`, `cli.ts sandbox`)
 
 ## Requirements
 

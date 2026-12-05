@@ -116,6 +116,28 @@ export interface VerifyConfig {
   smoke_flows?: string[];
 }
 
+export type ExecutionBackend = "local" | "boat";
+
+export type BoatSandboxType = "small" | "default" | "large" | "xlarge";
+
+/**
+ * Where a PR's project commands (install, tests, dev server, browser) run.
+ * `local`: on this host. `boat`: in a throwaway boat.dev sandbox per PR, driven
+ * by `cli.ts sandbox`; agents, worktrees and gates stay on this host.
+ */
+export interface ExecutionConfig {
+  backend: ExecutionBackend;
+  boat: {
+    /** Saved snapshot every sandbox starts from (see docs/plans or references/remote-execution.md). */
+    snapshot: string;
+    type: BoatSandboxType;
+    /** Auto-stop deadline; with no snapshots a stop erases the sandbox. `sandbox exec` extends it. */
+    ttl_minutes: number;
+    /** boat environment that holds the network policy; "" uses the account default. */
+    environment: string;
+  };
+}
+
 export interface RepoOverride {
   merge_strategy?: MergeStrategy;
   github?: {
@@ -135,6 +157,12 @@ export interface RepoOverride {
   };
   runtime_constraints?: Record<string, string>;
   verify?: VerifyConfig;
+  execution?: {
+    /** A repo's own file may only choose `local`. */
+    backend?: ExecutionBackend;
+    /** Git pathspecs left out of the sandbox upload (large assets tests don't read). */
+    sync_exclude?: string[];
+  };
 }
 
 export type WorkerDispatch = "subagents" | "inline";
@@ -201,6 +229,7 @@ export interface SkillConfig {
     web_port: number;
     keep_runs: number;
   };
+  execution: ExecutionConfig;
   repos: Record<string, RepoOverride>;
 }
 
@@ -208,6 +237,8 @@ export interface ResolvedRepoConfig extends SkillConfig {
   repo?: string;
   runtime_constraints: Record<string, string>;
   verify: VerifyConfig;
+  /** Per-repo `execution.sync_exclude` pathspecs. */
+  sync_exclude: string[];
   config_sources: string[];
 }
 
@@ -588,7 +619,30 @@ export interface PrStateRecord {
   reviewCommentUrl?: string;
   /** Discovery notes for the owner (shown in the report and the PR comment). */
   notes?: string[];
+  /** Remote sandbox this PR's commands run in (`execution.backend: boat`). */
+  sandbox?: SandboxRecord;
   updatedAt: string;
+}
+
+export interface SandboxRecord {
+  provider: "boat";
+  id: string;
+  name: string;
+  snapshot: string;
+  type: BoatSandboxType;
+  createdAt: string;
+  /** Auto-stop deadline as last set (create or extend). */
+  expiresAt: string;
+  /** Host worktree the sandbox mirrors (recorded by `sandbox up`). */
+  worktreeDir: string;
+  /** Git tree the sandbox's ~/repo holds (after the last sync or sync-back). */
+  syncedTree?: string;
+  /** Deterministic sync commit of `syncedTree`; the same SHA exists on both sides. */
+  syncedCommit?: string;
+  syncedAt?: string;
+  deletedAt?: string;
+  /** Why the sandbox could not be confirmed deleted. */
+  deleteError?: string;
 }
 
 export interface RunEvent {

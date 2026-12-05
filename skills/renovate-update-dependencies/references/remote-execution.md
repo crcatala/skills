@@ -1,0 +1,90 @@
+# Remote Execution on boat.dev
+
+With `execution.backend: "boat"` (see `config-schema.md`), a PR's project
+commands run in a throwaway boat.dev sandbox instead of on this host. The
+host keeps the bare mirror, the worktree, every agent and every gate
+(`diff-scope`, the Blind Verifier, push, `ci-wait`, `safe-merge`). Only
+commands that need the project's installed dependencies run remotely:
+installs, builds, typecheck, lint, tests, codemods, dev servers and the
+headless browser. No agent, model login, GitHub token or secret reaches the
+sandbox.
+
+## Requirements
+
+- The `boat` CLI, signed in (`boat status --check`), ideally with a `ci`
+  preset API key: it can create, use and delete only the sandboxes it made.
+- A saved snapshot named by `execution.boat.snapshot` (default
+  `renovate-base`) with the toolchains: mise (Node, Ruby, Python versions
+  picked from `.nvmrc`, `.ruby-version`, `.python-version`, `.mise.toml`),
+  corepack (pnpm, yarn), agent-browser on the sandbox's Chrome.
+
+`init-run` checks both and creates no run when either is missing.
+
+## Commands
+
+All take `--run-dir <dir> --repo <owner/repo> --pr <n>`.
+
+```bash
+node {baseDir}/scripts/cli.ts sandbox up   ... --worktree <worktreeDir>  # create (or reuse) and sync
+node {baseDir}/scripts/cli.ts sandbox exec ... -- 'npm ci --ignore-scripts'
+node {baseDir}/scripts/cli.ts sandbox exec ... --sync-back -- 'npx some-codemod'
+node {baseDir}/scripts/cli.ts sandbox exec ... --detach -- 'npm run dev -- --host 127.0.0.1 --port 5173'
+node {baseDir}/scripts/cli.ts sandbox exec ... -- 'agent-browser open http://127.0.0.1:5173/'
+node {baseDir}/scripts/cli.ts sandbox pull ... --from '~/shot.png' --name home.png   # into prs/<id>/proof/
+node {baseDir}/scripts/cli.ts sandbox kill ... --process <pid>
+node {baseDir}/scripts/cli.ts sandbox down ...
+```
+
+- `exec` runs in a bash login shell at the repo root (`--cwd <dir>` for a
+  subfolder), streams the output and exits with the command's exit code. One
+  argument after `--` is a shell script; several are quoted and joined.
+- Before each `exec` the worktree is synced (skip with `--no-sync`), and the
+  auto-stop deadline is pushed out when less than 20 minutes remain.
+- After an `exec`, the last stderr line reports files the command changed in
+  the sandbox. They stay there until `--sync-back` (or `sandbox sync-back`)
+  brings them into the worktree, as unstaged changes; the next sync
+  otherwise discards them. Use `--sync-back` for anything whose output
+  belongs in the PR: lockfile regeneration, codemods, formatters.
+- Dev servers: start with `--detach`, wait for the port with an `exec` that
+  polls `curl`, then drive the browser with `exec`. Bind to `127.0.0.1`;
+  never publish a port.
+
+## Sync model
+
+The worktree is the source of truth. Its working state (tracked files, plus
+untracked files `.gitignore` does not exclude, minus `sync_exclude`) is
+written as a git tree through a temporary index, wrapped in a commit with
+fixed metadata, and sent as a git bundle: the whole tree the first time,
+only the missing objects after that. The same tree and parent give the same
+commit SHA on both sides, so the sandbox proves it holds exactly that tree.
+The sandbox copy is a fresh repo with one synced commit per state: it has no
+`origin` remote or project history, so scripts that run
+`git merge-base origin/main` behave as in a shallow CI checkout.
+
+## Lifecycle and cost
+
+1. `sandbox up` records the sandbox in `prs/<id>/state.json` before using it.
+2. Sandboxes start with `--no-env` (none of the owner's secrets) and
+   `--no-snapshots` (a stop erases them) and a `ttl_minutes` auto-stop
+   deadline. If this host dies, the sandbox stops and is erased by itself.
+3. `sandbox down` deletes it when the PR is done (with `workspace cleanup`).
+4. `report --finalize` deletes every sandbox the run recorded or named.
+5. `init-run` deletes this host's skill sandboxes whose run finished,
+   vanished, went idle for 2 hours, or that are older than a day. Sandboxes
+   are named `rud-<runId>-<hostTag>-<repo>-<pr>`; other hosts' and other
+   sandboxes are never touched.
+
+A sandbox that will not delete is reported (`deleteError` in state, `failed`
+in the finalize output), never hidden.
+
+## Security
+
+- Dependency install scripts and dev servers of the upgraded package run in
+  a disposable VM with no owner credentials, instead of on this host.
+- The upload holds only the worktree's files: no `.git` history, no ignored
+  files (`node_modules`, `.env` when ignored), nothing outside the repo.
+- Network policy (outbound allow-lists, inbound `boat-only`) belongs on the
+  boat environment named by `execution.boat.environment`; a `ci` key cannot
+  set it per sandbox.
+- Code is stored in the EU (Germany, Finland, France) while the sandbox
+  lives; `--no-snapshots` keeps no copy after it.

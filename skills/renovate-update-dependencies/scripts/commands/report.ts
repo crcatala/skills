@@ -18,7 +18,9 @@ import {
   setRunLeftovers,
   setRunUsage,
 } from "../lib/state.ts";
-import { getCacheRoot } from "../lib/config.ts";
+import { getCacheRoot, loadConfig } from "../lib/config.ts";
+import { defaultBoatClient, type BoatClient } from "../lib/boat.ts";
+import { configUsesBoat, reapRunSandboxes } from "../lib/sandbox.ts";
 import { worktreesRoot } from "../lib/git.ts";
 import { stopProcessesUnder } from "../lib/processes.ts";
 import type {
@@ -1571,6 +1573,33 @@ export async function sweepRunWorktrees(
   }
 }
 
+/**
+ * End-of-run sandbox sweep: delete every boat sandbox the run recorded or
+ * named. Skipped (no boat call) when the run never used boat.
+ */
+export async function sweepRunSandboxes(
+  runDir: string,
+  options: { client?: BoatClient } = {},
+): Promise<{ deleted: string[]; failed: Array<{ id: string; error: string }> } | { error: string } | undefined> {
+  const live = listPrStates(runDir).some((s) => s.sandbox && !s.sandbox.deletedAt);
+  let usesBoat = live;
+  if (!usesBoat) {
+    try {
+      usesBoat = configUsesBoat(loadConfig({ runDir }));
+    } catch {
+      usesBoat = false;
+    }
+  }
+  if (!usesBoat) return undefined;
+  const stateRoot = stateRootForRunDir(runDir);
+  if (!stateRoot) return { error: `cannot find the state root of ${runDir}` };
+  try {
+    return await reapRunSandboxes(options.client ?? defaultBoatClient(), runDir, stateRoot);
+  } catch (err) {
+    return { error: (err as Error).message };
+  }
+}
+
 export async function cliReport(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
     booleanFlags: ["finalize", "help"],
@@ -1596,7 +1625,11 @@ export async function cliReport(argv: string[]): Promise<void> {
   }
 
   const finalize = getBoolFlag(flags, "finalize") ?? false;
-  if (finalize) await sweepRunWorktrees(runDir, { cacheRoot: getStringFlag(flags, "cache-root") });
+  let sandboxes: Awaited<ReturnType<typeof sweepRunSandboxes>>;
+  if (finalize) {
+    await sweepRunWorktrees(runDir, { cacheRoot: getStringFlag(flags, "cache-root") });
+    sandboxes = await sweepRunSandboxes(runDir);
+  }
 
   const result = generateReport({
     runDir,
@@ -1605,5 +1638,5 @@ export async function cliReport(argv: string[]): Promise<void> {
     finalize,
   });
 
-  console.log(JSON.stringify(result, null, 2));
+  console.log(JSON.stringify(sandboxes ? { ...result, sandboxes } : result, null, 2));
 }

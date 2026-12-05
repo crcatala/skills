@@ -28,9 +28,13 @@ import { cliEmit } from "./commands/emit.ts";
 import { cliMonitor } from "./commands/monitor.ts";
 import { cliReport } from "./commands/report.ts";
 import { cliSafeMerge } from "./commands/safe-merge.ts";
+import { cliSandbox } from "./commands/sandbox.ts";
 import { cliSpawn } from "./commands/spawn.ts";
 import { buildRunSummary, formatRunSummary } from "./commands/summary.ts";
 import { detectHostAgent } from "./lib/host.ts";
+import { boatSavedSnapshotExists, boatSignedIn, defaultBoatClient } from "./lib/boat.ts";
+import { LEASE_IDLE_MS } from "./lib/leases.ts";
+import { configUsesBoat, reapSandboxes, type ReapEntry } from "./lib/sandbox.ts";
 import { preflightRunAgents } from "./lib/preflight.ts";
 import { cliWorkspace } from "./commands/workspace.ts";
 import { formatSkillBuild, tryComputeSkillBuild } from "./lib/skill-build.ts";
@@ -221,6 +225,7 @@ function printRootHelp(): void {
       "  init-run     Initialize a new XDG run directory and events.ndjson log",
       "  discover     Discover & prioritize Renovate PRs with preflight gates",
       "  workspace    Manage bare-repo mirrors, ephemeral worktrees, diff-scope & push",
+      "  sandbox      Run a PR's project commands in a throwaway boat.dev sandbox (execution.backend: boat)",
       "  spawn        Run worker/verifier on codex/claude/pi/antigravity or check readiness",
       "  emit         Update per-PR state.json, persist verifier verdicts, record holds",
       "  ci-wait      Deterministically poll SHA-pinned CI checks with log tails",
@@ -422,6 +427,35 @@ async function cliInitRun(argv: string[]): Promise<void> {
     return;
   }
 
+  // Remote execution: the boat CLI must be signed in and the image saved, or
+  // the first `sandbox up` would fail mid-run.
+  const usesBoat = !planOnly && configUsesBoat(cfg);
+  const boat = usesBoat ? defaultBoatClient() : undefined;
+  if (boat) {
+    const signedIn = await boatSignedIn(boat);
+    const snapshotReady = signedIn.ok
+      ? await boatSavedSnapshotExists(boat, cfg.execution.boat.snapshot).catch(() => false)
+      : false;
+    if (!signedIn.ok || !snapshotReady) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: false,
+            error:
+              "Remote execution (execution.backend: boat) is not ready; no run was created. " +
+              (signedIn.ok
+                ? `Saved snapshot "${cfg.execution.boat.snapshot}" was not found (build it, or set execution.boat.snapshot).`
+                : signedIn.detail),
+          },
+          null,
+          2,
+        ),
+      );
+      process.exitCode = 1;
+      return;
+    }
+  }
+
   const explicitStateRoot = getStringFlag(flags, "state-root");
   const stateRoot = explicitStateRoot ?? getStateRoot();
   const { runDir, meta } = initRun({
@@ -483,6 +517,12 @@ async function cliInitRun(argv: string[]): Promise<void> {
     if (launchRes.launchError) monitorInfo.launchError = launchRes.launchError;
   }
 
+  // Sandboxes earlier runs on this host left behind (crash, no finalize).
+  let reaped: ReapEntry[] | { error: string } | undefined;
+  if (boat) {
+    reaped = await reapSandboxes(boat, { stateRoot, idleMs: LEASE_IDLE_MS }).catch((err: Error) => ({ error: err.message }));
+  }
+
   // Lead with what the agent must pass on: long JSON gets truncated
   // (`| tail`), and the monitor commands were lost that way in a dogfood run.
   const showUser = [
@@ -502,6 +542,7 @@ async function cliInitRun(argv: string[]): Promise<void> {
         instruction:
           "Send `showUser` to the user verbatim now, before any other step.",
         monitor: monitorInfo,
+        ...(reaped ? { sandboxes: { reaped } } : {}),
         meta,
       },
       null,
@@ -559,6 +600,9 @@ async function main(): Promise<void> {
       return;
     case "spawn":
       await cliSpawn(rest);
+      return;
+    case "sandbox":
+      await cliSandbox(rest);
       return;
     case "emit":
       await cliEmit(rest);

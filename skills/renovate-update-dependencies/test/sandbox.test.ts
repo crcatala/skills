@@ -1,0 +1,458 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { NO_HOST_ENV } from "./host-env.ts";
+import { createDefaultConfig, loadConfig } from "../scripts/lib/config.ts";
+import { hostTag, parseSandboxName, reapCandidates, sandboxName } from "../scripts/lib/sandbox.ts";
+import { initRun, readPrState } from "../scripts/lib/state.ts";
+import type { SandboxRecord } from "../scripts/lib/types.ts";
+
+const cliPath = fileURLToPath(new URL("../scripts/cli.ts", import.meta.url));
+const fakeBoat = fileURLToPath(new URL("./fake-boat.mjs", import.meta.url));
+chmodSync(fakeBoat, 0o755);
+
+const tempDirs: string[] = [];
+const mkTemp = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), "rud-sandbox-"));
+  tempDirs.push(dir);
+  return dir;
+};
+after(() => {
+  for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
+});
+
+interface Fixture {
+  tmp: string;
+  env: Record<string, string>;
+  boatDir: string;
+  worktree: string;
+  runDir: string;
+  runId: string;
+}
+
+function runCli(args: string[], env: Record<string, string>, cwd?: string) {
+  return spawnSync(process.execPath, [cliPath, ...args], {
+    encoding: "utf8",
+    env: { ...process.env, ...NO_HOST_ENV, ...env },
+    cwd: cwd ?? tmpdir(),
+  });
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+  }).replace(/\n$/, "");
+}
+
+function setup(options: { config?: Record<string, unknown>; mode?: string; boatEnv?: Record<string, string> } = {}): Fixture {
+  const tmp = mkTemp();
+  const boatDir = join(tmp, "boat");
+  const env: Record<string, string> = {
+    XDG_CONFIG_HOME: join(tmp, "cfg"),
+    XDG_STATE_HOME: join(tmp, "state"),
+    XDG_CACHE_HOME: join(tmp, "cache"),
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    RUD_BOAT_BIN: fakeBoat,
+    FAKE_BOAT_DIR: boatDir,
+    ...(options.boatEnv ?? {}),
+  };
+  const cfgDir = join(tmp, "cfg", "renovate-update-dependencies");
+  mkdirSync(cfgDir, { recursive: true });
+  writeFileSync(
+    join(cfgDir, "config.json"),
+    JSON.stringify(options.config ?? { execution: { backend: "boat" } }),
+  );
+
+  const worktree = join(tmp, "wt");
+  mkdirSync(join(worktree, "assets"), { recursive: true });
+  git(tmp, "init", "-q", "-b", "main", worktree);
+  writeFileSync(join(worktree, "a.txt"), "one\n");
+  writeFileSync(join(worktree, "package.json"), '{"name":"x"}\n');
+  writeFileSync(join(worktree, ".gitignore"), "*.log\nnode_modules/\n");
+  writeFileSync(join(worktree, "assets", "big.bin"), Buffer.alloc(2048, 7));
+  writeFileSync(join(worktree, "run.sh"), "#!/bin/sh\necho hi\n");
+  chmodSync(join(worktree, "run.sh"), 0o755);
+  git(worktree, "add", "-A");
+  git(worktree, "commit", "-q", "-m", "init");
+
+  const init = runCli(["init-run", "--mode", options.mode ?? "dry-run", "--repos", "acme/app", "--skip-preflight"], env);
+  assert.equal(init.status, 0, init.stderr + init.stdout);
+  const out = JSON.parse(init.stdout) as { runDir: string; runId: string };
+  return { tmp, env, boatDir, worktree, runDir: out.runDir, runId: out.runId };
+}
+
+const target = (f: Fixture, pr = 1) => ["--run-dir", f.runDir, "--repo", "acme/app", "--pr", String(pr)];
+
+function up(f: Fixture, pr = 1) {
+  const res = runCli(["sandbox", "up", ...target(f, pr), "--worktree", f.worktree], f.env);
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  return JSON.parse(res.stdout) as { sandbox: string; created: boolean; sync: { changed: boolean; full: boolean; tree: string } };
+}
+
+function remoteRepo(f: Fixture, id: string): string {
+  return join(f.boatDir, id, "home", "repo");
+}
+
+function boatState(f: Fixture): { sandboxes: Record<string, Record<string, unknown>> } {
+  return JSON.parse(readFileSync(join(f.boatDir, "state.json"), "utf8"));
+}
+
+function record(f: Fixture, pr = 1): SandboxRecord {
+  const sb = readPrState(f.runDir, "acme/app", pr)?.sandbox;
+  assert.ok(sb, "sandbox recorded in state.json");
+  return sb;
+}
+
+describe("sandbox naming and reaping", () => {
+  test("names carry the run id and host tag and parse back", () => {
+    const name = sandboxName("20261205-061252-abc123", "Acme/My.App", 42, "0f0f0f");
+    assert.equal(name, "rud-20261205-061252-abc123-0f0f0f-acme-my-app-42");
+    assert.deepEqual(parseSandboxName(name), { runId: "20261205-061252-abc123", tag: "0f0f0f" });
+    assert.equal(parseSandboxName("rud-spike-acme-1"), null);
+    assert.equal(parseSandboxName("rud-base-builder-20261205T061252Z"), null);
+    assert.equal(parseSandboxName("web-stack"), null);
+  });
+
+  test("reap picks finished, missing, idle and old runs of this host only", () => {
+    const stateRoot = mkTemp();
+    const now = new Date();
+    const ago = (min: number) => new Date(now.getTime() - min * 60_000).toISOString();
+    const live = initRun({ stateRoot, mode: "dry-run", repos: ["a/b"], configSources: [], keepRuns: 20, now, runId: "20261205-110000-aaaaaa" });
+    const done = initRun({ stateRoot, mode: "dry-run", repos: ["a/b"], configSources: [], keepRuns: 20, now, runId: "20261205-100000-bbbbbb" });
+    const meta = JSON.parse(readFileSync(join(done.runDir, "run.json"), "utf8"));
+    writeFileSync(join(done.runDir, "run.json"), JSON.stringify({ ...meta, finishedAt: now.toISOString() }));
+    const tag = "123abc";
+    const sb = (name: string, createdAt = ago(30)) => ({ id: `bx_${name.length}${name.slice(-3)}`, name, state: "ready", createdAt });
+    const list = [
+      sb(sandboxName(live.meta.runId, "a/b", 1, tag)),
+      sb(sandboxName(done.meta.runId, "a/b", 2, tag)),
+      sb(sandboxName("20261201-000000-cccccc", "a/b", 3, tag)),
+      sb(sandboxName(live.meta.runId, "a/b", 4, tag), ago(25 * 60)),
+      sb(sandboxName(done.meta.runId, "a/b", 5, "ffffff")),
+      sb("web-stack"),
+    ];
+    const picked = reapCandidates(list, { stateRoot, now, idleMs: 2 * 3600_000, tag });
+    assert.deepEqual(
+      picked.map((p) => [p.name.endsWith("-1") ? 1 : Number(p.name.slice(-1)), p.reason]),
+      [
+        [2, "run finished"],
+        [3, "run not found on this host"],
+        [4, "older than 24h"],
+      ],
+    );
+    const forRun = reapCandidates(list, { stateRoot, now, idleMs: 0, tag, runId: live.meta.runId });
+    assert.deepEqual(forRun.map((p) => p.name.slice(-1)), ["1", "4"]);
+  });
+});
+
+describe("execution config", () => {
+  test("defaults to local and validates boat settings", () => {
+    const d = createDefaultConfig();
+    assert.equal(d.execution.backend, "local");
+    assert.equal(d.execution.boat.snapshot, "renovate-base");
+    const tmp = mkTemp();
+    const write = (cfg: unknown) => {
+      const p = join(tmp, `c${Math.random()}.json`);
+      writeFileSync(p, JSON.stringify(cfg));
+      return p;
+    };
+    assert.throws(() => loadConfig({ configPath: write({ execution: { backend: "cloud" } }) }), /local or boat/);
+    assert.throws(() => loadConfig({ configPath: write({ execution: { boat: { ttl_minutes: 5 } } }) }), /between 10 and 720/);
+    assert.throws(() => loadConfig({ configPath: write({ execution: { boat: { snapshot: "a b" } } }) }), /letters, digits/);
+    assert.throws(
+      () => loadConfig({ configPath: write({ repos: { "a/b": { execution: { sync_exclude: ["../x"] } } } }) }),
+      /invalid path/,
+    );
+  });
+
+  test("a repo's own file can keep commands local but never send them to boat", () => {
+    const tmp = mkTemp();
+    const repoRoot = join(tmp, "r");
+    mkdirSync(repoRoot);
+    const opPath = join(tmp, "op.json");
+    writeFileSync(join(repoRoot, ".renovate-update-dependencies.json"), JSON.stringify({ execution: { backend: "boat", sync_exclude: ["assets"] } }));
+    writeFileSync(opPath, JSON.stringify({}));
+    const local = loadConfig({ configPath: opPath, repo: "a/b", repoRoot });
+    assert.equal(local.execution.backend, "local");
+    assert.deepEqual(local.sync_exclude, ["assets"]);
+
+    writeFileSync(opPath, JSON.stringify({ execution: { backend: "boat" } }));
+    writeFileSync(join(repoRoot, ".renovate-update-dependencies.json"), JSON.stringify({ execution: { backend: "local" } }));
+    assert.equal(loadConfig({ configPath: opPath, repo: "a/b", repoRoot }).execution.backend, "local");
+
+    writeFileSync(opPath, JSON.stringify({ repos: { "a/b": { execution: { backend: "boat" } } } }));
+    rmSync(join(repoRoot, ".renovate-update-dependencies.json"));
+    assert.equal(loadConfig({ configPath: opPath, repo: "a/b", repoRoot }).execution.backend, "boat");
+  });
+});
+
+describe("cli.ts sandbox (fake boat)", () => {
+  test("up syncs tracked, changed and untracked files, never ignored ones, into a --no-env sandbox", () => {
+    const f = setup();
+    writeFileSync(join(f.worktree, "a.txt"), "one\nedited\n");
+    writeFileSync(join(f.worktree, "new.txt"), "untracked\n");
+    writeFileSync(join(f.worktree, "debug.log"), "ignored\n");
+
+    const res = up(f);
+    assert.equal(res.created, true);
+    assert.equal(res.sync.full, true);
+    const repo = remoteRepo(f, res.sandbox);
+    assert.equal(readFileSync(join(repo, "a.txt"), "utf8"), "one\nedited\n");
+    assert.equal(readFileSync(join(repo, "new.txt"), "utf8"), "untracked\n");
+    assert.equal(existsSync(join(repo, "debug.log")), false);
+    assert.equal(existsSync(join(repo, "assets", "big.bin")), true);
+    assert.equal(git(repo, "rev-parse", "HEAD^{tree}"), res.sync.tree);
+    // The sandbox's commit is the host's sync commit: same SHA on both sides.
+    assert.equal(git(repo, "rev-parse", "HEAD"), record(f).syncedCommit);
+    // The worktree's own index and HEAD are untouched.
+    assert.match(git(f.worktree, "status", "--porcelain"), /^ M a\.txt\n\?\? new\.txt$/);
+
+    const created = boatState(f).sandboxes[res.sandbox];
+    assert.equal(created.noEnv, true);
+    assert.equal(created.noSnapshots, true);
+    assert.equal(created.from, "renovate-base");
+    assert.equal(created.type, "default");
+    assert.ok(String(created.name).startsWith(`rud-${f.runId}-${hostTag()}-acme-app-1`));
+
+    const rec = record(f);
+    assert.equal(rec.id, res.sandbox);
+    assert.equal(rec.worktreeDir, f.worktree);
+    assert.equal(rec.syncedTree, res.sync.tree);
+
+    // A second up reuses the live sandbox.
+    const again = up(f);
+    assert.equal(again.created, false);
+    assert.equal(again.sandbox, res.sandbox);
+    assert.equal(again.sync.changed, false);
+  });
+
+  test("exec syncs edits first, streams output and exits with the remote code", () => {
+    const f = setup();
+    const { sandbox } = up(f);
+    writeFileSync(join(f.worktree, "a.txt"), "two\n");
+
+    const cat = runCli(["sandbox", "exec", ...target(f), "--", "cat a.txt && echo to-stderr >&2"], f.env);
+    assert.equal(cat.status, 0, cat.stderr);
+    assert.equal(cat.stdout, "two\n");
+    assert.match(cat.stderr, /to-stderr/);
+    assert.match(cat.stderr, new RegExp(`\\[sandbox ${sandbox}\\] exit 0`));
+
+    const failing = runCli(["sandbox", "exec", ...target(f), "--", "exit 7"], f.env);
+    assert.equal(failing.status, 7);
+
+    // Several arguments are quoted, not re-split by the remote shell.
+    const argv = runCli(["sandbox", "exec", ...target(f), "--", "printf", "%s|", "a b", "c"], f.env);
+    assert.equal(argv.stdout, "a b|c|");
+
+    // --cwd is relative to the repo root.
+    const cwd = runCli(["sandbox", "exec", ...target(f), "--cwd", "assets", "--", "ls"], f.env);
+    assert.equal(cwd.stdout.trim(), "big.bin");
+    const escape = runCli(["sandbox", "exec", ...target(f), "--cwd", "../..", "--", "ls"], f.env);
+    assert.equal(escape.status, 2);
+
+    // Unchanged worktree: nothing to send. A change: a thin incremental bundle.
+    const noop = runCli(["sandbox", "sync", ...target(f)], f.env);
+    assert.equal(JSON.parse(noop.stdout).sync.changed, false);
+    writeFileSync(join(f.worktree, "a.txt"), "three\n");
+    const inc = JSON.parse(runCli(["sandbox", "sync", ...target(f)], f.env).stdout).sync;
+    assert.equal(inc.changed, true);
+    assert.equal(inc.full, false);
+    assert.equal(readFileSync(join(remoteRepo(f, sandbox), "a.txt"), "utf8"), "three\n");
+
+    // Deleting a file locally deletes it remotely.
+    rmSync(join(f.worktree, "run.sh"));
+    runCli(["sandbox", "sync", ...target(f)], f.env);
+    assert.equal(existsSync(join(remoteRepo(f, sandbox), "run.sh")), false);
+  });
+
+  test("sandbox-side changes are reported, and sync-back applies them to the worktree files", () => {
+    const f = setup();
+    const { sandbox } = up(f);
+    const touch = runCli(
+      ["sandbox", "exec", ...target(f), "--", "echo '{}' > package-lock.json && echo more >> a.txt && mkdir -p node_modules && touch node_modules/x"],
+      f.env,
+    );
+    assert.equal(touch.status, 0, touch.stderr);
+    assert.match(touch.stderr, /changed 2 file\(s\) in the sandbox only: a\.txt, package-lock\.json/);
+    assert.equal(readFileSync(join(f.worktree, "a.txt"), "utf8"), "one\n");
+
+    const back = runCli(["sandbox", "sync-back", ...target(f)], f.env);
+    assert.equal(back.status, 0, back.stderr + back.stdout);
+    const out = JSON.parse(back.stdout) as { applied: boolean; changes: Array<{ path: string }> };
+    assert.equal(out.applied, true);
+    assert.deepEqual(out.changes.map((c) => c.path).sort(), ["a.txt", "package-lock.json"]);
+    assert.equal(readFileSync(join(f.worktree, "a.txt"), "utf8"), "one\nmore\n");
+    assert.equal(readFileSync(join(f.worktree, "package-lock.json"), "utf8"), "{}\n");
+    assert.equal(existsSync(join(f.worktree, "node_modules")), false);
+    // Applied to files only; the Worker commits as usual.
+    assert.match(git(f.worktree, "status", "--porcelain"), /^ M a\.txt\n\?\? package-lock\.json$/);
+    // Both sides now hold the same tree: the next sync sends nothing.
+    assert.equal(JSON.parse(runCli(["sandbox", "sync", ...target(f)], f.env).stdout).sync.changed, false);
+    assert.equal(git(remoteRepo(f, sandbox), "rev-parse", "HEAD"), record(f).syncedCommit);
+
+    // exec --sync-back does both in one go.
+    const inline = runCli(["sandbox", "exec", ...target(f), "--sync-back", "--", "echo gen > gen.txt"], f.env);
+    assert.equal(inline.status, 0, inline.stderr);
+    assert.match(inline.stderr, /applied 1 changed file\(s\) to the worktree: gen\.txt/);
+    assert.equal(readFileSync(join(f.worktree, "gen.txt"), "utf8"), "gen\n");
+  });
+
+  test("a sync discards sandbox-only changes that were not brought back", () => {
+    const f = setup();
+    const { sandbox } = up(f);
+    runCli(["sandbox", "exec", ...target(f), "--", "echo stray > stray.txt && echo x >> a.txt"], f.env);
+    writeFileSync(join(f.worktree, "b.txt"), "b\n");
+    runCli(["sandbox", "sync", ...target(f)], f.env);
+    const repo = remoteRepo(f, sandbox);
+    assert.equal(existsSync(join(repo, "stray.txt")), false);
+    assert.equal(readFileSync(join(repo, "a.txt"), "utf8"), "one\n");
+    assert.equal(readFileSync(join(repo, "b.txt"), "utf8"), "b\n");
+  });
+
+  test("sync_exclude leaves paths out of the upload and still round-trips", () => {
+    const f = setup({ config: { execution: { backend: "boat" }, repos: { "acme/app": { execution: { sync_exclude: ["assets"] } } } } });
+    const { sandbox } = up(f);
+    const repo = remoteRepo(f, sandbox);
+    assert.equal(existsSync(join(repo, "assets")), false);
+    assert.equal(existsSync(join(repo, "a.txt")), true);
+    const res = runCli(["sandbox", "exec", ...target(f), "--sync-back", "--", "true"], f.env);
+    assert.match(res.stderr, /no files changed/);
+    assert.equal(existsSync(join(f.worktree, "assets", "big.bin")), true);
+  });
+
+  test("pull copies proof into prs/<id>/proof and refuses paths outside the sandbox home", () => {
+    const f = setup();
+    up(f);
+    runCli(["sandbox", "exec", ...target(f), "--", "echo png > shot.png"], f.env);
+    const pulled = runCli(["sandbox", "pull", ...target(f), "--from", "shot.png", "--name", "home.png"], f.env);
+    assert.equal(pulled.status, 0, pulled.stderr);
+    const file = JSON.parse(pulled.stdout).file as string;
+    assert.ok(file.endsWith(join("proof", "home.png")));
+    assert.equal(readFileSync(file, "utf8"), "png\n");
+    assert.equal(runCli(["sandbox", "pull", ...target(f), "--from", "/etc/passwd"], f.env).status, 2);
+    assert.equal(runCli(["sandbox", "pull", ...target(f), "--from", "../x"], f.env).status, 2);
+  });
+
+  test("detach starts a background process that status and kill reach", () => {
+    const f = setup();
+    up(f);
+    const started = runCli(["sandbox", "exec", ...target(f), "--detach", "--", "sleep 30"], f.env);
+    assert.equal(started.status, 0, started.stderr);
+    const pid = JSON.parse(started.stdout).processId as number;
+    const status = JSON.parse(runCli(["sandbox", "status", ...target(f), "--process", String(pid)], f.env).stdout);
+    assert.equal(status.running, true);
+    const killed = runCli(["sandbox", "kill", ...target(f), "--process", String(pid)], f.env);
+    assert.equal(killed.status, 0, killed.stderr);
+  });
+
+  test("down deletes and records it; report --finalize deletes what is left", () => {
+    const f = setup();
+    const one = up(f, 1);
+    const two = up(f, 2);
+    const down = runCli(["sandbox", "down", ...target(f, 1)], f.env);
+    assert.equal(down.status, 0, down.stderr);
+    assert.equal(JSON.parse(down.stdout).deleted, true);
+    assert.ok(record(f, 1).deletedAt);
+    assert.equal(boatState(f).sandboxes[one.sandbox], undefined);
+    assert.ok(boatState(f).sandboxes[two.sandbox]);
+
+    const exec = runCli(["sandbox", "exec", ...target(f, 1), "--", "true"], f.env);
+    assert.equal(exec.status, 1);
+    assert.match(exec.stderr, /no live sandbox/);
+
+    const fin = runCli(["report", "--run-dir", f.runDir, "--finalize"], f.env);
+    assert.equal(fin.status, 0, fin.stderr);
+    const out = JSON.parse(fin.stdout) as { sandboxes: { deleted: string[]; failed: unknown[] } };
+    assert.deepEqual(out.sandboxes, { deleted: [two.sandbox], failed: [] });
+    assert.deepEqual(boatState(f).sandboxes, {});
+    assert.ok(record(f, 2).deletedAt);
+  });
+
+  test("a sandbox that will not delete is reported, not hidden", () => {
+    const f = setup();
+    const { sandbox } = up(f);
+    const env = { ...f.env, FAKE_BOAT_UNDELETABLE: "1", RUD_BOAT_POLL_MS: "5" };
+    const down = runCli(["sandbox", "down", ...target(f)], env);
+    assert.equal(down.status, 1);
+    assert.match(JSON.parse(down.stdout).error, /still ready after delete/);
+    assert.equal(record(f).deletedAt, undefined);
+    const fin = runCli(["report", "--run-dir", f.runDir, "--finalize"], env);
+    assert.equal(fin.status, 0, fin.stderr);
+    assert.equal(JSON.parse(fin.stdout).sandboxes.failed[0].id, sandbox);
+  });
+
+  test("refuses plan-only runs and repos whose backend is local", () => {
+    const planOnly = setup({ mode: "plan-only" });
+    const res = runCli(["sandbox", "up", ...target(planOnly), "--worktree", planOnly.worktree], planOnly.env);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /plan-only/);
+
+    const local = setup({ config: {} });
+    const res2 = runCli(["sandbox", "up", ...target(local), "--worktree", local.worktree], local.env);
+    assert.equal(res2.status, 1);
+    assert.match(res2.stderr, /execution\.backend is "local"/);
+    assert.equal(existsSync(join(local.boatDir, "state.json")), false, "no boat call for a local repo");
+
+    // The PR's own config file can pull a repo back to local.
+    const own = setup();
+    writeFileSync(join(own.worktree, ".renovate-update-dependencies.json"), JSON.stringify({ execution: { backend: "local" } }));
+    const res3 = runCli(["sandbox", "up", ...target(own), "--worktree", own.worktree], own.env);
+    assert.equal(res3.status, 1);
+    assert.match(res3.stderr, /execution\.backend is "local"/);
+  });
+
+  test("init-run refuses when boat is not ready, and reaps this host's stale sandboxes", () => {
+    const tmp = mkTemp();
+    const cfgDir = join(tmp, "cfg", "renovate-update-dependencies");
+    mkdirSync(cfgDir, { recursive: true });
+    writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ execution: { backend: "boat" } }));
+    const boatDir = join(tmp, "boat");
+    const env = {
+      XDG_CONFIG_HOME: join(tmp, "cfg"),
+      XDG_STATE_HOME: join(tmp, "state"),
+      XDG_CACHE_HOME: join(tmp, "cache"),
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      RUD_BOAT_BIN: fakeBoat,
+      FAKE_BOAT_DIR: boatDir,
+    };
+    const args = ["init-run", "--mode", "dry-run", "--repos", "acme/app", "--skip-preflight"];
+
+    const signedOut = runCli(args, { ...env, FAKE_BOAT_SIGNED_OUT: "1" });
+    assert.equal(signedOut.status, 1);
+    assert.match(JSON.parse(signedOut.stdout).error, /not signed in/);
+    const noSnap = runCli(args, { ...env, FAKE_BOAT_NO_SNAPSHOT: "1" });
+    assert.equal(noSnap.status, 1);
+    assert.match(JSON.parse(noSnap.stdout).error, /"renovate-base" was not found/);
+
+    mkdirSync(boatDir, { recursive: true });
+    const stale = sandboxName("20200101-000000-abcdef", "acme/app", 9);
+    const otherHost = sandboxName("20200101-000000-abcdef", "acme/app", 9, hostTag() === "000000" ? "111111" : "000000");
+    const recent = new Date().toISOString();
+    writeFileSync(
+      join(boatDir, "state.json"),
+      JSON.stringify({
+        seq: 0,
+        sandboxes: {
+          bx_stale: { id: "bx_stale", name: stale, state: "ready", createdAt: recent },
+          bx_other: { id: "bx_other", name: otherHost, state: "ready", createdAt: recent },
+          bx_user: { id: "bx_user", name: "my-own-box", state: "ready", createdAt: recent },
+        },
+      }),
+    );
+    const ok = runCli(args, env);
+    assert.equal(ok.status, 0, ok.stderr + ok.stdout);
+    const out = JSON.parse(ok.stdout) as { sandboxes: { reaped: Array<{ id: string; deleted: boolean; reason: string }> } };
+    assert.deepEqual(out.sandboxes.reaped.map((r) => [r.id, r.deleted, r.reason]), [["bx_stale", true, "run not found on this host"]]);
+    assert.deepEqual(Object.keys(boatState({ boatDir } as Fixture).sandboxes).sort(), ["bx_other", "bx_user"]);
+
+    // plan-only never touches boat.
+    const plan = runCli(["init-run", "--plan-only", "--repos", "acme/app", "--skip-preflight"], { ...env, FAKE_BOAT_SIGNED_OUT: "1" });
+    assert.equal(plan.status, 0, plan.stderr + plan.stdout);
+  });
+});

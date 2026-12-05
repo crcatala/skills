@@ -1,6 +1,6 @@
 # Design Plan: remote execution on boat.dev for `renovate-update-dependencies`
 
-> **Status:** Phase 0 (spike) and Phase 1 (`renovate-base` image) done (section 6). Phase 2 (helpers) next. December 2026.
+> **Status:** Phases 0-2 done (spike, `renovate-base` image, `cli.ts sandbox` helpers; section 6). Phase 3 (Worker/Verifier playbooks) next. December 2026.
 > **Target skill:** `skills/renovate-update-dependencies/` (optional backend; `local` stays the default)
 > **Lifecycle note:** Temporary design plan. When the backend ships, condense
 > the lasting choices into `docs/decisions/renovate-update-dependencies.md`,
@@ -85,15 +85,34 @@ browser. When `backend: boat`, all of those run remotely (typecheck needs
 Agents never call `boat` directly; the scripts enforce lifecycle and scope,
 like the existing `workspace` helpers.
 
+As built (Phase 2; every PR action takes `--run-dir --repo --pr`; user-facing
+guide in `skills/renovate-update-dependencies/references/remote-execution.md`):
+
 ```
-sandbox up     --run-dir … --repo … --pr …     create (--from snapshot, --no-env, --no-snapshots, --name, --ttl);
-                                                record the id in prs/<id>/state.json before any other use
-sandbox sync   --run-dir … --pr … --worktree … push local changes (see 4.3)
-sandbox exec   --run-dir … --pr … [--detach] [--sync-back] -- <cmd>
-sandbox pull   --run-dir … --pr … <remote> <local>   proof files into prs/<id>/proof/
-sandbox down   --run-dir … --pr …              delete; confirm with boat info that it is gone
-sandbox reap   [--run-dir …]                   delete skill-named sandboxes whose run is finished or dead
+sandbox check                       boat signed in, snapshot saved
+sandbox up --worktree <path>        create (--from snapshot --no-env --no-snapshots --name --ttl
+                                    [--environment]) or reuse the live one; record it in
+                                    prs/<id>/state.json first; then sync
+sandbox sync                        send the worktree state (no-op when unchanged)
+sandbox exec [--cwd d] [--no-sync] [--sync-back] [--detach] -- <cmd>
+                                    sync, extend TTL if < 20 min left, run in a bash login
+                                    shell, stream output, exit with the remote code; report
+                                    files the command changed remotely
+sandbox status|kill --process <pid> manage a --detach process
+sandbox sync-back                   apply remote changes to the worktree files
+sandbox pull --from <path> [--name] proof files into prs/<id>/proof/
+sandbox down                        delete; confirm with `boat info` (not_found)
+sandbox reap [--run-dir] [--dry-run]
+                                    this host's skill sandboxes whose run finished, vanished,
+                                    went idle 2 h, or are > 24 h old (with --run-dir: that run's)
 ```
+
+Hooks: `init-run` (when any backend is boat, outside plan-only) refuses to
+create a run unless boat is signed in and the snapshot is saved, then reaps;
+`report --finalize` deletes every sandbox the run recorded or named.
+Sandbox names: `rud-<runId>-<hostTag>-<repo-slug>-<pr>`; `hostTag` is 6 hex
+of sha256(hostname, user), so a reap never touches another machine's
+sandboxes (boat has no labels in its CLI; `list` shows an empty `labels`).
 
 v1 wraps the `boat` CLI (`--json`, `--no-update`) because it already handles
 SSH keys, host-key pinning and reconnects. The REST API
@@ -101,14 +120,22 @@ SSH keys, host-key pinning and reconnects. The REST API
 
 ### 4.3 Sync: the local worktree is the source of truth
 
-- **Up.** `git archive HEAD` of tracked files plus a binary patch of
-  uncommitted changes (`git diff --binary HEAD`). No `.git` history, no
-  `node_modules`, no `.env*`, nothing outside the repo. On the VM:
-  `git init && git add -A && git commit` marks the synced state. Later syncs
-  send only the patch since the last synced tree.
-- **Down.** Commands that rewrite files (codemods, an install that updates the
-  lockfile, formatters) run with `--sync-back`: the helper returns
-  `git diff --binary` from the VM and applies it to the local worktree.
+As built, git bundles rather than `git archive` + patches (`archive` applies
+`export-ignore`/`export-subst` attributes, so the VM's tree would not match):
+
+- **Up.** A temporary index (`GIT_INDEX_FILE`: `read-tree HEAD`, `add -A`,
+  `rm --cached` for `sync_exclude`, `write-tree`) gives the tree of the
+  worktree's working state without touching its index. `commit-tree` with
+  fixed author, committer, date and message gives the same commit SHA on both
+  sides for the same tree and parent. The first sync sends a full bundle; later
+  ones a thin bundle (`<new> ^<last synced>`, a few hundred bytes for a small
+  edit). The VM fetches it, `reset --hard`, `clean -fd` (ignored files such
+  as `node_modules` stay) and must answer with the expected `HEAD^{tree}`.
+  A failed thin sync retries once in full.
+- **Down.** `--sync-back` / `sandbox sync-back`: the VM commits its changes
+  the same deterministic way, sends `git diff --binary`, and the helper
+  applies it to the worktree's files (unstaged). Without it, the next sync
+  discards remote-only changes, and `exec` says which files those were.
 - Every change therefore lands locally, and `diff-scope`, the Verifier and the
   SHA checks need no changes.
 
@@ -159,25 +186,23 @@ The Verifier re-runs commands through the same PR sandbox after a fresh
 
 ### 4.8 Configuration
 
+As built:
+
 ```json
 "execution": {
   "backend": "local",
-  "boat": {
-    "type": "default",
-    "snapshot": "renovate-base",
-    "auto_stop_minutes": 45,
-    "max_concurrent": 6,
-    "network": "open",
-    "fallback": "fail"
-  }
-}
+  "boat": { "snapshot": "renovate-base", "type": "default", "ttl_minutes": 60, "environment": "" }
+},
+"repos": { "owner/app": { "execution": { "backend": "boat", "sync_exclude": ["assets"] } } }
 ```
 
-- `backend`: `local` (default) or `boat`; overridable per repo under
-  `repos.<owner/repo>.execution`.
-- `fallback`: `fail` (default; a boat outage must not pile work onto the host)
-  or `local`.
-- `--set` may tighten (e.g. `network`) but, as today, not loosen.
+- `backend`: `local` (default) or `boat`; per repo under
+  `repos.<owner/repo>.execution`. A repo's own `.renovate-update-dependencies.json`
+  may choose `local`, never `boat` (sending code out is the operator's call).
+- `environment`: the boat environment that carries the network policy.
+- Dropped from the draft: `max_concurrent` (one sandbox per active PR, so
+  `max_parallel_repos` bounds it), `network` (needs an admin key; lives on the
+  environment), `fallback` (an outage fails the step; revisit with data).
 
 ## 5. Phases
 
@@ -185,7 +210,7 @@ The Verifier re-runs commands through the same PR sandbox after a fresh
 | --- | --- | --- |
 | 0. Spike | `docs/plans/remote-execution-spike.sh` by hand on one real Renovate PR of a web repo: create, sync, strict install, tests, dev server, agent-browser screenshot, pull, delete | Works end to end; latency per `exec`, install time and cost recorded in section 6; snapshot cache behavior known |
 | 1. Base snapshot | `renovate-base`: mise, corepack pnpm/yarn, agent-browser + Chromium, common build deps (`remote-execution-base-image.sh`) | `boat new --from renovate-base` ready and tools on PATH |
-| 2. Helpers | `cli.ts sandbox up/sync/exec/pull/down/reap`, config keys, run-state fields, `init-run` reap, cleanup/finalize hooks; tests with a fake `boat` binary | `scripts/test.sh` green; dry-run on a real repo with `backend: boat` |
+| 2. Helpers (done) | `cli.ts sandbox up/sync/exec/pull/down/reap`, config keys, run-state fields, `init-run` reap, cleanup/finalize hooks; tests with a fake `boat` binary | `scripts/test.sh` green; dry-run on a real repo with `backend: boat` |
 | 3. Playbooks | Worker and Verifier playbooks route project commands through `sandbox exec`; report shows sandbox time and cost per PR | A dry-run and a pr-only run with 3+ repos in parallel without host pressure |
 | 4. Hardening | Outbound allow-list, REST instead of CLI, per-repo warm snapshots if install time dominates | Decided from Phase 3 data |
 
@@ -285,10 +310,55 @@ Findings:
 3. Starting from the image adds ~4 s over a plain sandbox but saves the
    runtime installs; worth it for every PR.
 
+### Helpers (Phase 2): 2026-12-05
+
+`cli.ts sandbox` plus `lib/boat.ts` (CLI wrapper) and `lib/sandbox.ts`
+(lifecycle, sync, reap). `test/sandbox.test.ts` drives the real CLI against
+`test/fake-boat.mjs`, which emulates sandboxes as local folders with the real
+CLI's JSON shapes (15 tests: sync fidelity incl. untracked/ignored/deleted
+files and exec bits, exit codes, argv quoting, `--cwd` escapes, sync-back,
+discarded remote-only changes, `sync_exclude`, pull path limits, detach/kill,
+down + finalize, undeletable sandbox reported, plan-only/local refusals,
+repo-file cannot enable boat, init-run readiness + host-scoped reap).
+
+Live on `crcatala/stimulant-special-forces#139` (dry-run, isolated state via
+`RENOVATE_UPDATE_DEPENDENCIES_{CONFIG,STATE_DIR,CACHE_DIR}`): `init-run` →
+`workspace prepare` → `sandbox up` (110 MB full bundle; 20-25 s: tree 0.8 s,
+bundle 1.1 s, upload ~10 s, apply 2.6-4.6 s) → `npm ci` 11 s, typecheck 9.4 s,
+vitest 145/145, `vite build` 4.1 s, dev server `--detach` + curl wait,
+agent-browser open + screenshot, `pull` into `proof/` → incremental sync of a
+one-line edit (420-byte bundle) → `npm install --package-lock-only` reported as
+2 remote-only changes → `sync-back` applied them as unstaged edits →
+`workspace cleanup` → `report --finalize` deleted the sandbox; `boat list
+--all` empty.
+
+Findings:
+
+1. **`CI=1` in the image broke a repo's tests.** Its Vitest global setup
+   requires `origin/main` when `CI` is set, and the VM copy has no remote. The
+   host never sets `CI`, so the image must not either: removed from
+   `/etc/profile.d/rud-base.sh`, image rebuilt, `rud-base-check` now asserts
+   `CI` is unset (and checks the mise Ruby, not the system one).
+2. **No project history in the VM.** Scripts that need `git merge-base
+   origin/<base>`, `--changed`, or history behave as in a shallow checkout.
+   Phase 3 option: parent the first sync commit on the PR's real base and
+   ship `refs/remotes/origin/<base>` (costs a bigger first bundle).
+3. **One slow `up` (172 s)** right after the image was re-saved; the next two
+   took 20-24 s, and a bare create from the image 3.8 s. Likely first-deploy
+   hydration of a fresh snapshot; watch for it in Phase 3.
+4. The repo validator rejects `/home/<name>` paths in skills, so remote paths
+   are home-relative (`.rud/sync.bundle`, `$HOME`); boat's `scp` resolves
+   relative paths from the sandbox home.
+5. `boat info` answers a deleted sandbox with an error object and exit 0;
+   `boat exec` exits with the remote code. The wrapper handles both.
+6. Isolating a test run with `XDG_CONFIG_HOME` also hides the boat and `gh`
+   logins; use the skill's own env vars instead.
+
 ## 7. Open questions
 
-- Does rsync over `boat ssh` work? (Not needed if the git-patch sync holds.)
 - Which tool caches survive a saved snapshot (pnpm store, Playwright browsers)?
-- Can the reaper rely on `--name` alone, or does boat support labels/metadata?
+  (`~/.cache` is not saved except `ms-playwright` and `deno`.)
 - Is per-PR sandbox (clean) or per-repo sandbox reused across that repo's PRs
-  (faster installs) the better default? Start per-PR.
+  (faster installs) the better default? Per-PR for now.
+- Ship project history (finding 1-2 above) by default, or only per repo?
+- Answered: rsync is not needed (bundles); the reaper uses names (no labels).
