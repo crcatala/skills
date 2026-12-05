@@ -1,0 +1,253 @@
+# Design Plan: remote execution on boat.dev for `renovate-update-dependencies`
+
+> **Status:** Phase 0 (spike) passed on one web repo (section 6). Phase 1 next. December 2026.
+> **Target skill:** `skills/renovate-update-dependencies/` (optional backend; `local` stays the default)
+> **Lifecycle note:** Temporary design plan. When the backend ships, condense
+> the lasting choices into `docs/decisions/renovate-update-dependencies.md`,
+> remove this file, and track follow-up work in GitHub Issues.
+
+---
+
+## 1. Problem
+
+A run works up to `max_parallel_repos` PRs at once. Each Worker may install
+dependencies, build, run tests, start a dev server and drive a headless
+browser on the host. Several of those at once have exhausted CPU and memory
+on the host and locked it up or restarted it. The same limit caps throughput:
+more parallel repos means more local processes.
+
+## 2. Goal and non-goals
+
+**Goal.** Optionally run the heavy, project-specific commands of a PR in a
+throwaway cloud VM, so the host only does git, file edits and inference.
+
+**Non-goals.**
+
+- No agent or harness runs inside the VM. Workers, the Verifier and the
+  orchestrator stay on the host; no model login ever reaches the VM.
+- No change to the safety gates. `diff-scope`, the Blind Verifier, push,
+  `ci-wait` and `safe-merge` keep working on the local worktree and run state.
+- No second provider for now. Keep the seam small enough that another one
+  could be added, but build only boat.
+
+## 3. Provider: boat.dev (researched December 2026)
+
+Facts the design relies on (from `docs.boat.dev`, which serves every page as
+Markdown at `<url>.md`; index at `https://docs.boat.dev/llms.txt`):
+
+| Need | boat feature |
+| --- | --- |
+| Full machine | Ubuntu VM, root, Docker, systemd; Node, Bun, Chrome, `gh` preinstalled |
+| Cost | Per second while running. `small` 2 vCPU/4 GB $0.018/h, `default` 4/8 $0.036/h, `large` 8/16 $0.072/h. $20 plan buys ~555 h of `default` |
+| Run commands from outside | `boat exec <id> -- cmd` (30 s default, 600 s max sync); `--timeout 0` waits with no limit and returns the exit code; `--detach` for servers, then `--status`, `--attach`, `--kill` (kills the process group) |
+| Files | `boat scp` (`-r`), file API (paths under `/home/user` or `/tmp`), upload URLs, artifact download |
+| Ports without exposure | `boat forward <id> --remote 3000` (no public URL) |
+| Templates | Saved snapshots: `boat snapshot <id> <name>`, `boat new --from <name>` |
+| No secrets in the VM | `boat new --no-env`: no env vars, secret files, GitHub token, agent logins or boat token of the owner |
+| Network limits | Host-enforced policy, root cannot remove: outbound `open`/`deny`/allow-list; inbound `boat-only` (+ own addresses for SSH) |
+| Least-privilege key | API key preset `ci`: operate, create and delete only sandboxes this key created; no account admin |
+| Naming | `boat new --name <name>`; `boat list --json` (default shows up/running; `--all` for every state) |
+| Teardown | `boat delete <id> --yes --json`; deleting also revokes keys scoped to that sandbox. `--no-snapshots` makes any stop (incl. auto-stop) erase the sandbox |
+| One-shot | `boat run --from <snap> --push . -- cmd` creates, copies, runs, deletes (too slow per command, useful for the spike) |
+
+Constraints:
+
+- **EU only** (Germany, Finland, France). Every `exec` pays a round trip;
+  browser checks made of many small commands feel it. Snapshot copies may be
+  stored outside the EU.
+- **Stop is not delete.** A stopped sandbox bills no compute but keeps its disk
+  (our code) for at least 14 days. The skill always deletes.
+- **Auto-stop** (`boat new --ttl <seconds>`) defaults to 1 h after
+  create/resume (max 30 days, or off on a paid plan). It is **not** an idle
+  timeout: `exec` and SSH do not push it back; `boat extend <id> --hours N`
+  does. It is the dead-man's switch if the host dies.
+- **`boat new --no-snapshots`**: boat never snapshots the sandbox and a stop
+  **erases** it. With a short `--ttl`, a crashed run's sandbox deletes itself.
+  `--no-monitoring` additionally keeps no command output or process lists.
+- **Start limits** on the $20 plan: 100 concurrent, 12/min, 60/h, 200/day.
+  Extra starts cost $0.03-0.07 each from the wallet unless
+  `boat billing extra-starts fail`.
+- Snapshots do not keep firewall rules, `/tmp`, or memory; check
+  `docs.boat.dev/snapshots/whats-saved` for which tool caches survive.
+
+## 4. Design
+
+### 4.1 Remote executor, not remote agent
+
+The host keeps the bare mirror, the worktree, every agent and every gate. The
+VM is a dumb executor for commands that need the project's installed
+dependencies: install, build, typecheck, lint, tests, codemods, dev server,
+browser. When `backend: boat`, all of those run remotely (typecheck needs
+`node_modules`, so a split is not worth it); the host runs only git and edits.
+
+### 4.2 Helper commands (`cli.ts sandbox …`)
+
+Agents never call `boat` directly; the scripts enforce lifecycle and scope,
+like the existing `workspace` helpers.
+
+```
+sandbox up     --run-dir … --repo … --pr …     create (--from snapshot, --no-env, --no-snapshots, --name, --ttl);
+                                                record the id in prs/<id>/state.json before any other use
+sandbox sync   --run-dir … --pr … --worktree … push local changes (see 4.3)
+sandbox exec   --run-dir … --pr … [--detach] [--sync-back] -- <cmd>
+sandbox pull   --run-dir … --pr … <remote> <local>   proof files into prs/<id>/proof/
+sandbox down   --run-dir … --pr …              delete; confirm with boat info that it is gone
+sandbox reap   [--run-dir …]                   delete skill-named sandboxes whose run is finished or dead
+```
+
+v1 wraps the `boat` CLI (`--json`, `--no-update`) because it already handles
+SSH keys, host-key pinning and reconnects. The REST API
+(`https://boat.dev/api/v1`) via `fetch` is the later, zero-dependency option.
+
+### 4.3 Sync: the local worktree is the source of truth
+
+- **Up.** `git archive HEAD` of tracked files plus a binary patch of
+  uncommitted changes (`git diff --binary HEAD`). No `.git` history, no
+  `node_modules`, no `.env*`, nothing outside the repo. On the VM:
+  `git init && git add -A && git commit` marks the synced state. Later syncs
+  send only the patch since the last synced tree.
+- **Down.** Commands that rewrite files (codemods, an install that updates the
+  lockfile, formatters) run with `--sync-back`: the helper returns
+  `git diff --binary` from the VM and applies it to the local worktree.
+- Every change therefore lands locally, and `diff-scope`, the Verifier and the
+  SHA checks need no changes.
+
+### 4.4 Browser checks run in the VM
+
+Forwarding the dev server and running the browser on the host would keep the
+heaviest process local. Instead: `exec --detach` the server, drive
+`agent-browser` (installed in the snapshot) with `exec`, `pull` screenshots.
+
+### 4.5 Lifecycle and cost (layered)
+
+1. Write-ahead: the sandbox id goes into run state before the VM is used.
+2. Create with `--no-snapshots --ttl <30-45 min>`; `sandbox exec` calls
+   `boat extend` when the deadline is near and work continues. If the host
+   crashes, the VM stops and, having no snapshot, is erased.
+3. `workspace cleanup` and `report --finalize` call `sandbox down`, next to the
+   existing "stop leftover processes" step.
+4. `init-run` calls `sandbox reap`: list sandboxes with the skill's name
+   prefix (`--all`, so stopped ones are included) and delete those whose run
+   is finalized or whose lease lapsed. This also removes the disk a stopped VM
+   would otherwise keep for 14 days.
+5. Account guards: `ci`-preset key (delete-own), no wallet auto-top-up,
+   `boat billing extra-starts fail`.
+
+Sandbox name: `rud-<runId>-<repo-slug>-<pr>` (fits the reaper and the dashboard).
+
+### 4.6 Security
+
+- This is likely **safer than local**: dependency install scripts and dev
+  servers of an upgraded package run in a disposable VM with `--no-env`,
+  instead of on a host where `~/.ssh` and `~/.config/gh` are readable (the
+  skill's env scrubbing does not stop that today).
+- Inbound `boat-only` (plus own address if SSH is needed); never `boat host`.
+  Set on a dedicated boat environment (e.g. `renovate`), because the
+  least-privilege `ci` key cannot set network policy per sandbox (spike
+  finding 1).
+- Outbound allow-list (registries, GitHub, CDNs a repo's tests need) is a
+  second step once the spike shows what installs reach.
+- Secrets a repo's e2e tests need are a per-repo opt-in, never default.
+- The API key lives only on the host, in the boat CLI config or a file passed
+  by path; never in prompts, run state, reports or the VM.
+
+### 4.7 Verifier
+
+The Verifier re-runs commands through the same PR sandbox after a fresh
+`sync` of the exact head SHA it reviews, without `--sync-back`. The existing
+"verdict discarded if the worktree or proof changed" guard still applies.
+
+### 4.8 Configuration
+
+```json
+"execution": {
+  "backend": "local",
+  "boat": {
+    "type": "default",
+    "snapshot": "renovate-base",
+    "auto_stop_minutes": 45,
+    "max_concurrent": 6,
+    "network": "open",
+    "fallback": "fail"
+  }
+}
+```
+
+- `backend`: `local` (default) or `boat`; overridable per repo under
+  `repos.<owner/repo>.execution`.
+- `fallback`: `fail` (default; a boat outage must not pile work onto the host)
+  or `local`.
+- `--set` may tighten (e.g. `network`) but, as today, not loosen.
+
+## 5. Phases
+
+| Phase | Work | Exit criterion |
+| --- | --- | --- |
+| 0. Spike | `docs/plans/remote-execution-spike.sh` by hand on one real Renovate PR of a web repo: create, sync, strict install, tests, dev server, agent-browser screenshot, pull, delete | Works end to end; latency per `exec`, install time and cost recorded in section 6; snapshot cache behavior known |
+| 1. Base snapshot | `renovate-base`: mise, corepack pnpm/yarn, agent-browser + Chromium, common build deps | `boat new --from renovate-base` ready and tools on PATH |
+| 2. Helpers | `cli.ts sandbox up/sync/exec/pull/down/reap`, config keys, run-state fields, `init-run` reap, cleanup/finalize hooks; tests with a fake `boat` binary | `scripts/test.sh` green; dry-run on a real repo with `backend: boat` |
+| 3. Playbooks | Worker and Verifier playbooks route project commands through `sandbox exec`; report shows sandbox time and cost per PR | A dry-run and a pr-only run with 3+ repos in parallel without host pressure |
+| 4. Hardening | Outbound allow-list, REST instead of CLI, per-repo warm snapshots if install time dominates | Decided from Phase 3 data |
+
+## 6. Spike log
+
+_Record results here: date, repo/PR, sandbox type, region, timings
+(create→ready, sync, install, tests, server boot, screenshot, delete), median
+`exec` round trip, cost, surprises._
+
+### Run 1: 2026-12-05, `crcatala/stimulant-special-forces#139` (Vite 8)
+
+`docs/plans/remote-execution-spike.sh`, boat CLI 1.0.113, trial account,
+`default` size (4 vCPU / 7.8 GiB, 79 GB disk), `--no-env --no-snapshots
+--ttl 2700`. Every step exited 0; the sandbox was gone from
+`boat list --all` right after delete.
+
+| Step | Seconds | Note |
+| --- | ---: | --- |
+| local shallow clone + `git archive` | 5 + 5.5 | 857 files, **106 MB** gzipped (repo carries large assets) |
+| `boat new` → ready | 1.4 | |
+| `exec` no-op round trip | 0.2 | ×5, flat |
+| upload (`boat scp`) + unpack + `git init` base | 10 + 4 | upload dominated by payload size |
+| `npm ci --ignore-scripts` | 11 | 116 packages; Node v24.22.1 / npm 11.19.1 preinstalled |
+| typecheck / vitest (145 tests) / `vite build` | 8.4 / 6.8 / 3.5 | |
+| dev server ready (`exec --detach` + curl poll) | 5 | |
+| `npm i -g agent-browser@0.38.1` | 1.9 | used preinstalled `/usr/bin/google-chrome` via `AGENT_BROWSER_EXECUTABLE_PATH` |
+| agent-browser open + screenshot + console/errors | 6.8 + 7.1 | 0 page errors; screenshot pulled back (4.1 s) |
+| delete | 0.2 | |
+
+Sandbox lifetime ~74 s → about **$0.0007**. No lockfile drift and an empty
+remote diff (nothing to sync back for this PR).
+
+Findings:
+
+1. **A `ci`-preset key cannot set network policy.** `boat new --allow-from`
+   (and `--network`/`--inbound`) fail with `403 api_key_action_forbidden`
+   (needs `network.write`, admin-only). So the policy belongs on a boat
+   **environment**, set once by the account owner (dashboard or an admin
+   key), and `sandbox up` passes `--environment <name>`. Spike default is now
+   `INBOUND=default` (the sandbox firewall already refuses inbound).
+2. **`boat exec` emits JSON Lines when stdout is not a TTY** (`attached`,
+   `stdout`/`stderr` chunks, `exit` with `exitCode`). The helper must decode
+   it to give agents plain output; exit codes propagate correctly.
+3. **Payload size is the main cost of a fresh sandbox.** `git archive` of all
+   tracked files was 106 MB here. Options: per-repo `sync.exclude` globs for
+   assets tests don't need, a cached base tarball keyed by the base tree, or
+   cloning inside the VM with a short-lived read-only token (rejected for now:
+   puts a credential in the VM).
+4. **Preinstalled Node is v24**; repos pinning another version need mise in
+   the base snapshot (Phase 1).
+5. npm 11 skips agent-browser's postinstall (`allowScripts`); harmless when
+   pointing it at the system Chrome. Bake it into the snapshot anyway.
+6. The screenshot caught the app's loading screen (86%): the Worker playbook's
+   "wait for a ready selector, not a fixed delay" rule matters remotely too.
+7. Trial limits apply until the first payment: 2 sandboxes at once, 25 h
+   compute, TTL max 2 h, no `large`. Concurrency testing (Phase 3) needs the
+   paid plan active.
+
+## 7. Open questions
+
+- Does rsync over `boat ssh` work? (Not needed if the git-patch sync holds.)
+- Which tool caches survive a saved snapshot (pnpm store, Playwright browsers)?
+- Can the reaper rely on `--name` alone, or does boat support labels/metadata?
+- Is per-PR sandbox (clean) or per-repo sandbox reused across that repo's PRs
+  (faster installs) the better default? Start per-PR.
