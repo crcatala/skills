@@ -567,6 +567,10 @@ export interface PrStateRecord {
   discoveredHeadSha?: string;
   /** Recorded base SHA of the ephemeral worktree (from prepare or rebase) used to anchor diff-scope. */
   worktreeBaseSha?: string;
+  /** The PR's ephemeral worktree (`workspace prepare`). */
+  worktreeDir?: string;
+  /** Where the PR's project commands run (`execution.backend`, resolved at prepare). */
+  execution?: ExecutionBackend;
   /**
    * Non-Renovate commits already on the PR when it was prepared (an earlier
    * run's migration, or a human's). The diff base sits below them, so

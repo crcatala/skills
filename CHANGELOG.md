@@ -13,8 +13,11 @@ separately unless they carry `metadata.version` for their own breaking changes.
   `origin/<base>` with history back to the merge base), run commands with live output and
   the remote exit code, bring changed files back (`--sync-back`), pull proof files, and delete it. `init-run`
   checks the boat CLI and image and deletes this host's stale sandboxes; `report --finalize` deletes the run's.
-  A repo's own config file can keep its commands local but never send them to boat. The Worker and Verifier
-  playbooks do not use it yet (see `docs/plans/remote-execution-boat.md`).
+  A repo's own config file can keep its commands local but never send them to boat. `workspace prepare`
+  reports where a PR's commands run; with `boat`, the Worker and Verifier playbooks run installs, builds,
+  tests, dev servers and the browser through `sandbox exec`, which creates the sandbox on first use and
+  applies the same install guards as local commands. `workspace cleanup --run-dir --pr` deletes the PR's
+  sandbox, and the report shows each sandbox's machine time and estimated cost.
 
 ### Changed
 - `renovate-update-dependencies`: the monitor's and report's step logs are no longer mostly empty. Every state

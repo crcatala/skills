@@ -25,8 +25,8 @@ sandbox.
 All take `--run-dir <dir> --repo <owner/repo> --pr <n>`.
 
 ```bash
-node {baseDir}/scripts/cli.ts sandbox up   ... --worktree <worktreeDir>  # create (or reuse) and sync
-node {baseDir}/scripts/cli.ts sandbox exec ... -- 'npm ci --ignore-scripts'
+node {baseDir}/scripts/cli.ts sandbox up   ...   # optional: create (or reuse) and sync ahead of time
+node {baseDir}/scripts/cli.ts sandbox exec ... -- 'npm ci'
 node {baseDir}/scripts/cli.ts sandbox exec ... --sync-back -- 'npx some-codemod'
 node {baseDir}/scripts/cli.ts sandbox exec ... --detach -- 'npm run dev -- --host 127.0.0.1 --port 5173'
 node {baseDir}/scripts/cli.ts sandbox exec ... -- 'agent-browser open http://127.0.0.1:5173/'
@@ -35,9 +35,17 @@ node {baseDir}/scripts/cli.ts sandbox kill ... --process <pid>
 node {baseDir}/scripts/cli.ts sandbox down ...
 ```
 
+- `workspace prepare` records the worktree and reports `execution`; the
+  first `exec` (or `sync`) creates the sandbox from it, and creates a new one
+  when the auto-stop deadline erased the old one. After `sandbox down` or
+  `workspace cleanup`, only `sandbox up` starts another.
 - `exec` runs in a bash login shell at the repo root (`--cwd <dir>` for a
   subfolder), streams the output and exits with the command's exit code. One
   argument after `--` is a shell script; several are quoted and joined.
+- It exports the same install guards as local commands: `npm_config_yes=false`
+  and, with `policy.ignore_scripts`, lifecycle scripts off for npm, pnpm, yarn
+  and bun. Nothing else from this host's environment goes along; set what a
+  command needs inside it (`'NO_COLOR=1 npm test'`).
 - Before each `exec` the worktree is synced (skip with `--no-sync`), and the
   auto-stop deadline is pushed out when less than 20 minutes remain.
 - After an `exec`, the last stderr line reports files the command changed in
@@ -68,11 +76,12 @@ not there.
 
 ## Lifecycle and cost
 
-1. `sandbox up` records the sandbox in `prs/<id>/state.json` before using it.
+1. Creating a sandbox records it in `prs/<id>/state.json` before using it.
 2. Sandboxes start with `--no-env` (none of the owner's secrets) and
    `--no-snapshots` (a stop erases them) and a `ttl_minutes` auto-stop
    deadline. If this host dies, the sandbox stops and is erased by itself.
-3. `sandbox down` deletes it when the PR is done (with `workspace cleanup`).
+3. `workspace cleanup --run-dir … --pr …` (or `sandbox down`) deletes it when
+   the PR is done.
 4. `report --finalize` deletes every sandbox the run recorded or named.
 5. `init-run` deletes this host's skill sandboxes whose run finished,
    vanished, went idle for 2 hours, or that are older than a day. Sandboxes
@@ -80,14 +89,21 @@ not there.
    sandboxes are never touched.
 
 A sandbox that will not delete is reported (`deleteError` in state, `failed`
-in the finalize output), never hidden.
+in the finalize output), never hidden. The report lists each PR's sandbox
+with its machine time and an estimated cost at list price, and a run total
+(**Remote execution** line).
 
 ## Security
 
 - Dependency install scripts and dev servers of the upgraded package run in
   a disposable VM with no owner credentials, instead of on this host.
-- The upload holds only the worktree's files: no `.git` history, no ignored
-  files (`node_modules`, `.env` when ignored), nothing outside the repo.
+- The upload holds the worktree's files and the commits of the PR branch and
+  base branch back to their merge base: no older history, other branches,
+  tags, ignored files (`node_modules`, `.env` when ignored) or anything
+  outside the repo.
+- The Blind Verifier runs its checks through the same sandbox, without
+  sync-back. A read-only OS sandbox has no network, so its Verifier runs
+  guarded (`verifier-isolation.md`).
 - Network policy (outbound allow-lists, inbound `boat-only`) belongs on the
   boat environment named by `execution.boat.environment`; a `ci` key cannot
   set it per sandbox.

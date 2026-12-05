@@ -255,7 +255,11 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
     error,
   });
   if (options.role === "verifier") {
-    const resolved = await resolveVerifierIsolation(spec, cfg.policy.verifier_sandbox, env);
+    const remoteExecution =
+      options.runDir && options.repo && options.prNumber !== undefined
+        ? readPrState(options.runDir, options.repo, options.prNumber)?.execution === "boat"
+        : false;
+    const resolved = await resolveVerifierIsolation(spec, cfg.policy.verifier_sandbox, env, { remoteExecution });
     if ("error" in resolved) return verifierSetupFailure(resolved.error);
     isolation = resolved.isolation;
     try {

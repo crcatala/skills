@@ -1860,6 +1860,7 @@
               ? el("div", null, el("h3", { text: "Per PR" }), el("table", { class: "usage-table" }, el("thead", null, el("tr", null, ["PR", "Worker", "Verifier"].map((t) => el("th", { text: t })))),
                 el("tbody", null, model.prs.filter((p) => p.view.usage && (p.view.usage.worker || p.view.usage.verifier)).map((p) => el("tr", null, el("td", { text: `${p.repo}#${p.number}` }), el("td", { text: p.view.usage.worker || "—" }), el("td", { text: p.view.usage.verifier || "—" }))))))
               : null,
+            v.remoteExecution ? el("div", null, el("h3", { text: "Remote execution" }), el("p", { class: "lead", style: { fontSize: "13px" }, text: v.remoteExecution })) : null,
             v.skillBuild ? el("div", null, el("h3", { text: "Skill build" }), el("code", { text: v.skillBuild })) : null,
             Array.isArray(meta.configSources) && meta.configSources.length ? el("div", null, el("h3", { text: "Config" }), el("ul", { class: "notes" }, meta.configSources.map((c) => el("li", { text: c })))) : null)));
       }

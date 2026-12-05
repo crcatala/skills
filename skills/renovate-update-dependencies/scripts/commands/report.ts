@@ -20,7 +20,7 @@ import {
 } from "../lib/state.ts";
 import { getCacheRoot, loadConfig } from "../lib/config.ts";
 import { defaultBoatClient, type BoatClient } from "../lib/boat.ts";
-import { configUsesBoat, reapRunSandboxes } from "../lib/sandbox.ts";
+import { configUsesBoat, formatSandboxSummary, formatSandboxUsage, reapRunSandboxes, sandboxUsage } from "../lib/sandbox.ts";
 import { worktreesRoot } from "../lib/git.ts";
 import { stopProcessesUnder } from "../lib/processes.ts";
 import type {
@@ -499,11 +499,32 @@ function unrecognizedBodyWarning(discovery: DiscoverResult | null): string | nul
   return `Renovate PR body format not recognized on ${formatUnrecognizedBodies(prs)}. Priorities for these fell back to title/branch hints; the update-table parser in scripts/lib/github.ts likely needs a new fixture.`;
 }
 
+function sandboxRecords(states: PrStateRecord[]) {
+  return states.flatMap((s) => (s.sandbox ? [s.sandbox] : []));
+}
+
+/** Per-PR boat.dev machine time (`execution.backend: boat`). */
+function renderSandboxUsageMarkdown(entries: ReportPrEntry[]): string[] {
+  const withSandbox = entries.filter((e) => e.state.sandbox);
+  if (withSandbox.length === 0) return [];
+  const lines = ["| PR | Sandbox | Type | Machine time | State |", "| --- | --- | --- | --- | --- |"];
+  for (const e of withSandbox) {
+    const sb = e.state.sandbox!;
+    const u = sandboxUsage(sb);
+    const state = sb.deletedAt ? "deleted" : sb.deleteError ? `delete failed: ${sb.deleteError}` : u.live ? "running" : "expired";
+    lines.push(
+      `| ${formatPrLinkMd(e.state)} | \`${escapeMdCell(sb.id)}\` | ${sb.type} | ${formatSandboxUsage(u.minutes, u.costUsd)} | ${escapeMdCell(state)} |`,
+    );
+  }
+  lines.push("");
+  return lines;
+}
+
 function renderUsageMarkdown(meta: RunMeta | null, entries: ReportPrEntry[]): string[] {
   const rows = usageRows(meta);
   const lines: string[] = ["## 6. Agent Usage", ""];
   if (rows.length === 0) {
-    lines.push("No session stats recorded.", "");
+    lines.push("No session stats recorded.", "", ...renderSandboxUsageMarkdown(entries));
     return lines;
   }
   lines.push("| Agent | Sessions | Responses | Tool calls | Input | Output | Cache read | Cache write | Models | Notes |");
@@ -527,6 +548,7 @@ function renderUsageMarkdown(meta: RunMeta | null, entries: ReportPrEntry[]): st
     }
     lines.push("");
   }
+  lines.push(...renderSandboxUsageMarkdown(entries));
   return lines;
 }
 
@@ -821,6 +843,11 @@ export function renderReportMarkdown(
   if (usageLine) {
     lines.push(">");
     lines.push(`> **Usage:** ${usageLine}`);
+  }
+  const remoteLine = formatSandboxSummary(sandboxRecords(entries.map((e) => e.state)));
+  if (remoteLine) {
+    lines.push(">");
+    lines.push(`> **Remote execution:** ${remoteLine}`);
   }
   const skillLine = formatSkillBuild(meta?.skill);
   if (skillLine) {
@@ -1139,6 +1166,8 @@ export interface PrViewExtras {
 export interface RunViewExtras {
   agents: string | null;
   usageSummary: string | null;
+  /** boat.dev sandboxes the run's PRs used (`execution.backend: boat`). */
+  remoteExecution?: string | null;
   usageRows: Array<{
     agent: string;
     sessions: string;
@@ -1237,6 +1266,7 @@ export function buildRunViewExtras(
   return {
     agents: formatRunAgents(meta),
     usageSummary: formatRunUsageSummary(meta),
+    remoteExecution: formatSandboxSummary(sandboxRecords(states)),
     usageRows: usageRows(meta).map((r) => ({
       agent: r.agent,
       sessions: r.sessions,

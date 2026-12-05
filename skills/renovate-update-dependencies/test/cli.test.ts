@@ -349,9 +349,13 @@ describe("cli.ts", () => {
       ghEnv,
     );
     assert.equal(prep.status, 0, prep.stderr);
-    const prepared = JSON.parse(prep.stdout) as { worktreeDir: string; diffBaseSha: string; priorCommits: number };
+    const prepared = JSON.parse(prep.stdout) as { worktreeDir: string; diffBaseSha: string; priorCommits: number; execution: string };
     assert.equal(prepared.priorCommits, 1);
     assert.equal(prepared.diffBaseSha, renovateSha);
+    // Where the PR's commands run, recorded with the worktree for `sandbox exec`.
+    assert.equal(prepared.execution, "local");
+    assert.equal(readPrState(runDir, "acme/app", 5)?.worktreeDir, prepared.worktreeDir);
+    assert.equal(readPrState(runDir, "acme/app", 5)?.execution, "local");
 
     const reb = runCli(
       ["workspace", "rebase", "--worktree", prepared.worktreeDir, "--base-ref", "main", "--run-dir", runDir,

@@ -9,7 +9,9 @@ import { NO_HOST_ENV } from "./host-env.ts";
 import { createDefaultConfig, loadConfig } from "../scripts/lib/config.ts";
 import { hostTag, parseSandboxName, reapCandidates, sandboxName } from "../scripts/lib/sandbox.ts";
 import { initRun, readPrState, upsertPrState } from "../scripts/lib/state.ts";
+import type { HarnessSpec } from "../scripts/lib/harnesses.ts";
 import type { SandboxRecord } from "../scripts/lib/types.ts";
+import { resolveVerifierIsolation } from "../scripts/lib/verifier-guard.ts";
 
 const cliPath = fileURLToPath(new URL("../scripts/cli.ts", import.meta.url));
 const fakeBoat = fileURLToPath(new URL("./fake-boat.mjs", import.meta.url));
@@ -224,6 +226,16 @@ describe("execution config", () => {
     writeFileSync(opPath, JSON.stringify({ repos: { "a/b": { execution: { backend: "boat" } } } }));
     rmSync(join(repoRoot, ".renovate-update-dependencies.json"));
     assert.equal(loadConfig({ configPath: opPath, repo: "a/b", repoRoot }).execution.backend, "boat");
+  });
+});
+
+describe("verifier isolation with remote execution", () => {
+  test("a boat PR's verifier runs guarded (it needs the network), or refuses under required", async () => {
+    const spec = { harness: "codex", model: "m" } as unknown as HarnessSpec;
+    assert.deepEqual(await resolveVerifierIsolation(spec, "if-available", {}, { remoteExecution: true }), { isolation: "guarded" });
+    const required = await resolveVerifierIsolation(spec, "required", {}, { remoteExecution: true });
+    assert.ok("error" in required);
+    assert.match(required.error, /boat\.dev sandbox, which a network-less OS sandbox cannot reach/);
   });
 });
 
@@ -454,9 +466,11 @@ describe("cli.ts sandbox (fake boat)", () => {
     assert.equal(boatState(f).sandboxes[one.sandbox], undefined);
     assert.ok(boatState(f).sandboxes[two.sandbox]);
 
+    // A sandbox deleted on purpose is not brought back by exec; `sandbox up` would.
     const exec = runCli(["sandbox", "exec", ...target(f, 1), "--", "true"], f.env);
     assert.equal(exec.status, 1);
-    assert.match(exec.stderr, /no live sandbox/);
+    assert.match(exec.stderr, /was deleted .* run `sandbox up`/);
+    assert.equal(Object.keys(boatState(f).sandboxes).length, 1);
 
     const fin = runCli(["report", "--run-dir", f.runDir, "--finalize"], f.env);
     assert.equal(fin.status, 0, fin.stderr);
@@ -464,6 +478,63 @@ describe("cli.ts sandbox (fake boat)", () => {
     assert.deepEqual(out.sandboxes, { deleted: [two.sandbox], failed: [] });
     assert.deepEqual(boatState(f).sandboxes, {});
     assert.ok(record(f, 2).deletedAt);
+  });
+
+  test("exec creates the sandbox on first use from the prepared worktree, with the local install guards", () => {
+    const f = setup();
+    upsertPrState(f.runDir, "acme/app", 1, { worktreeDir: f.worktree, execution: "boat" });
+    // This host's other variables (a harness's FORCE_COLOR) stay here.
+    const env = { ...f.env, FORCE_COLOR: "1" };
+    const first = runCli(
+      ["sandbox", "exec", ...target(f), "--", "echo $npm_config_yes $npm_config_ignore_scripts $YARN_ENABLE_SCRIPTS $GIT_TERMINAL_PROMPT ${FORCE_COLOR:-unset}; cat a.txt"],
+      env,
+    );
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(first.stdout, "false true false 0 unset\none\n");
+    assert.match(first.stderr, /\[sandbox bx_fake001\] created for acme\/app#1/);
+    assert.equal(record(f).worktreeDir, f.worktree);
+
+    // Past its auto-stop deadline the sandbox is gone (boat erases it): the next exec starts a new one.
+    const rec = record(f);
+    upsertPrState(f.runDir, "acme/app", 1, { sandbox: { ...rec, expiresAt: new Date(Date.now() - 1000).toISOString() } });
+    const state = boatState(f);
+    delete state.sandboxes[rec.id];
+    writeFileSync(join(f.boatDir, "state.json"), JSON.stringify(state));
+    const again = runCli(["sandbox", "exec", ...target(f), "--no-sync", "--", "cat a.txt"], env);
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(again.stdout, "one\n");
+    assert.notEqual(record(f).id, rec.id);
+
+    // With policy.ignore_scripts off, only the npx guard goes along.
+    const scripts = setup({ config: { execution: { backend: "boat" }, policy: { ignore_scripts: false } } });
+    upsertPrState(scripts.runDir, "acme/app", 1, { worktreeDir: scripts.worktree });
+    const loose = runCli(["sandbox", "exec", ...target(scripts), "--", "echo ${npm_config_yes}-${npm_config_ignore_scripts:-unset}"], scripts.env);
+    assert.equal(loose.stdout, "false-unset\n", loose.stderr);
+  });
+
+  test("workspace cleanup deletes the PR's sandbox with its worktree", () => {
+    const f = setup();
+    const wt = join(f.env.XDG_CACHE_HOME, "renovate-update-dependencies", "worktrees", f.runId, "acme__app__3");
+    mkdirSync(wt, { recursive: true });
+    git(wt, "init", "-q", "-b", "main");
+    writeFileSync(join(wt, "a.txt"), "x\n");
+    git(wt, "add", "-A");
+    git(wt, "commit", "-q", "-m", "x");
+    const res = runCli(["sandbox", "up", ...target(f, 3), "--worktree", wt], f.env);
+    assert.equal(res.status, 0, res.stderr);
+    const id = JSON.parse(res.stdout).sandbox as string;
+
+    const clean = runCli(["workspace", "cleanup", "--repo", "acme/app", "--worktree", wt, ...target(f, 3).slice(0, 2), "--pr", "3"], f.env);
+    assert.equal(clean.status, 0, clean.stderr);
+    assert.deepEqual(JSON.parse(clean.stdout).sandbox, { id, deleted: true });
+    assert.equal(boatState(f).sandboxes[id], undefined);
+    assert.ok(record(f, 3).deletedAt);
+
+    const report = runCli(["report", "--run-dir", f.runDir], f.env);
+    assert.equal(report.status, 0, report.stderr);
+    const md = readFileSync(join(f.runDir, "report.md"), "utf8");
+    assert.match(md, /\*\*Remote execution:\*\* 1 boat\.dev sandbox, <1 min, est\. \$0\.0\d+ \(machine time at list price\)/);
+    assert.match(md, new RegExp(`\\| \`${id}\` \\| default \\| <1 min, est\\. \\$[0-9.]+ \\| deleted \\|`));
   });
 
   test("a sandbox that will not delete is reported, not hidden", () => {

@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { getBoolFlag, getNumberFlag, getStringFlag, parseArgs, UsageError } from "../lib/args.ts";
 import {
@@ -26,6 +26,7 @@ import {
   syncBackFromSandbox,
   syncToSandbox,
 } from "../lib/sandbox.ts";
+import { buildScrubbedEnv } from "../lib/security.ts";
 import { prDirPath, readPrState, readRunMeta, withFileLockAsync } from "../lib/state.ts";
 import type { ResolvedRepoConfig, SandboxRecord } from "../lib/types.ts";
 
@@ -38,7 +39,9 @@ const HELP = [
   "",
   "Actions:",
   "  check                       boat CLI signed in and the configured snapshot saved",
-  "  up      --worktree <path>   Create the PR's sandbox (or reuse its live one) and sync the worktree",
+  "  up      [--worktree <path>] Create the PR's sandbox (or reuse its live one) and sync the worktree",
+  "                              (default: the worktree `workspace prepare` recorded). Optional: sync and",
+  "                              exec create the sandbox on first use.",
   "  sync                        Send the worktree's current state (no-op when unchanged)",
   "  exec    [--cwd <dir>] [--no-sync] [--sync-back] [--detach] -- <command>",
   "                              Sync, run <command> in the sandbox's copy (bash login shell), stream its",
@@ -46,6 +49,8 @@ const HELP = [
   "                              are quoted and joined. --cwd is relative to the repo root. --sync-back",
   "                              brings files the command changed (lockfile, codemod) into the worktree.",
   "                              --detach starts a server in the background and prints its processId.",
+  "                              Runs with the same guards as local commands: npm_config_yes=false and, with",
+  "                              policy.ignore_scripts, lifecycle scripts off for npm, pnpm, yarn and bun.",
   "  status  --process <pid>     Status and recent output of a --detach process",
   "  kill    --process <pid>     Stop a --detach process and everything it started",
   "  sync-back                   Bring files changed in the sandbox into the worktree",
@@ -106,6 +111,53 @@ function liveRecord(t: PrTarget): SandboxRecord {
 function syncOptions(t: PrTarget): { baseRef?: string } {
   const baseRef = readPrState(t.runDir, t.repo, t.prNumber)?.baseRef;
   return baseRef ? { baseRef } : {};
+}
+
+/** The worktree to sync: the one `workspace prepare` recorded last, else the sandbox's. */
+function worktreeFor(t: PrTarget): string | undefined {
+  const state = readPrState(t.runDir, t.repo, t.prNumber);
+  return state?.worktreeDir ?? state?.sandbox?.worktreeDir;
+}
+
+/**
+ * The PR's live sandbox, created on first use (or again after its auto-stop
+ * deadline erased it) from the worktree `workspace prepare` recorded.
+ */
+async function ensureSandbox(
+  t: PrTarget,
+  ctx: SandboxContext,
+  cfg: ResolvedRepoConfig,
+  runId: string,
+  worktreeDir = worktreeFor(t),
+): Promise<{ record: SandboxRecord; created: boolean }> {
+  if (!worktreeDir) {
+    throw new Error(
+      `no worktree recorded for ${t.repo}#${t.prNumber}; run \`workspace prepare --run-dir ...\` or \`sandbox up --worktree <path>\``,
+    );
+  }
+  const sb = readPrState(t.runDir, t.repo, t.prNumber)?.sandbox;
+  // Deleted on purpose (`sandbox down`, `workspace cleanup`): only `sandbox up` starts another.
+  if (sb?.deletedAt) {
+    throw new Error(`the sandbox of ${t.repo}#${t.prNumber} was deleted (${sb.deletedAt}); run \`sandbox up\` to start a new one`);
+  }
+  if (!existsSync(worktreeDir)) throw new Error(`worktree ${worktreeDir} no longer exists`);
+  const fresh = sb && sb.worktreeDir === worktreeDir && Date.parse(sb.expiresAt) - Date.now() > 60_000;
+  if (fresh) return { record: sb, created: false };
+  return withSandboxLock(t, () =>
+    sandboxUp(ctx, { runId, worktreeDir, execution: cfg.execution, existing: readPrState(t.runDir, t.repo, t.prNumber)?.sandbox }),
+  );
+}
+
+/**
+ * The same install guards local commands get (`buildScrubbedEnv`), exported
+ * in front of the remote command. Nothing else of this host's environment
+ * goes along (its FORCE_COLOR, say, would override a command's NO_COLOR).
+ */
+export function remoteGuardPrefix(ignoreScripts: boolean): string {
+  const guard = buildScrubbedEnv({}, { mode: "dependency-exec", ignoreScripts });
+  return `export ${Object.entries(guard)
+    .map(([k, v]) => `${k}=${shellQuote(v)}`)
+    .join(" ")}\n`;
 }
 
 function lockPath(t: PrTarget): string {
@@ -199,8 +251,8 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
 
     case "up": {
       const t = requireTarget(flags, action);
-      const worktreeDir = getStringFlag(flags, "worktree");
-      if (!worktreeDir) throw new UsageError("sandbox up requires --worktree <path>");
+      const worktreeDir = getStringFlag(flags, "worktree") ?? worktreeFor(t);
+      if (!worktreeDir) throw new UsageError("sandbox up requires --worktree <path> (none recorded by workspace prepare)");
       const cfg = resolvedConfig(t, worktreeDir);
       const runId = assertRunAllowsSandbox(t, cfg);
       const ctx: SandboxContext = { client, run, ...t };
@@ -223,12 +275,12 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
 
     case "sync": {
       const t = requireTarget(flags, action);
-      const record = liveRecord(t);
-      const cfg = resolvedConfig(t, record.worktreeDir);
-      assertRunAllowsSandbox(t, cfg);
+      const cfg = resolvedConfig(t, worktreeFor(t));
+      const runId = assertRunAllowsSandbox(t, cfg);
       const ctx: SandboxContext = { client, run, ...t };
+      const { record, created } = await ensureSandbox(t, ctx, cfg, runId);
       const res = await withSandboxLock(t, async () => syncToSandbox(ctx, liveRecord(t), cfg.sync_exclude, syncOptions(t)));
-      print({ sandbox: record.id, sync: res.result });
+      print({ sandbox: record.id, created, sync: res.result });
       return;
     }
 
@@ -236,16 +288,19 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
       const t = requireTarget(flags, action);
       const command = commandFromPositionals(positionals);
       const cwd = remoteCwd(getStringFlag(flags, "cwd"));
-      let record = liveRecord(t);
-      const cfg = resolvedConfig(t, record.worktreeDir);
-      assertRunAllowsSandbox(t, cfg);
+      const cfg = resolvedConfig(t, worktreeFor(t));
+      const runId = assertRunAllowsSandbox(t, cfg);
       const ctx: SandboxContext = { client, run, ...t };
+      let { record, created } = await ensureSandbox(t, ctx, cfg, runId);
+      if (created) process.stderr.write(`[sandbox ${record.id}] created for ${t.repo}#${t.prNumber}\n`);
       record = await ensureTtl(ctx, record, cfg.execution.boat.ttl_minutes);
-      if (getBoolFlag(flags, "sync") !== false) {
+      const script = remoteGuardPrefix(cfg.policy.ignore_scripts) + command;
+      // A sandbox made just now has no copy yet, --no-sync or not.
+      if (created || getBoolFlag(flags, "sync") !== false) {
         record = (await withSandboxLock(t, async () => syncToSandbox(ctx, liveRecord(t), cfg.sync_exclude, syncOptions(t)))).record;
       }
       if (getBoolFlag(flags, "detach")) {
-        const started = await boatExecDetach(client, record.id, command, { cwd });
+        const started = await boatExecDetach(client, record.id, script, { cwd });
         print({
           sandbox: record.id,
           ...started,
@@ -254,7 +309,7 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
         return;
       }
       const startedAt = Date.now();
-      const res = await boatExecStream(client, record.id, command, {
+      const res = await boatExecStream(client, record.id, script, {
         cwd,
         onStdout: (s) => process.stdout.write(s),
         onStderr: (s) => process.stderr.write(s),

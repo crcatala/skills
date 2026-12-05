@@ -1,6 +1,6 @@
 # Design Plan: remote execution on boat.dev for `renovate-update-dependencies`
 
-> **Status:** Phases 0-2 done (spike, `renovate-base` image, `cli.ts sandbox` helpers; section 6). Phase 3 (Worker/Verifier playbooks) next. December 2026.
+> **Status:** Phases 0-2 done (spike, `renovate-base` image, `cli.ts sandbox` helpers; section 6). Phase 3 wiring done and checked live by hand; the agent-driven dry-run and pr-only runs wait on the `renovate` boat environment. December 2026.
 > **Target skill:** `skills/renovate-update-dependencies/` (optional backend; `local` stays the default)
 > **Lifecycle note:** Temporary design plan. When the backend ships, condense
 > the lasting choices into `docs/decisions/renovate-update-dependencies.md`,
@@ -193,8 +193,11 @@ Sandbox name: `rud-<runId>-<repo-slug>-<pr>` (fits the reaper and the dashboard)
 ### 4.7 Verifier
 
 The Verifier re-runs commands through the same PR sandbox after a fresh
-`sync` of the exact head SHA it reviews, without `--sync-back`. The existing
-"verdict discarded if the worktree or proof changed" guard still applies.
+`sync` of the exact head SHA it reviews, without `--sync-back` or `pull`. The
+existing "verdict discarded if the worktree or proof changed" guard still
+applies. As built: the read-only OS sandbox (Codex) has no network, so for a
+PR with `execution: boat` `spawn` treats it as unavailable: `if-available`
+runs the Verifier guarded, `required` refuses with `setup needed`.
 
 ### 4.8 Configuration
 
@@ -368,6 +371,41 @@ Findings:
    `boat exec` exits with the remote code. The wrapper handles both.
 6. Isolating a test run with `XDG_CONFIG_HOME` also hides the boat and `gh`
    logins; use the skill's own env vars instead.
+
+### Playbooks (Phase 3): 2026-12-05
+
+Built: `workspace prepare` resolves and records `execution` and the worktree
+in PR state; `sandbox exec`/`sync` create the sandbox on first use (and again
+after a TTL erase, never after a deliberate delete); `exec` exports the same
+install guards as local commands (`buildScrubbedEnv`); `workspace cleanup
+--run-dir --pr` deletes the sandbox; the report and dashboard show machine
+time and list-price cost per sandbox and per run; Worker playbook section 2
+says what runs where; Verifier playbook and `verifier-isolation.md` cover
+the network-less OS sandbox. Tests: 4 new (auto-create, guards, TTL
+recreate, cleanup + report, verifier isolation).
+
+Live by hand on `crcatala/stimulant-special-forces#139` (dry-run): prepare →
+`execution: boat` → first `exec` created and synced the sandbox and ran
+`npm ci` (71 s in all; create to synced 49 s, against 28 s for the same
+`up` an hour earlier) → guards present in the VM → Vitest 145/145, build →
+dev server (`--detach`), agent-browser title and screenshot, `pull` into
+proof, `kill` (SIGTERM) → `workspace cleanup` deleted it → report "1 boat.dev
+sandbox, 5 min, est. $0.0030". `boat list --all` empty.
+
+Findings:
+
+1. **`npx --no <tool> --flag` passes the flags to npm, not the tool**
+   (`npx --no vite --version` prints npm's version). The Worker playbook
+   recommended that form; it now says `npx --no -- <tool>`. Not specific to
+   remote execution.
+2. **Host env must not leak into the VM.** A first cut passed `FORCE_COLOR`
+   and `NO_COLOR` through; the harness's `FORCE_COLOR=1` then overrode a
+   command's `NO_COLOR=1`. Now only the guard variables go along.
+3. **Create-to-synced time varies** (28-49 s for the same repo). Upload of the
+   110 MB seed dominates; a per-repo warm snapshot (Phase 4) would remove
+   most of it if this matters at scale.
+4. The real `exec --kill` answers `{running:false, signaled:true}`; the fake
+   now does too.
 
 ## 7. Open questions
 

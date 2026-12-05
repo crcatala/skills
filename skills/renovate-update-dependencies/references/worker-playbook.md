@@ -19,9 +19,10 @@ with a crisp Decision Brief only when a real Hold boundary is crossed.
    package installs and use strict CI-equivalent lockfile installs (never
    `--legacy-peer-deps` or `--force` hacks to hide peer incompatibilities).
    **Install before running any project tool**, and run tools so a missing one
-   fails instead of being downloaded: `npm run <script>`, `npx --no <tool>`,
-   or `npm_config_yes=false` in the environment (spawned harnesses get it
-   already). The same goes for `pnpm dlx`, `yarn dlx` and `bunx`: use them
+   fails instead of being downloaded: `npm run <script>`, `npx --no -- <tool>`
+   (without `--`, npm reads the tool's flags as its own), or
+   `npm_config_yes=false` in the environment (spawned harnesses and
+   `sandbox exec` get it already). The same goes for `pnpm dlx`, `yarn dlx` and `bunx`: use them
    only for a tool the upstream docs name (an official codemod), with its full
    scoped package name and a version. A bare `npx <tool>` in a worktree without `node_modules` fetches
    and runs whatever npm package has that name, which may be unrelated to the
@@ -52,7 +53,44 @@ with a crisp Decision Brief only when a real Hold boundary is crossed.
    `<worktreeDir>.baseline` as soon as the comparison finishes to keep disk
    usage low across parallel repos.
 
-## 2. Step-by-Step Execution Loop
+## 2. Where Project Commands Run
+
+`workspace prepare` reports `execution` (the orchestrator passes it on). With
+`local`, run everything in the worktree. With `boat`
+(`references/remote-execution.md`), this host's worktree never gets
+`node_modules` or a dev server: every command that needs the project's
+dependencies runs in the PR's boat.dev sandbox, from any directory:
+
+```bash
+node {baseDir}/scripts/cli.ts sandbox exec --run-dir <runDir> --repo <repo> --pr <n> -- '<command>'
+```
+
+- **In the sandbox**: installs, builds, typecheck, lint, tests, codemods,
+  formatters, package-manager commands that read the install, dev servers and
+  the browser. **On this host**: reading and editing files, git (commit,
+  rebase), `workspace` and `emit`, research, registry lookups (`npm view`).
+- Each `exec` sends your edits first; the first one creates the sandbox
+  (about 30 s). It applies the same install guards as here (no lifecycle
+  scripts, no `npx` downloads), and its copy has the branch, `origin/<base>`
+  and history to the merge base. Its exit code is the command's.
+- Output that belongs in the PR (lockfile regeneration, codemods, formatter
+  fixes): add `--sync-back`, then review and commit as usual. Other files a
+  command changes stay in the sandbox (the last stderr line names them) and
+  the next `exec` discards them.
+- Proof: redirect into this host's proof folder, with any variables inside
+  the quotes (`sandbox exec … -- 'NO_COLOR=1 npm test' > prs/<id>/proof/test.txt 2>&1`);
+  copy a sandbox file with `sandbox pull … --from <path> --name <file>`.
+- Web proof: start the server with `--detach`
+  (`-- 'npm run dev -- --host 127.0.0.1 --port 5173'`), wait for
+  it (`exec -- 'timeout 120 sh -c "until curl -sf http://127.0.0.1:5173/ >/dev/null; do sleep 1; done"'`),
+  drive `agent-browser` with `exec` (it uses the sandbox's Chrome), save
+  screenshots under `~/` and `pull` them, then `sandbox kill --process <pid>`.
+- A target-branch baseline goes in the sandbox too:
+  `git worktree add ~/baseline origin/<baseRef>`, install and run there.
+- If the sandbox cannot be created or reached, say so in `research.md` and
+  stop; never fall back to running the commands on this host.
+
+## 3. Step-by-Step Execution Loop
 
 **Progress notes.** The monitor and report show each step's log from
 `emit` calls, so emit as you go, not at the end:
@@ -204,7 +242,7 @@ the changed dependency (auth, crypto, payments, ORM/schema migrations).
   directly; the orchestrator runs `workspace diff-scope`, dispatches the Blind
   Verifier, pushes via `workspace push`, waits on CI, and calls `safe-merge`.
 
-## 3. Responding to Verifier Feedback or CI Failures
+## 4. Responding to Verifier Feedback or CI Failures
 - **Blind Verifier `CHANGES_REQUESTED`**: Fix every blocking file/line finding
   cleanly, re-run tests and proof, amend or add a commit, and hand back for the
   next verification round (up to `max_review_rounds` fix cycles; your last fix

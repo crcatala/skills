@@ -260,6 +260,9 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
      --run-dir <runDir> --repo <repo> --pr <num>
    ```
 
+   `prepare` also reports `execution`: `boat` means the PR's project commands
+   run in a boat.dev sandbox through `sandbox exec`, never on this host
+   (`references/remote-execution.md`); the first `exec` creates it.
    Record `diffBaseSha` from `rebase` (or from `prepare` if no rebase was
    needed) as `rebasedBaseSha`. It is the PR head, unless the PR already
    carries non-Renovate commits (an earlier run's migration, or a human's):
@@ -284,8 +287,9 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
    - Emit phase `researching` via `cli.ts emit`.
    - Build a prompt containing the PR metadata, delimited untrusted PR
      body/release notes, repo `runtime_constraints` & `verify` config, worktree
-     path, and `prs/<id>/` artifact paths (`research.md`, `assessment.md`,
-     `proof/`).
+     path, `prs/<id>/` artifact paths (`research.md`, `assessment.md`,
+     `proof/`), and `execution` (for `boat`, the full `sandbox exec --run-dir
+     … --repo … --pr …` command line).
    - **Native harness (`harness: "native"`)**: dispatch a Worker subagent via
      the host's subagent/delegation tool, pointing at the ephemeral worktree
      (Phase 2), or do the work yourself when `worker_dispatch` is `inline`.
@@ -352,8 +356,8 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
    `hasExternalCommits: true`):
    - Build a **blind** prompt (per `references/verifier-playbook.md`) with
      `git diff <rebasedBaseSha>..HEAD`, upstream breaking-change inventory,
-     test/proof outputs, and proof image paths—**excluding** the worker's
-     narrative rationale. Don't tell the Verifier how to weigh its checklist
+     test/proof outputs, proof image paths, and for a `boat` PR the `sandbox
+     exec` command line—**excluding** the worker's narrative rationale. Don't tell the Verifier how to weigh its checklist
      (for example that evidence it cannot re-run is fine). `spawn` runs it
      without GitHub write credentials and discards its verdict if it changes
      the worktree or proof files (`references/verifier-isolation.md`). If it
@@ -434,7 +438,8 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
 
    ```bash
    node {baseDir}/scripts/cli.ts workspace cleanup \
-     --repo <repo> --worktree <worktreeDir> --branch <branchName>
+     --repo <repo> --worktree <worktreeDir> --branch <branchName> \
+     --run-dir <runDir> --pr <num>
    ```
 
    It first stops any process still running in the worktree or its
@@ -442,7 +447,7 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
    lists them under `stoppedProcesses`. Anything whose working directory or
    command line is inside those folders is stopped, including a shell or
    editor someone opened there: the folders are the skill's own and are about
-   to be deleted.
+   to be deleted. It also deletes the PR's boat sandbox, if any (`sandbox`).
 
    Leave the machine as you found it: if you installed a toolchain to test the
    PR (for example a Node version via `mise` or `nvm` for a runtime bump),

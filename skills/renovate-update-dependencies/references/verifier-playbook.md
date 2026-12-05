@@ -33,6 +33,14 @@ it, but change nothing: if the worktree's commit, any of its files, or any
 proof file differs after your run, your verdict is discarded
 (`verifier-isolation.md`). You have no GitHub write credentials.
 
+When your prompt says the PR's commands run on boat, the worktree has no
+installed dependencies: run tests and checks with the `sandbox exec` command
+line your prompt gives (`worker-playbook.md` §2 says what runs where). Each
+`exec` first sends the worktree's exact state. Never use `--sync-back`,
+`sandbox sync-back` or `sandbox pull`: they write to the worktree or the
+proof folder and void your verdict. Inspect a page with `agent-browser`'s
+text output (`snapshot`, `get`) in the sandbox instead.
+
 ## 2. Adversarial Audit Checklist
 
 Verify every item below. A finding is **blocking** when it shows a plausible

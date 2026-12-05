@@ -148,13 +148,14 @@ switch (cmd) {
       } catch {
         // already gone
       }
-      out({ processId: pid, stopped: true });
+      out({ command: null, processId: pid, running: false, signaled: true }); // the real CLI's shape
       break;
     }
     const script = tail[0] === "bash" && tail[1] === "-lc" ? tail[2] : tail.join(" ");
     const cwd = join(home, flag("--cwd") ?? ".");
     if (!existsSync(cwd)) fail("sandbox_direct_failed", "cwd must be an existing directory.");
-    const env = { ...process.env, HOME: home };
+    // A fresh VM: none of the caller's environment, only what a login shell has.
+    const env = { PATH: process.env.PATH, HOME: home, GIT_CONFIG_GLOBAL: "/dev/null" };
     if (has("--detach")) {
       const log = join(home, `.proc-${Date.now()}.log`);
       const child = spawn("bash", ["-c", `exec >${JSON.stringify(log)} 2>&1; ${script}`], { cwd, env, detached: true, stdio: "ignore" });

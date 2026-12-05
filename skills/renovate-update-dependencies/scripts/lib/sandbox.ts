@@ -35,7 +35,7 @@ import {
 } from "./boat.ts";
 import { assertCommandOk } from "./exec.ts";
 import { listPrStates, readRunMeta, runDirPath, upsertPrState } from "./state.ts";
-import type { CommandRunner, ExecutionConfig, SandboxRecord } from "./types.ts";
+import type { BoatSandboxType, CommandRunner, ExecutionConfig, SandboxRecord } from "./types.ts";
 
 export const SANDBOX_PREFIX = "rud-";
 const RUN_ID_RE = /^\d{8}-\d{6}-[0-9a-f]{6}$/;
@@ -645,6 +645,56 @@ export async function reapRunSandboxes(
 }
 
 /** Whether a run (or a config) can put work on boat: the default backend, or any per-repo entry. */
+// ---------------------------------------------------------------------------
+// Time and cost (report)
+// ---------------------------------------------------------------------------
+
+/** boat.dev list prices per running hour (December 2026); the report labels the result an estimate. */
+export const BOAT_HOURLY_USD: Record<BoatSandboxType, number> = { small: 0.018, default: 0.036, large: 0.072, xlarge: 0.2 };
+
+/** Machine time of one sandbox: created until deleted, else until its auto-stop deadline or now. */
+export function sandboxUsage(record: SandboxRecord, now = new Date()): { minutes: number; costUsd: number; live: boolean } {
+  const start = Date.parse(record.createdAt);
+  const deadline = Date.parse(record.expiresAt);
+  const end = record.deletedAt
+    ? Date.parse(record.deletedAt)
+    : Math.min(now.getTime(), Number.isFinite(deadline) ? deadline : now.getTime());
+  const ms = Number.isFinite(start) && end > start ? end - start : 0;
+  const minutes = ms / 60_000;
+  return {
+    minutes,
+    costUsd: (minutes / 60) * (BOAT_HOURLY_USD[record.type] ?? BOAT_HOURLY_USD.default),
+    live: !record.deletedAt && Number.isFinite(deadline) && deadline > now.getTime(),
+  };
+}
+
+export function formatSandboxUsage(minutes: number, costUsd: number): string {
+  const time = minutes < 1 ? "<1 min" : `${Math.round(minutes)} min`;
+  return `${time}, est. $${costUsd < 0.01 ? costUsd.toFixed(4) : costUsd.toFixed(2)}`;
+}
+
+/** One line for the report header, or null when no PR used a sandbox. */
+export function formatSandboxSummary(records: SandboxRecord[], now = new Date()): string | null {
+  if (records.length === 0) return null;
+  let minutes = 0;
+  let cost = 0;
+  let live = 0;
+  let failed = 0;
+  for (const r of records) {
+    const u = sandboxUsage(r, now);
+    minutes += u.minutes;
+    cost += u.costUsd;
+    if (u.live) live += 1;
+    if (r.deleteError) failed += 1;
+  }
+  const parts = [
+    `${records.length} boat.dev sandbox${records.length === 1 ? "" : "es"}, ${formatSandboxUsage(minutes, cost)} (machine time at list price)`,
+  ];
+  if (live > 0) parts.push(`${live} still running`);
+  if (failed > 0) parts.push(`${failed} failed to delete`);
+  return parts.join("; ");
+}
+
 export function configUsesBoat(cfg: { execution: ExecutionConfig; repos: Record<string, { execution?: { backend?: string } }> }): boolean {
   return cfg.execution.backend === "boat" || Object.values(cfg.repos).some((r) => r.execution?.backend === "boat");
 }
