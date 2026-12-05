@@ -46,6 +46,16 @@ separately unless they carry `metadata.version` for their own breaking changes.
   that 2.6 uses 3–4x more output tokens than 2.5 at low and medium quality.
 
 ### Added
+- `renovate-update-dependencies`: user-invoked skill (graduated from `.experimental`) that triages,
+  researches, migrates, verifies, and safely merges open Renovate dependency PRs across the current
+  repository or a GitHub owner's fleet (`--plan-only`, `--dry-run`, `--mode pr-only|autonomous`).
+  Backed by zero-dependency Node 22.18+ TypeScript helper scripts for GraphQL discovery, bare-mirror
+  ephemeral worktrees with per-repo leases and hook-isolated rebase anchoring, release-age cooldown
+  and server-verified SHA-pinned GitHub Action age checks, npm provenance regression checks, base-branch
+  CI subtraction, a blind independent verifier on every code/config/test edit (guarded isolation with
+  tamper checks), SHA-pinned safe merges with scrubbed review comments, a live ANSI TUI and localhost
+  SSE web monitor (`monitor --web`), offline self-contained `report.html` and `report.md`, and leftover
+  process cleanup.
 - `anatomy`: user-invoked skill that builds interactive isometric SVG figures
   explaining an idea as a physical machine, derived from wheresryan22/anatomy at
   `1482e84`. Gallery publishing and session-log reading are removed; built
