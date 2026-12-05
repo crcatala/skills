@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
-import { runCiWait } from "../scripts/commands/ci-wait.ts";
-import type { CommandRunner } from "../scripts/lib/types.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import { describeCiWait, recordCiWait, runCiWait, type CiWaitResult } from "../scripts/commands/ci-wait.ts";
+import { initRun, readEvents, readPrState, upsertPrState } from "../scripts/lib/state.ts";
+import type { CommandRunner, NormalizedCheck } from "../scripts/lib/types.ts";
 
 function makeLivePayload(opts: {
   state?: string;
@@ -322,5 +326,64 @@ describe("runCiWait", () => {
       }),
       /GitHub GraphQL error/,
     );
+  });
+});
+
+describe("CI wait step notes", () => {
+  const tempDirs: string[] = [];
+  after(() => {
+    for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
+  });
+  const sha = "f8fb2ad6aa13f8fb2ad6aa13f8fb2ad6aa13f8fb";
+  const check = (name: string, state: NormalizedCheck["state"]): NormalizedCheck => ({
+    name, state, rawState: state.toUpperCase(), kind: "check-run", isRenovateGate: false, isBaselineFailure: false,
+  });
+  const result = (over: Partial<CiWaitResult>): CiWaitResult => ({
+    status: "green", repo: "acme/app", prNumber: 7, expectedHeadSha: sha, observedHeadSha: sha, elapsedSeconds: 248, polls: 9,
+    checks: [check("test", "pass"), check("build", "pass")], renovateGates: [], effectiveFailingChecks: [], effectivePendingChecks: [],
+    missingRequiredChecks: [], failingLogs: [], ...over,
+  });
+
+  test("describes each result in one line", () => {
+    assert.equal(describeCiWait(result({})), "CI green on f8fb2ad: 2 checks passed (4m 08s)");
+    assert.equal(
+      describeCiWait(result({ status: "failed", effectiveFailingChecks: [check("test", "fail")], elapsedSeconds: 42 })),
+      "CI failed on f8fb2ad: test (42s)",
+    );
+    assert.equal(
+      describeCiWait(result({ status: "timeout", elapsedSeconds: 1800, effectivePendingChecks: [check("e2e", "pending")], missingRequiredChecks: ["deploy-preview"] })),
+      "CI timeout on f8fb2ad after 30m 00s; still waiting on e2e, deploy-preview",
+    );
+    assert.match(describeCiWait(result({ status: "sha-mismatch", observedHeadSha: "1234567" + "0".repeat(33) })), /expected f8fb2ad, found 1234567/);
+  });
+
+  test("records the wait and its result on a PR of the run, and nothing for other PRs", () => {
+    const stateRoot = mkdtempSync(join(tmpdir(), "renovate-deps-ciwait-"));
+    tempDirs.push(stateRoot);
+    const { runDir } = initRun({ stateRoot, mode: "autonomous", repos: ["acme/app"], configSources: [], keepRuns: 5, runId: "20261202-100000-ciwait" });
+    upsertPrState(runDir, "acme/app", 7, { phase: "verifying" });
+
+    recordCiWait(runDir, "acme/app", 7, { start: sha });
+    recordCiWait(runDir, "acme/app", 7, { result: result({}) });
+    recordCiWait(runDir, "acme/app", 99, { start: sha });
+
+    const state = readPrState(runDir, "acme/app", 7);
+    assert.equal(state?.phase, "ci-wait");
+    assert.equal(state?.ciState, "green");
+    const evs = readEvents(runDir).filter((e) => e.prNumber === 7).slice(1);
+    assert.deepEqual(evs.map((e) => [e.phase, e.message, e.details]), [
+      ["ci-wait", "CI pending on f8fb2ad; waiting for checks", undefined],
+      ["ci-wait", "CI green on f8fb2ad: 2 checks passed (4m 08s)", undefined],
+    ]);
+    assert.equal(readPrState(runDir, "acme/app", 99), null);
+  });
+
+  test("a result that says nothing about the checks leaves ciState alone", () => {
+    const stateRoot = mkdtempSync(join(tmpdir(), "renovate-deps-ciwait-"));
+    tempDirs.push(stateRoot);
+    const { runDir } = initRun({ stateRoot, mode: "autonomous", repos: ["acme/app"], configSources: [], keepRuns: 5, runId: "20261202-100000-ciwai2" });
+    upsertPrState(runDir, "acme/app", 7, { phase: "ci-wait", ciState: "pending" });
+    recordCiWait(runDir, "acme/app", 7, { result: result({ status: "sha-mismatch", observedHeadSha: "1".repeat(40) }) });
+    assert.equal(readPrState(runDir, "acme/app", 7)?.ciState, "pending");
   });
 });

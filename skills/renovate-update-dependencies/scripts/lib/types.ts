@@ -586,6 +586,12 @@ export interface RunEvent {
   prNumber?: number;
   phase?: PrPhase;
   message?: string;
+  /**
+   * Notes derived from what the update changed (track, proof added, CI state,
+   * verdict, diff scope…), so each step has a log even when no free-text
+   * `message` was given. See `describePrChange` in state.ts.
+   */
+  details?: string[];
   data?: Record<string, unknown>;
 }
 

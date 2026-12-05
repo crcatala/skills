@@ -7,6 +7,16 @@ separately unless they carry `metadata.version` for their own breaking changes.
 ## [Unreleased]
 
 ### Changed
+- `renovate-update-dependencies`: the monitor's and report's step logs are no longer mostly empty. Every state
+  update now derives short notes from what it changed (track, proof added, summary, diff stats, diff scope,
+  verifier verdict, CI state, hold reason) into a new `details` field on the event, shown under the step the PR
+  was in; the PR's own `message` is unchanged. `ci-wait --run-dir` records the wait and its result on the PR
+  (`CI green on f8fb2ad: 12 checks passed (4m 08s)`). Each step's log also links to what the step wrote (research
+  notes, proof, `verifier.md`, decision brief) and shows the state's track, verdict and CI when no event did, so
+  runs recorded before this change read better too. "No messages." is replaced by a wording that fits the step
+  ("Working; no notes yet.", "No notes recorded for this step."), and "Slowest step" counts a step still
+  running. SKILL.md and the worker playbook now ask for a `--message` on each phase emit and a heartbeat at
+  least every 5 minutes. The `--demo` fixture records each fact in the phase it belongs to.
 - `grok-research`: new Grok CLI backend. `--backend auto` (the default) runs research through the `grok` CLI
   when it is signed in with grok.com, so usage counts against the plan's weekly limit instead of API credits,
   and falls back to the xAI API when the CLI is missing or signed out (an unclear CLI state stops with exit 3

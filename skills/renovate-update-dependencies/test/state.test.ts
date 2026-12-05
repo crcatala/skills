@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  describePrChange,
   finishRun,
   clearLocalHold,
   formatHoldMarker,
@@ -103,6 +104,69 @@ describe("run store and events.ndjson", () => {
     assert.equal(existsSync(join(stateRoot, "runs", ids[0])), false);
     assert.equal(existsSync(join(stateRoot, "runs", ids[1])), true);
     assert.equal(existsSync(join(stateRoot, "runs", ids[3])), true);
+  });
+});
+
+describe("step notes derived from state changes", () => {
+  const base = { repo: "acme/app", prNumber: 7, phase: "proving", proofFiles: ["proof/a.txt"], updatedAt: "" } as const;
+
+  test("describes new or changed facts and nothing that is unchanged", () => {
+    assert.deepEqual(
+      describePrChange({ ...base, track: "fast-path", ciState: "pending" }, {
+        phase: "ci-wait",
+        track: "fast-path",
+        ciState: "green",
+        proofFiles: ["proof/a.txt", "proof/b.txt", "/abs/run/prs/x/proof/c.log"],
+        diffStats: "2 files changed",
+        refactorSummary: "No code changes needed",
+      }),
+      ["Summary: No code changes needed", "Diff: 2 files changed", "Proof added: b.txt, c.log", "CI: green"],
+    );
+    assert.deepEqual(describePrChange(null, { phase: "planning", track: "migrate" }), ["Track: migrate"]);
+    assert.deepEqual(describePrChange({ ...base, track: "migrate" }, { phase: "proving", track: "migrate" }), []);
+  });
+
+  test("leaves out what the update's own message already says", () => {
+    assert.deepEqual(
+      describePrChange(base, { phase: "verifying", verifierVerdict: "APPROVE", message: "Blind verifier: APPROVE — ok" }),
+      [],
+    );
+    assert.deepEqual(describePrChange(base, { phase: "verifying", verifierVerdict: "APPROVE" }), ["Blind verifier: APPROVE"]);
+    // A new approval of a new head is a new verdict even when the verdict word is the same.
+    assert.deepEqual(
+      describePrChange({ ...base, verifierVerdict: "APPROVE", verifierApprovedSha: "a".repeat(40) }, {
+        phase: "verifying",
+        verifierVerdict: "APPROVE",
+        verifierApprovedSha: "b".repeat(40),
+      }),
+      ["Blind verifier: APPROVE"],
+    );
+  });
+
+  test("summarizes diff scope, caps long proof lists and drops names that aren't plain file names", () => {
+    const [scope] = describePrChange(base, {
+      phase: "migrating",
+      diffScope: { baseSha: "a", headSha: "b", changedFiles: ["x.ts", ".github/workflows/ci.yml"], hasEdits: true, forbiddenTouches: [".github/workflows/ci.yml"], checkedAt: "t1" },
+    });
+    assert.equal(scope, "Diff scope: 2 files changed (agent edits); forbidden: .github/workflows/ci.yml");
+    const many = Array.from({ length: 8 }, (_, i) => `proof/p${i}.txt`);
+    assert.deepEqual(describePrChange(null, { phase: "proving", proofFiles: many }), ["Proof added: p0.txt, p1.txt, p2.txt, p3.txt, p4.txt +3 more"]);
+    assert.deepEqual(describePrChange(null, { phase: "proving", proofFiles: ["javascript:alert(1)", "<img src=x>.png"] }), []);
+  });
+
+  test("upsertPrState puts the notes on the event, next to the message", () => {
+    const stateRoot = mkTemp();
+    const { runDir } = initRun({ stateRoot, mode: "dry-run", repos: ["acme/app"], configSources: [], keepRuns: 5, runId: "20261202-100000-notes1" });
+    upsertPrState(runDir, "acme/app", 7, { phase: "proving", message: "pnpm test passed" });
+    upsertPrState(runDir, "acme/app", 7, { phase: "proving", proofFiles: ["proof/test.txt"] });
+    upsertPrState(runDir, "acme/app", 7, { phase: "proving", proofFiles: ["proof/test.txt"] });
+    const evs = readEvents(runDir).filter((e) => e.prNumber === 7);
+    assert.equal(evs[0].message, "pnpm test passed");
+    assert.equal(evs[0].details, undefined);
+    assert.deepEqual(evs[1].details, ["Proof added: test.txt"]);
+    assert.equal(evs[2].details, undefined, "re-registering the same proof adds no note");
+    // The derived note never replaces the PR's own status message.
+    assert.equal(readPrState(runDir, "acme/app", 7)?.message, "pnpm test passed");
   });
 });
 

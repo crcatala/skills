@@ -14,7 +14,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   VALID_PR_PHASES,
   type DiscoverResult,
@@ -474,6 +474,65 @@ export function listPrStates(runDir: string): PrStateRecord[] {
   });
 }
 
+const MAX_PROOF_NAMES = 5;
+const PROOF_NAME = /^[\w@+()[\] .-]{1,120}$/;
+
+/**
+ * Short notes describing what a state update changed, for the step log in the
+ * monitor and report. Only facts a reader can't get from the phase alone are
+ * described: fields that are new or different from `existing`. A note whose
+ * value the update's own `message` already states is left out, so
+ * `Blind verifier: APPROVE — …` isn't followed by `Blind verifier: APPROVE`.
+ */
+export function describePrChange(
+  existing: PrStateRecord | null,
+  patch: Partial<PrStateRecord>,
+): string[] {
+  const notes: string[] = [];
+  const said = patch.message ?? "";
+  const add = (value: string | undefined, note: string): void => {
+    if (value && said.includes(value)) return;
+    notes.push(note);
+  };
+  const changed = <K extends keyof PrStateRecord>(key: K): boolean =>
+    patch[key] !== undefined && patch[key] !== null && patch[key] !== existing?.[key];
+
+  if (changed("track")) add(patch.track, `Track: ${patch.track}`);
+  if (changed("skipReason")) add(patch.skipReason!, `Skip reason: ${patch.skipReason}`);
+  if (changed("refactorSummary")) add(patch.refactorSummary, `Summary: ${patch.refactorSummary}`);
+  if (patch.diffScope && patch.diffScope.checkedAt !== existing?.diffScope?.checkedAt) {
+    const d = patch.diffScope;
+    const files = `${d.changedFiles.length} file${d.changedFiles.length === 1 ? "" : "s"} changed`;
+    const forbidden = d.forbiddenTouches.length ? `; forbidden: ${d.forbiddenTouches.join(", ")}` : "";
+    notes.push(`Diff scope: ${files}${d.hasEdits ? " (agent edits)" : ""}${forbidden}`);
+  }
+  if (changed("diffStats")) add(patch.diffStats, `Diff: ${patch.diffStats}`);
+  if (patch.proofFiles?.length) {
+    const had = new Set(existing?.proofFiles ?? []);
+    // Only plain file names: a registered path is a string from the agent,
+    // and the note is shown verbatim in the monitor and the report.
+    const added = patch.proofFiles
+      .filter((f) => !had.has(f))
+      .map((f) => basename(f))
+      .filter((name) => PROOF_NAME.test(name));
+    if (added.length) {
+      const shown = added.slice(0, MAX_PROOF_NAMES).join(", ");
+      const more = added.length > MAX_PROOF_NAMES ? ` +${added.length - MAX_PROOF_NAMES} more` : "";
+      notes.push(`Proof added: ${shown}${more}`);
+    }
+  }
+  if (
+    patch.verifierVerdict &&
+    (patch.verifierVerdict !== existing?.verifierVerdict ||
+      (patch.verifierApprovedSha !== undefined && patch.verifierApprovedSha !== existing?.verifierApprovedSha))
+  ) {
+    add(patch.verifierVerdict, `Blind verifier: ${patch.verifierVerdict}`);
+  }
+  if (changed("ciState")) add(patch.ciState, `CI: ${patch.ciState}`);
+  if (changed("holdReason")) add(patch.holdReason, `Hold: ${patch.holdReason}`);
+  return notes;
+}
+
 export function upsertPrState(
   runDir: string,
   repo: string,
@@ -504,6 +563,7 @@ export function upsertPrState(
     }
 
     writeJsonAtomic(statePath, next);
+    const details = describePrChange(existing, patch);
     appendEvent(runDir, {
       ts: next.updatedAt,
       type:
@@ -514,6 +574,7 @@ export function upsertPrState(
       prNumber,
       phase: next.phase,
       message: patch.message,
+      ...(details.length ? { details } : {}),
       data: {
         ...(next.headSha ? { headSha: next.headSha } : {}),
         ...(next.track ? { track: next.track } : {}),

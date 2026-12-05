@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { DiscoveredPr, PrPhase } from "./types.ts";
+import type { DiscoveredPr, PrPhase, PrStateRecord } from "./types.ts";
 import {
   appendEvent,
   finishRun,
@@ -15,16 +15,25 @@ import {
 const SAMPLE_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADklEQVR42mNgGAWjAAwAAAIAAe0k8xYAAAAASUVORK5CYII=";
 
-/** Replays a PR's phase changes at past times so the monitor can draw its step timeline. */
+/** A replayed update: its phase, when, and a status note or the fields it recorded. */
+type DemoStep = [PrPhase, number, (string | Partial<PrStateRecord>)?];
+
+/**
+ * Replays a PR's updates at past times so the monitor can draw its step
+ * timeline. Each fact (track, proof, verdict, CI state) is recorded in the
+ * phase a real run records it in, so its derived step note lands on the
+ * right step; the PR's final write repeats those values without new notes.
+ */
 function replayPhases(
   runDir: string,
   repo: string,
   prNumber: number,
   at: (sec: number) => Date,
-  steps: Array<[PrPhase, number, string?]>,
+  steps: DemoStep[],
 ): void {
-  for (const [phase, sec, message] of steps) {
-    upsertPrState(runDir, repo, prNumber, { phase, ...(message ? { message } : {}) }, at(sec));
+  for (const [phase, sec, extra] of steps) {
+    const patch = typeof extra === "string" ? { message: extra } : (extra ?? {});
+    upsertPrState(runDir, repo, prNumber, { ...patch, phase }, at(sec));
   }
 }
 
@@ -116,16 +125,22 @@ export function seedDemoState(
 
   const hist = (sec: number) => new Date(histStart.getTime() + sec * 1000);
   replayPhases(historicalRunDir, "acme/web-app", 301, hist, [
-    ["queued", 20],
+    ["queued", 20, { ciState: "green" }],
     ["preflight", 40],
     ["researching", 60, "Reading the vitest 4 migration guide"],
-    ["planning", 140],
+    ["planning", 140, { track: "migrate", message: "Pool options moved; 3 snapshot assertions need updating" }],
     ["migrating", 170, "Moving pool options to the top-level config"],
+    ["migrating", 250, {
+      edited: true,
+      refactorSummary: "Migrated vitest pool options and updated 3 snapshot assertions",
+      diffStats: "4 files changed, 29 insertions(+), 18 deletions(-)",
+    }],
     ["proving", 260, "pnpm test → 184 passed"],
-    ["verifying", 300],
+    ["verifying", 300, "Running blind verifier (claude/claude-fable-5-2)"],
+    ["verifying", 350, { verifierVerdict: "APPROVE" }],
   ]);
   replayPhases(historicalRunDir, "acme/api-server", 118, hist, [
-    ["queued", 20],
+    ["queued", 20, { ciState: "failed" }],
     ["preflight", 370],
     ["researching", 400, "ZodError.format() shape changed"],
     ["planning", 560, "Writing decision brief"],
@@ -297,59 +312,92 @@ export function seedDemoState(
   ] as Array<[string, number]>) {
     upsertPrState(activeRunDir, repo, n, { phase: "queued" }, t(2340));
   }
+  const sha398 = "c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4";
+  const sha209 = "d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5";
+  const sha205 = "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3";
+  const sha88 = "f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1";
+  // Diff scope as `workspace diff-scope` records it (it derives a step note).
+  const scope = (headSha: string, changedFiles: string[], at: number) => ({
+    diffScope: { baseSha: "0".repeat(40), headSha, changedFiles, hasEdits: true, forbiddenTouches: [], checkedAt: t(at).toISOString() },
+  });
   replayPhases(activeRunDir, "acme/web-app", 415, t, [
     ["preflight", 2320],
     ["researching", 2290, "High-scrutiny payment package (stripe*)"],
-    ["planning", 2120, "Writing decision brief"],
+    ["planning", 2120, { track: "hold", message: "Webhook API version is set in the Stripe dashboard; writing decision brief" }],
   ]);
   replayPhases(activeRunDir, "acme/web-app", 398, t, [
     ["preflight", 2020],
     ["researching", 1990, "Reading the ESLint v10 migration guide"],
-    ["planning", 1900],
+    ["planning", 1900, { track: "migrate", message: "2 custom rules call removed context methods; codemod, then fix by hand" }],
     ["migrating", 1860, "Running official eslint codemod"],
+    ["migrating", 1660, {
+      edited: true,
+      refactorSummary: "Removed deprecated context.getFilename() calls in 2 custom lint rules",
+      diffStats: "5 files changed, 41 insertions(+), 37 deletions(-)",
+      ...scope(sha398, ["eslint-rules/no-raw-sql.js", "eslint-rules/require-trace-id.js", "package.json", "pnpm-lock.yaml", "test/rules.test.js"], 1660),
+    }],
     ["proving", 1620, "pnpm lint && pnpm test -> 184 passed"],
-    ["verifying", 1560, "Blind verifier auditing 2 custom rules"],
-    ["ci-wait", 1400, "test ✓ · build running"],
+    ["proving", 1580, { proofFiles: ["proof/eslint-smoke.svg", "proof/pixel.png", "proof/lint-output.txt"] }],
+    ["verifying", 1560, "Running blind verifier (claude/claude-fable-5-2)"],
+    ["verifying", 1430, { verifierVerdict: "APPROVE", verifierApprovedSha: sha398, message: "Blind verifier: APPROVE — Custom rules migrated and RuleTester coverage added" }],
+    ["ci-wait", 1400, { message: `Pushed ${sha398.slice(0, 7)} to renovate/eslint-10.x` }],
+    ["ci-wait", 1395, { ciState: "pending", message: `CI pending on ${sha398.slice(0, 7)}; waiting for checks` }],
+    ["ci-wait", 1235, { ciState: "green", message: `CI green on ${sha398.slice(0, 7)}: 2 checks passed (2m 40s)` }],
   ]);
   replayPhases(activeRunDir, "acme/web-app", 412, t, [
     ["preflight", 1170],
     ["researching", 1140, "Matched GHSA-demo-vite-fs to dev-server fs.deny"],
-    ["planning", 900],
+    ["planning", 900, { track: "migrate", message: "Update vite.config.ts and scripts/prerender.ts; then build, test and smoke 3 routes" }],
     ["migrating", 840, "Replacing ssrLoadModule with the environment runner"],
   ]);
   replayPhases(activeRunDir, "acme/api-server", 209, t, [
     ["preflight", 2320],
     ["researching", 2290, "Reading drizzle-orm 0.44 release notes"],
-    ["planning", 2150],
+    ["planning", 2150, { track: "migrate" }],
     ["migrating", 2100, "pgTable third argument now returns an array"],
+    ["migrating", 1850, {
+      edited: true,
+      refactorSummary: "Updated pgTable index callback signature; SQL snapshot tests match byte-for-byte",
+      ...scope(sha209, ["src/db/schema.ts", "package.json", "pnpm-lock.yaml"], 1850),
+    }],
     ["proving", 1800, "SQL snapshot tests: zero DDL drift"],
-    ["verifying", 1700],
-    ["ci-wait", 1500],
+    ["verifying", 1700, "Running blind verifier (claude/claude-fable-5-2)"],
+    ["verifying", 1530, { verifierVerdict: "APPROVE", verifierApprovedSha: sha209 }],
+    ["ci-wait", 1500, { ciState: "pending", message: `CI pending on ${sha209.slice(0, 7)}; waiting for checks` }],
+    ["ci-wait", 1150, { ciState: "green", message: `CI green on ${sha209.slice(0, 7)}: 3 checks passed (5m 50s)` }],
   ]);
   replayPhases(activeRunDir, "acme/api-server", 205, t, [
     ["preflight", 1090],
-    ["researching", 1060],
-    ["planning", 980],
+    ["researching", 1060, "Node 22 is the active LTS; checking Dockerfile, .node-version and engines"],
+    ["planning", 980, { track: "migrate" }],
     ["migrating", 950, "Aligning Dockerfile, .node-version and engines.node"],
+    ["migrating", 720, {
+      edited: true,
+      refactorSummary: "Aligned Dockerfile, .node-version, and engines.node to 22.x",
+      ...scope(sha205, ["Dockerfile", ".node-version", "package.json"], 720),
+    }],
     ["proving", 700, "docker build ✓ · container boots"],
-    ["verifying", 560],
-    ["ci-wait", 300, "unit-tests running"],
+    ["verifying", 560, "Running blind verifier (claude/claude-fable-5-2)"],
+    ["verifying", 330, { verifierVerdict: "APPROVE", verifierApprovedSha: sha205 }],
+    ["ci-wait", 300, { ciState: "pending", message: `CI pending on ${sha205.slice(0, 7)}; waiting for checks` }],
   ]);
   replayPhases(activeRunDir, "acme/cli-tool", 91, t, [
     ["preflight", 2320],
     ["researching", 2290],
-    ["planning", 2200],
+    ["planning", 2200, { track: "migrate" }],
     ["migrating", 2170, "Rebuilding native bindings"],
     ["proving", 2050],
     ["verifying", 1980],
-    ["ci-wait", 1880, "build-arm64 failed (1/3), retrying"],
+    ["ci-wait", 1880, { ciState: "failed", message: "CI failed on 7777777: build-arm64 (3m 10s); retrying (1/3)" }],
   ]);
   replayPhases(activeRunDir, "acme/cli-tool", 88, t, [
     ["preflight", 1290],
-    ["researching", 1260],
-    ["planning", 1180],
+    ["researching", 1260, "No breaking change touches the 3 commands the CLI defines"],
+    ["planning", 1180, { track: "fast-path" }],
     ["proving", 1150, "CLI smoke: 18 checks passed"],
-    ["ci-wait", 1060],
+    ["proving", 1080, { proofFiles: ["proof/cli-smoke.svg"] }],
+    ["ci-wait", 1060, { ciState: "pending", message: `CI pending on ${sha88.slice(0, 7)}; waiting for checks` }],
+    ["ci-wait", 900, { ciState: "green", message: `CI green on ${sha88.slice(0, 7)}: 1 check passed (2m 40s)` }],
   ]);
 
   // PR 1: Active OSV security bump (migrating -> will tick live during simulation!)
@@ -369,7 +417,6 @@ export function seedDemoState(
       track: "migrate",
       harness: "codex",
       model: "gpt-6.2-sol",
-      ciState: "pending",
       edited: true,
       message: "Updating custom Rollup plugin hooks for Vite 7 Environment API",
     },
@@ -420,7 +467,6 @@ export function seedDemoState(
   );
 
   // PR 2: Active Runtime update (ci-wait)
-  const sha205 = "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3";
   upsertPrState(
     activeRunDir,
     "acme/api-server",
@@ -476,7 +522,6 @@ export function seedDemoState(
   );
 
   // PR 3: Migrated & Merged with full artifacts + proof gallery (SVG + PNG + txt)
-  const sha398 = "c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4";
   upsertPrState(
     activeRunDir,
     "acme/web-app",
@@ -573,7 +618,6 @@ export function seedDemoState(
   );
 
   // PR 4: Ready for Human Merge (branch protection requires 1 human review)
-  const sha209 = "d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5";
   upsertPrState(
     activeRunDir,
     "acme/api-server",
@@ -641,7 +685,6 @@ export function seedDemoState(
       track: "hold",
       harness: "codex",
       model: "gpt-6.2-sol",
-      ciState: "green",
       holdReason: "Requires coordinated Stripe dashboard webhook API version upgrade (2025-10-29 -> 2026-08-15)",
     },
     t(2030),
@@ -676,7 +719,6 @@ export function seedDemoState(
   );
 
   // PR 6: Merged Cleanly (CLI tool with terminal SVG proof)
-  const sha88 = "f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1";
   upsertPrState(
     activeRunDir,
     "acme/cli-tool",
@@ -812,6 +854,10 @@ export function startDemoSimulation(
         "utf8",
       );
       upsertPrState(runDir, "acme/web-app", 412, {
+        phase: "proving",
+        proofFiles: ["proof/dashboard-smoke.svg"],
+      });
+      upsertPrState(runDir, "acme/web-app", 412, {
         phase: "verifying",
         verifierHarness: "claude",
         verifierModel: "claude-fable-5-2",
@@ -862,11 +908,21 @@ export function startDemoSimulation(
         "utf8",
       );
       upsertPrState(runDir, "acme/web-app", 412, {
-        phase: "ci-wait",
+        phase: "verifying",
         verifierVerdict: "APPROVE",
         verifierApprovedSha: sha412,
+        refactorSummary: "Migrated SSR prerender hook to Vite 7 Environment API & Sass modern-compiler",
+        diffStats: "3 files changed, 24 insertions(+), 15 deletions(-)",
+        message: "Blind verifier: APPROVE — Vite 7 migration complete and verified with browser proof",
+      });
+      upsertPrState(runDir, "acme/web-app", 412, {
+        phase: "ci-wait",
+        message: `Pushed ${sha412.slice(0, 7)} to renovate/vite-7.x`,
+      });
+      upsertPrState(runDir, "acme/web-app", 412, {
+        phase: "ci-wait",
         ciState: "pending",
-        message: "Pushed verified commit; waiting for GitHub CI",
+        message: `CI pending on ${sha412.slice(0, 7)}; waiting for checks`,
       });
     },
     () => {
@@ -879,10 +935,12 @@ export function startDemoSimulation(
     },
     () => {
       upsertPrState(runDir, "acme/web-app", 412, {
-        phase: "migrated-merged",
+        phase: "ci-wait",
         ciState: "green",
-        refactorSummary: "Migrated SSR prerender hook to Vite 7 Environment API & Sass modern-compiler",
-        diffStats: "3 files changed, 24 insertions(+), 15 deletions(-)",
+        message: `CI green on ${sha412.slice(0, 7)}: 2 checks passed (1m 55s)`,
+      });
+      upsertPrState(runDir, "acme/web-app", 412, {
+        phase: "migrated-merged",
         message: "Squash-merged after OSV fix verified & CI green",
       });
     },

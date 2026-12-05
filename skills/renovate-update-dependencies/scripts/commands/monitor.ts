@@ -1168,7 +1168,7 @@ export function renderTuiFrame(
         ev.repo && ev.prNumber !== undefined
           ? `${ev.repo}#${ev.prNumber}`
           : ev.runId ?? "run";
-      const detailText = ev.message ?? ev.phase ?? ev.type;
+      const detailText = ev.message ?? ev.details?.join("; ") ?? ev.phase ?? ev.type;
       const line = `[${formatEventTime(ev.ts)}] ${stripTerminalControlChars(target)} (${stripTerminalControlChars(ev.type)}): ${stripTerminalControlChars(detailText)}`;
       lines.push(truncateCell(line, cols));
     }

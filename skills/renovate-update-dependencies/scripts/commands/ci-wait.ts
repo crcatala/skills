@@ -15,7 +15,8 @@ import {
   missingRequiredChecks,
   type PrLiveStatus,
 } from "../lib/github.ts";
-import type { CommandRunner, NormalizedCheck } from "../lib/types.ts";
+import { readPrState, upsertPrState } from "../lib/state.ts";
+import type { CommandRunner, NormalizedCheck, PrStateRecord } from "../lib/types.ts";
 
 export interface CiWaitOptions {
   repo: string;
@@ -259,6 +260,80 @@ export async function runCiWait(options: CiWaitOptions): Promise<CiWaitResult> {
   }
 }
 
+function formatWait(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return m ? `${m}m ${String(s).padStart(2, "0")}s` : `${s}s`;
+}
+
+function listChecks(checks: NormalizedCheck[], max = 4): string {
+  const names = checks.map((c) => c.name);
+  return names.slice(0, max).join(", ") + (names.length > max ? ` +${names.length - max} more` : "");
+}
+
+/** One-line description of a CI wait result, for the PR's CI step log. */
+export function describeCiWait(result: CiWaitResult): string {
+  const sha = result.expectedHeadSha.slice(0, 7);
+  const took = formatWait(result.elapsedSeconds);
+  switch (result.status) {
+    case "green": {
+      const n = result.checks.length;
+      return `CI green on ${sha}: ${n} check${n === 1 ? "" : "s"} passed (${took})`;
+    }
+    case "failed":
+      return `CI failed on ${sha}: ${listChecks(result.effectiveFailingChecks)} (${took})`;
+    case "timeout": {
+      const waiting = [...result.effectivePendingChecks.map((c) => c.name), ...result.missingRequiredChecks];
+      return `CI timeout on ${sha} after ${took}${waiting.length ? `; still waiting on ${waiting.slice(0, 4).join(", ")}` : ""}`;
+    }
+    case "sha-mismatch":
+      return `Head moved during the CI wait: expected ${sha}, found ${result.observedHeadSha.slice(0, 7)}`;
+    case "cooldown-pending":
+      return `renovate/stability-days still pending on ${sha}`;
+    case "closed":
+      return "PR was closed or merged during the CI wait";
+  }
+}
+
+/** Results that say nothing about the head's checks leave `ciState` as it was. */
+const CI_STATE: Partial<Record<CiWaitResult["status"], PrStateRecord["ciState"]>> = {
+  green: "green",
+  failed: "failed",
+  timeout: "timeout",
+  "cooldown-pending": "pending",
+};
+
+/**
+ * Records the wait's start and result on the PR's state (when it belongs to
+ * the run), so the monitor's CI step says what CI did. A state write never
+ * fails the wait.
+ */
+export function recordCiWait(
+  runDir: string,
+  repo: string,
+  prNumber: number,
+  update: { start: string } | { result: CiWaitResult },
+): void {
+  try {
+    if (!readPrState(runDir, repo, prNumber)) return;
+    if ("start" in update) {
+      upsertPrState(runDir, repo, prNumber, {
+        phase: "ci-wait",
+        ciState: "pending",
+        message: `CI pending on ${update.start.slice(0, 7)}; waiting for checks`,
+      });
+    } else {
+      const ciState = CI_STATE[update.result.status];
+      upsertPrState(runDir, repo, prNumber, {
+        ...(ciState ? { ciState } : {}),
+        message: describeCiWait(update.result),
+      });
+    }
+  } catch {
+    // The wait's JSON result is what the orchestrator acts on.
+  }
+}
+
 export async function cliCiWait(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
     booleanFlags: ["ignore-cooldown", "allow-no-checks", "help"],
@@ -289,7 +364,8 @@ export async function cliCiWait(argv: string[]): Promise<void> {
         "  --tail-lines <n>           Lines of failing job log tail to fetch (default 80)",
         "  --ignore-cooldown          Do not stop on pending renovate/stability-days",
         "  --allow-no-checks          Treat 0 checks after grace window as green even on protected branches",
-        "  --run-dir <path>           Read the run's config snapshot and --set overrides",
+        "  --run-dir <path>           Read the run's config snapshot and --set overrides, and record",
+        "                             the wait and its result on the PR's state (CI step in the monitor)",
         "  --config <path>            Explicit config JSON path",
       ].join("\n"),
     );
@@ -314,6 +390,8 @@ export async function cliCiWait(argv: string[]): Promise<void> {
     },
   });
 
+  const runDir = getStringFlag(flags, "run-dir");
+  if (runDir) recordCiWait(runDir, repo, prNumber, { start: expectedHeadSha });
   const result = await runCiWait({
     repo,
     prNumber,
@@ -330,6 +408,7 @@ export async function cliCiWait(argv: string[]): Promise<void> {
     tailLines: getNumberFlag(flags, "tail-lines") ?? 80,
   });
 
+  if (runDir) recordCiWait(runDir, repo, prNumber, { result });
   console.log(JSON.stringify(result, null, 2));
   if (result.status !== "green") {
     process.exitCode = 1;

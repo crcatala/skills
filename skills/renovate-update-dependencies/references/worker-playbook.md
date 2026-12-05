@@ -54,6 +54,23 @@ with a crisp Decision Brief only when a real Hold boundary is crossed.
 
 ## 2. Step-by-Step Execution Loop
 
+**Progress notes.** The monitor and report show each step's log from
+`emit` calls, so emit as you go, not at the end:
+
+```bash
+node {baseDir}/scripts/cli.ts emit --run-dir <runDir> --repo <repo> --pr <num> \
+  --phase proving --message "Baseline 124/124 on vitest 4; running suite on 5"
+```
+
+- Emit `planning`, `migrating` and `proving` as you enter each step, with a
+  one-line `--message` saying what you're doing or found (the codemod you ran,
+  the call sites you changed, a test result). A step with no emit shows no
+  timing and no log.
+- During long installs, builds or test runs, emit a `--message` heartbeat at
+  least every 5 minutes, or the step looks stuck.
+- `emit` adds notes for `--track`, `--proof`, `--refactor-summary`,
+  `--diff-stats` and verdict changes itself; don't repeat them in `--message`.
+
 ### Step 1: Preflight & Rebase
 - Confirm the worktree is on the Renovate branch prepared by
   `workspace prepare`.
