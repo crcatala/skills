@@ -192,7 +192,7 @@ throwaway boat.dev sandbox per PR through `cli.ts sandbox`; see
 ```json
 "execution": {
   "backend": "boat",
-  "boat": { "snapshot": "renovate-base", "type": "default", "ttl_minutes": 60, "environment": "" }
+  "boat": { "snapshot": "renovate-base", "type": "default", "ttl_minutes": 60, "environment": "renovate", "inbound": "this-host" }
 },
 "repos": { "owner/app": { "execution": { "backend": "local", "sync_exclude": ["assets/video"] } } }
 ```
@@ -200,8 +200,12 @@ throwaway boat.dev sandbox per PR through `cli.ts sandbox`; see
 - `boat.snapshot`: saved snapshot every sandbox starts from. `boat.type`:
   `small`, `default`, `large` or `xlarge`. `boat.ttl_minutes` (10-720):
   auto-stop deadline, extended by `sandbox exec` while work goes on.
-  `boat.environment`: boat environment holding the network policy (`""` uses
-  the account default).
+  `boat.environment`: boat environment the sandboxes start in (`""`, the
+  default, uses the account's default environment); use one marked safe for
+  third parties, with an API key limited to it. `boat.inbound`: `this-host`
+  (default) closes inbound connections to everyone but this host's public
+  address (`boat scp` runs over SSH, so the host needs a way in); `environment`
+  leaves it to the environment. `this-host` needs a key with `network.write`.
 - Per repo: `execution.backend` and `execution.sync_exclude` (git pathspecs
   left out of the upload). A repo's own `.renovate-update-dependencies.json`
   may set `backend: "local"` but never `"boat"`: sending a repo's code to

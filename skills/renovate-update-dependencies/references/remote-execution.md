@@ -11,12 +11,17 @@ sandbox.
 
 ## Requirements
 
-- The `boat` CLI, signed in (`boat status --check`) with an API key limited
-  to the boat environment the skill uses (`boat api-key create --env <id>`).
-  Starting a sandbox in an environment that has a network policy needs
-  `network.write`, which the `ci` preset lacks.
+- The `boat` CLI, signed in (`boat status --check`).
+- A boat environment for the skill, marked safe for third parties (nothing
+  of the owner's goes in), named by `execution.boat.environment`.
+- An API key limited to that environment (`boat api-key create --env <id>`)
+  with `sandbox.create,sandbox.read,sandbox.update,sandbox.delete-own,exec,
+  file.read,file.write,ssh,snapshot.read,snapshot.write,environment.read,
+  account.read,network.write`. The `ci` preset lacks `network.write`, which
+  both an environment network policy and `inbound: this-host` need.
 - A saved snapshot named by `execution.boat.snapshot` (default
-  `renovate-base`) with the toolchains: mise (Node, Ruby, Python versions
+  `renovate-base`), taken from a sandbox in that environment (a key limited
+  to it sees no other snapshots), with the toolchains: mise (Node, Ruby, Python versions
   picked from `.nvmrc`, `.ruby-version`, `.python-version`, `.mise.toml`),
   corepack (pnpm, yarn), agent-browser on the sandbox's Chrome.
 
@@ -106,8 +111,9 @@ with its machine time and an estimated cost at list price, and a run total
 - The Blind Verifier runs its checks through the same sandbox, without
   sync-back. A read-only OS sandbox has no network, so its Verifier runs
   guarded (`verifier-isolation.md`).
-- Network policy (outbound allow-lists, inbound `boat-only`) belongs on the
-  boat environment named by `execution.boat.environment`; a `ci` key cannot
-  set it per sandbox.
+- Inbound: with `execution.boat.inbound: this-host` (default) each sandbox
+  accepts connections only through boat and from this host's public address
+  (`boat scp` runs over SSH). Nothing inside it can publish a port. Outbound
+  follows the environment (open by default: registries, GitHub, CDNs).
 - Code is stored in the EU (Germany, Finland, France) while the sandbox
   lives; `--no-snapshots` keeps no copy after it.

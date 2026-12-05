@@ -119,6 +119,7 @@ export interface VerifyConfig {
 export type ExecutionBackend = "local" | "boat";
 
 export type BoatSandboxType = "small" | "default" | "large" | "xlarge";
+export type BoatInbound = "this-host" | "environment";
 
 /**
  * Where a PR's project commands (install, tests, dev server, browser) run.
@@ -135,6 +136,13 @@ export interface ExecutionConfig {
     ttl_minutes: number;
     /** boat environment that holds the network policy; "" uses the account default. */
     environment: string;
+    /**
+     * `this-host` (default): inbound `boat-only` except this host's public
+     * address (`boat new --allow-from me`), which `boat scp` needs (it runs
+     * over SSH). `environment`: whatever the environment says. `this-host`
+     * needs an API key with `network.write`.
+     */
+    inbound: BoatInbound;
   };
 }
 

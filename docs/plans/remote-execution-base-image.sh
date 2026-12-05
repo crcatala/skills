@@ -11,10 +11,16 @@
 #
 # Usage: docs/plans/remote-execution-base-image.sh [snapshot-name]
 # Env: BUILDER_TYPE=large  OUT_DIR=…  VERIFY_ONLY=1 (skip build, only step 5)
+#      ENVIRONMENT=renovate (the boat environment the skill uses; an API key
+#      limited to it sees only snapshots taken there; ENVIRONMENT= for none)
 set -uo pipefail
 
 NAME="${1:-renovate-base}"
 BUILDER_TYPE="${BUILDER_TYPE:-large}"
+ENVIRONMENT="${ENVIRONMENT-renovate}"
+# Start in the environment, open inbound to this host only (scp runs over SSH).
+PLACE=()
+[ -n "$ENVIRONMENT" ] && PLACE=(--environment "$ENVIRONMENT" --allow-from me)
 HERE="$(cd "$(dirname "$0")" && pwd)"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT_DIR="${OUT_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/rud-boat-base/$STAMP}"
@@ -78,7 +84,7 @@ boat status --check >/dev/null 2>&1 || { log "boat CLI is not signed in"; exit 2
 if [ "${VERIFY_ONLY:-}" != "1" ]; then
   # --- 1-2. Builder ------------------------------------------------------------
   t=$(date +%s.%N)
-  BUILDER="$(new_sandbox "$OUT_DIR/builder.jsonl" --type "$BUILDER_TYPE" --name "rud-base-builder-$STAMP" --no-env --ttl 5400)" \
+  BUILDER="$(new_sandbox "$OUT_DIR/builder.jsonl" --type "$BUILDER_TYPE" --name "rud-base-builder-$STAMP" --no-env "${PLACE[@]}" --ttl 5400)" \
     || { log "builder create failed:"; cat "$OUT_DIR/builder.jsonl" >&2; exit 1; }
   log "builder $BUILDER ($BUILDER_TYPE) ready in $(elapsed "$t")s"
 
@@ -117,7 +123,7 @@ fi
 
 # --- 5. Verify a fresh sandbox from the image ----------------------------------
 t=$(date +%s.%N)
-VERIFIER="$(new_sandbox "$OUT_DIR/verifier.jsonl" --from "$NAME" --type default --name "rud-base-verify-$STAMP" --no-env --no-snapshots --ttl 1800)" \
+VERIFIER="$(new_sandbox "$OUT_DIR/verifier.jsonl" --from "$NAME" --type default --name "rud-base-verify-$STAMP" --no-env --no-snapshots "${PLACE[@]}" --ttl 1800)" \
   || { log "verify create failed:"; cat "$OUT_DIR/verifier.jsonl" >&2; exit 1; }
 log "verifier $VERIFIER from $NAME ready in $(elapsed "$t")s"
 t=$(date +%s.%N)

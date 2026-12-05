@@ -71,6 +71,7 @@ switch (cmd) {
       type: flag("--type") ?? "default",
       from: flag("--from"),
       environment: flag("--environment"),
+      allowFrom: flag("--allow-from"),
       noEnv: has("--no-env"),
       noSnapshots: has("--no-snapshots"),
       createdAt: new Date(now).toISOString(),

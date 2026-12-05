@@ -193,6 +193,7 @@ describe("execution config", () => {
     const d = createDefaultConfig();
     assert.equal(d.execution.backend, "local");
     assert.equal(d.execution.boat.snapshot, "renovate-base");
+    assert.equal(d.execution.boat.inbound, "this-host");
     const tmp = mkTemp();
     const write = (cfg: unknown) => {
       const p = join(tmp, `c${Math.random()}.json`);
@@ -201,6 +202,7 @@ describe("execution config", () => {
     };
     assert.throws(() => loadConfig({ configPath: write({ execution: { backend: "cloud" } }) }), /local or boat/);
     assert.throws(() => loadConfig({ configPath: write({ execution: { boat: { ttl_minutes: 5 } } }) }), /between 10 and 720/);
+    assert.throws(() => loadConfig({ configPath: write({ execution: { boat: { inbound: "open" } } }) }), /this-host or environment/);
     assert.throws(() => loadConfig({ configPath: write({ execution: { boat: { snapshot: "a b" } } }) }), /letters, digits/);
     assert.throws(
       () => loadConfig({ configPath: write({ repos: { "a/b": { execution: { sync_exclude: ["../x"] } } } }) }),
@@ -265,6 +267,8 @@ describe("cli.ts sandbox (fake boat)", () => {
     assert.equal(created.noSnapshots, true);
     assert.equal(created.from, "renovate-base");
     assert.equal(created.type, "default");
+    // Inbound closed to all but this host (boat scp needs SSH from here).
+    assert.equal(created.allowFrom, "me");
     assert.ok(String(created.name).startsWith(`rud-${f.runId}-${hostTag()}-acme-app-1`));
 
     const rec = record(f);
@@ -535,6 +539,14 @@ describe("cli.ts sandbox (fake boat)", () => {
     const md = readFileSync(join(f.runDir, "report.md"), "utf8");
     assert.match(md, /\*\*Remote execution:\*\* 1 boat\.dev sandbox, <1 min, est\. \$0\.0\d+ \(machine time at list price\)/);
     assert.match(md, new RegExp(`\\| \`${id}\` \\| default \\| <1 min, est\\. \\$[0-9.]+ \\| deleted \\|`));
+  });
+
+  test("inbound: environment leaves the network policy to the boat environment", () => {
+    const f = setup({ config: { execution: { backend: "boat", boat: { environment: "renovate", inbound: "environment" } } } });
+    const { sandbox } = up(f);
+    const created = boatState(f).sandboxes[sandbox];
+    assert.equal(created.environment, "renovate");
+    assert.equal(created.allowFrom, undefined);
   });
 
   test("a sandbox that will not delete is reported, not hidden", () => {

@@ -130,7 +130,7 @@ export async function boatSavedSnapshotExists(client: BoatClient, name: string):
 
 export async function boatCreate(
   client: BoatClient,
-  opts: { name: string; snapshot: string; type: BoatSandboxType; ttlSeconds: number; environment?: string },
+  opts: { name: string; snapshot: string; type: BoatSandboxType; ttlSeconds: number; environment?: string; allowFromHost?: boolean },
 ): Promise<{ id: string; archiveAfter?: string }> {
   // --no-env: none of the owner's secrets, tokens or agent logins reach the VM.
   // --no-snapshots: boat never snapshots it, so any stop (auto-stop included) erases it.
@@ -138,6 +138,8 @@ export async function boatCreate(
     "new", "--from", opts.snapshot, "--type", opts.type, "--name", opts.name,
     "--no-env", "--no-snapshots", "--ttl", String(opts.ttlSeconds),
     ...(opts.environment ? ["--environment", opts.environment] : []),
+    // Inbound boat-only, except this host (boat scp runs over SSH). Needs network.write.
+    ...(opts.allowFromHost ? ["--allow-from", "me"] : []),
   ];
   const objs = await boatJson(client, "new", args, 300_000);
   const ready = objs.find((o) => o.event === "ready" && typeof o.id === "string");

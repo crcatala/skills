@@ -117,6 +117,7 @@ export function createDefaultConfig(): SkillConfig {
         type: "default",
         ttl_minutes: 60,
         environment: "",
+        inbound: "this-host",
       },
     },
     repos: {},
@@ -426,6 +427,12 @@ function mergeGlobalConfig(
       if (b.environment !== undefined) {
         cfg.execution.boat.environment =
           b.environment === "" ? "" : assertBoatName(b.environment, "execution.boat.environment");
+      }
+      if (b.inbound !== undefined) {
+        if (b.inbound !== "this-host" && b.inbound !== "environment") {
+          throw new Error(`Invalid execution.boat.inbound: ${String(b.inbound)} (this-host or environment)`);
+        }
+        cfg.execution.boat.inbound = b.inbound;
       }
     }
   }

@@ -413,10 +413,17 @@ Findings:
    needs a key with `network.write`; limit it to that environment
    (`api-key create --env`), which also stops it reaching the owner's other
    sandboxes (the `ci` key has `exec`, `ssh` and `host` on all of them).
-6. **`boat scp` and `boat push` run over SSH** (they need `ssh-keygen`).
-   Whether inbound `boat-only` lets them through boat's own path is untested
-   until the new key exists; if not, `--allow-from <this host>` on the
-   environment keeps inbound closed to everyone else.
+6. **`boat scp` and `boat push` run over SSH** (they need `ssh-keygen`), and
+   inbound `boat-only` blocks them (`inbound_closed`); `exec` still works.
+   Fix: `boat new --allow-from me` (inbound `boat-only` plus this host's
+   public address; outbound still follows the environment), now the default
+   (`execution.boat.inbound: this-host`). Verified with the scoped key: scp
+   both ways, outbound 200, inbound list `[<host IP>]`.
+7. **A key limited to an environment sees only snapshots taken there**, and
+   cannot save a name an invisible snapshot already holds (404). The image
+   script now builds in `ENVIRONMENT` (default `renovate`); the old
+   `renovate-base` (built in the default environment) must be removed by the
+   owner before the rebuild can take its name.
 
 ## 7. Open questions
 

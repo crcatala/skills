@@ -178,6 +178,7 @@ export async function sandboxUp(
     type: b.type,
     ttlSeconds: b.ttl_minutes * 60,
     environment: b.environment || undefined,
+    allowFromHost: b.inbound === "this-host",
   });
   const at = nowOf(ctx);
   const record: SandboxRecord = {
