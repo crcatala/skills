@@ -33,8 +33,9 @@ export MISE_YES=1
 export MISE_TRUSTED_CONFIG_PATHS="$HOME"
 export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 export AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/google-chrome
-export CI=1
 EOF
+# No CI=1 here: commands must behave as they do on the host, where CI is unset
+# (a repo's test setup may demand origin/<base> when CI is set).
 # shellcheck disable=SC1091
 . /etc/profile.d/rud-base.sh
 
@@ -81,9 +82,10 @@ v node --version
 v npm --version
 v corepack --version
 v bun --version
-v ruby --version
+for r in $(mise ls --installed ruby --json 2>/dev/null | jq -r '.[].version'); do v mise exec "ruby@$r" -- ruby --version; done
 v python --version
 v uv --version
+if [ -z "${CI:-}" ]; then echo '{"tool":"no-CI-env","ok":true}'; else echo '{"tool":"no-CI-env","ok":false,"error":"CI is set in login shells"}'; fi
 v agent-browser --version
 v google-chrome --version
 v docker --version
