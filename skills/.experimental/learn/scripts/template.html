@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+:root {
+  --bg: #f6f4ef; --panel: #ffffff; --ink: #1d1c1a; --muted: #6b675f; --line: #d9d4c8;
+  --locked: #b9b3a6; --avail: #2f6fb5; --learning: #c77d14; --done: #2e8a57; --verified: #a3742a;
+  --edge-dim: #cfc9bb; --edge-lit: #2e8a57; --focus: #2f6fb5; --node: #fffdf8;
+  --b0: #2f6fb5; --b1: #8a4fb5; --b2: #c25a3a; --b3: #2e8a7a; --b4: #9a7b12; --b5: #b5427a;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #15161a; --panel: #1d1f24; --ink: #ecebe6; --muted: #9b9a94; --line: #30333a;
+    --locked: #5d6068; --avail: #6aa8ec; --learning: #f0a63a; --done: #4fc386; --verified: #e8c15a;
+    --edge-dim: #3a3d45; --edge-lit: #4fc386; --focus: #6aa8ec; --node: #22252b;
+    --b0: #6aa8ec; --b1: #b48ae6; --b2: #ec8a6a; --b3: #5cc7b5; --b4: #d9bb52; --b5: #e57fb0;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #15161a; --panel: #1d1f24; --ink: #ecebe6; --muted: #9b9a94; --line: #30333a;
+  --locked: #5d6068; --avail: #6aa8ec; --learning: #f0a63a; --done: #4fc386; --verified: #e8c15a;
+  --edge-dim: #3a3d45; --edge-lit: #4fc386; --focus: #6aa8ec; --node: #22252b;
+  --b0: #6aa8ec; --b1: #b48ae6; --b2: #ec8a6a; --b3: #5cc7b5; --b4: #d9bb52; --b5: #e57fb0;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { padding: 20px 16px 8px; max-width: 1280px; margin: 0 auto; }
+h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
+.goal { color: var(--muted); margin: 0 0 12px; }
+.stats { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; font-size: 13px; color: var(--muted); }
+.meter { width: 220px; max-width: 60vw; height: 10px; border-radius: 6px; background: var(--line); overflow: hidden; display: flex; }
+.meter span { display: block; height: 100%; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--muted); margin-top: 8px; }
+.legend i { font-style: normal; display: inline-block; width: 1.2em; text-align: center; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; padding: 8px 16px 24px; max-width: 1280px; margin: 0 auto; }
+@media (max-width: 860px) { main { grid-template-columns: minmax(0, 1fr); } }
+.board { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: auto; min-height: 320px; }
+svg { display: block; margin: 0 auto; }
+.edge { fill: none; stroke: var(--edge-dim); stroke-width: 2; }
+.edge.lit { stroke: var(--edge-lit); stroke-width: 2.5; }
+.edge.hl { stroke: var(--focus); stroke-width: 3; }
+.node { cursor: pointer; outline: none; }
+.node rect.glow { fill: none; stroke: none; }
+.node rect.card { fill: var(--node); stroke: var(--line); stroke-width: 1.5; }
+.node.locked text, .node.locked rect.stripe { opacity: 0.5; }
+.node.locked rect.card { stroke-dasharray: 5 4; }
+.node.available rect.card { stroke: var(--avail); stroke-width: 2; }
+.node.learning rect.card { stroke: var(--learning); stroke-width: 2.5; }
+.node.understood rect.card { stroke: var(--done); stroke-width: 2; }
+.node.verified rect.card { stroke: var(--verified); stroke-width: 3; }
+.node.sel rect.card, .node:focus-visible rect.card { stroke: var(--focus); stroke-width: 3.5; }
+.node text { fill: var(--ink); font-size: 13px; }
+.node text.icon { font-size: 15px; }
+.node text.sub { fill: var(--muted); font-size: 11px; }
+.node.available rect.glow { fill: none; stroke: var(--avail); stroke-width: 2; opacity: 0; animation: pulse 2.4s ease-in-out infinite; }
+.node.learning rect.glow { fill: none; stroke: var(--learning); stroke-width: 2; opacity: 0; animation: pulse 2.4s ease-in-out infinite; }
+@keyframes pulse { 0%, 100% { opacity: 0; } 50% { opacity: 0.6; } }
+@media (prefers-reduced-motion: reduce) { .node rect.glow { animation: none; } }
+aside { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; align-self: start; position: sticky; top: 12px; }
+aside h2 { font-size: 18px; margin: 0 0 6px; }
+.pill { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; margin-right: 6px; }
+.pill.locked { color: var(--locked); } .pill.available { color: var(--avail); } .pill.learning { color: var(--learning); }
+.pill.understood { color: var(--done); } .pill.verified { color: var(--verified); }
+aside h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 14px 0 4px; }
+aside p { margin: 0; }
+aside ul { margin: 0; padding-left: 18px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { font: inherit; font-size: 13px; background: none; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 2px 8px; cursor: pointer; }
+.chip:hover, .chip:focus-visible { border-color: var(--focus); }
+code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+.empty { color: var(--muted); }
+section.log { max-width: 1280px; margin: 0 auto; padding: 0 16px 32px; color: var(--muted); font-size: 14px; }
+section.log summary { cursor: pointer; }
+.foot { font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="topic"></h1>
+  <p class="goal" id="goal"></p>
+  <div class="stats">
+    <div class="meter" id="meter" role="img"></div>
+    <span id="count"></span>
+    <span id="source"></span>
+  </div>
+  <div class="legend">
+    <span><i>🔒</i>locked</span><span><i style="color:var(--avail)">◯</i>available</span>
+    <span><i style="color:var(--learning)">◐</i>learning</span><span><i style="color:var(--done)">●</i>understood</span>
+    <span><i style="color:var(--verified)">★</i>verified (boss fight)</span>
+  </div>
+</header>
+<main>
+  <div class="board" id="board"></div>
+  <aside id="panel" aria-live="polite"></aside>
+</main>
+<section class="log" id="log"></section>
+<script>
+const DATA = /*__TREE_DATA__*/null;
+const ICON = { locked: "🔒", available: "◯", learning: "◐", understood: "●", verified: "★" };
+const LABEL = { locked: "locked", available: "available", learning: "learning", understood: "understood", verified: "verified" };
+const NS = "http://www.w3.org/2000/svg";
+const W = 188, H = 66, GX = 28, GY = 70, PAD = 24;
+
+const tree = DATA.tree, status = DATA.status, depth = DATA.depth;
+const nodes = tree.nodes, byId = Object.fromEntries(nodes.map(n => [n.id, n]));
+const children = Object.fromEntries(nodes.map(n => [n.id, []]));
+nodes.forEach(n => (n.requires || []).forEach(r => children[r].push(n.id)));
+const branches = [...new Set(nodes.map(n => n.branch).filter(Boolean))];
+const branchColor = b => b ? `var(--b${branches.indexOf(b) % 6})` : "var(--line)";
+
+function el(tag, attrs = {}, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text != null) e.textContent = text;
+  return e;
+}
+function h(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) k === "class" ? (e.className = v) : e.setAttribute(k, v);
+  kids.flat().forEach(k => k != null && e.append(k));
+  return e;
+}
+
+// Layered layout: rows by depth, order within a row by barycentre of neighbours.
+const maxD = Math.max(...Object.values(depth));
+const rows = Array.from({ length: maxD + 1 }, (_, d) => nodes.filter(n => depth[n.id] === d).map(n => n.id));
+const pos = {};
+const index = () => rows.forEach(r => r.forEach((id, i) => (pos[id] = i - (r.length - 1) / 2)));
+index();
+const avg = xs => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+for (let it = 0; it < 6; it++) {
+  for (let d = 1; d <= maxD; d++) {
+    const key = id => avg((byId[id].requires || []).map(r => pos[r]));
+    rows[d].sort((a, b) => (key(a) ?? pos[a]) - (key(b) ?? pos[b])); index();
+  }
+  for (let d = maxD - 1; d >= 0; d--) {
+    const key = id => avg(children[id].map(c => pos[c]));
+    rows[d].sort((a, b) => (key(a) ?? pos[a]) - (key(b) ?? pos[b])); index();
+  }
+}
+const widest = Math.max(...rows.map(r => r.length));
+const width = PAD * 2 + widest * W + (widest - 1) * GX;
+const height = PAD * 2 + rows.length * H + (rows.length - 1) * GY;
+const xy = {};
+rows.forEach((r, d) => {
+  const rowW = r.length * W + (r.length - 1) * GX;
+  r.forEach((id, i) => (xy[id] = { x: (width - rowW) / 2 + i * (W + GX), y: PAD + d * (H + GY) }));
+});
+
+function wrap(text, max) {
+  const words = String(text).split(/\s+/), lines = [""];
+  for (const w of words) {
+    const cur = lines[lines.length - 1];
+    if ((cur + " " + w).trim().length > max && cur) lines.push(w); else lines[lines.length - 1] = (cur + " " + w).trim();
+  }
+  if (lines.length > 2) { lines.length = 2; lines[1] = lines[1].slice(0, max - 1) + "…"; }
+  return lines;
+}
+
+const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, role: "group", "aria-label": "Skill tree",
+  style: `width:100%;max-width:${width}px;min-width:${Math.round(width * 0.7)}px;height:auto` });
+const edgeLayer = el("g"), nodeLayer = el("g");
+svg.append(edgeLayer, nodeLayer);
+const edges = [];
+// An edge that skips a row passes through that row in the gap nearest its straight line.
+function gapX(d, want) {
+  const r = rows[d], xs = [xy[r[0]].x - GX / 2];
+  r.forEach(id => xs.push(xy[id].x + W + GX / 2));
+  return xs.reduce((best, x) => (Math.abs(x - want) < Math.abs(best - want) ? x : best));
+}
+nodes.forEach(n => (n.requires || []).forEach(r => {
+  const a = xy[r], b = xy[n.id], da = depth[r], db = depth[n.id];
+  const x1 = a.x + W / 2, x2 = b.x + W / 2;
+  const pts = [[x1, a.y + H]];
+  for (let d = da + 1; d < db; d++) {
+    const top = PAD + d * (H + GY), x = gapX(d, x1 + ((x2 - x1) * (d - da)) / (db - da));
+    pts.push([x, top], [x, top + H]);
+  }
+  pts.push([x2, b.y]);
+  let path = `M${pts[0][0]},${pts[0][1]}`;
+  for (let i = 1; i < pts.length; i++) {
+    const [px, py] = pts[i - 1], [qx, qy] = pts[i];
+    if (px === qx) { path += ` L${qx},${qy}`; continue; }
+    const my = (py + qy) / 2;
+    path += ` C${px},${my} ${qx},${my} ${qx},${qy}`;
+  }
+  const lit = ["understood", "verified"].includes(status[r]);
+  const p = el("path", { d: path, class: "edge" + (lit ? " lit" : "") });
+  edgeLayer.append(p); edges.push({ from: r, to: n.id, p });
+}));
+const nodeEls = {};
+nodes.forEach(n => {
+  const s = status[n.id], { x, y } = xy[n.id];
+  const g = el("g", { class: `node ${s}`, tabindex: 0, role: "button", "aria-label": `${n.title}, ${LABEL[s]}` });
+  g.append(el("rect", { class: "glow", x: x - 4, y: y - 4, width: W + 8, height: H + 8, rx: 14 }));
+  g.append(el("rect", { class: "card", x, y, width: W, height: H, rx: 10 }));
+  g.append(el("rect", { class: "stripe", x: x + 1, y: y + 8, width: 4, height: H - 16, rx: 2, fill: branchColor(n.branch) }));
+  const tone = { understood: "done", available: "avail" }[s] || s;
+  g.append(el("text", { class: "icon", x: x + 14, y: y + 26, style: `fill:var(--${tone})` }, ICON[s]));
+  const lines = wrap(n.title, 19);
+  lines.forEach((line, i) => g.append(el("text", { x: x + 36, y: y + (lines.length === 1 ? 30 : 24) + i * 17 }, line)));
+  g.append(el("text", { class: "sub", x: x + 36, y: y + H - 10 }, n.branch || ""));
+  g.addEventListener("click", () => select(n.id));
+  g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(n.id); } });
+  nodeLayer.append(g); nodeEls[n.id] = g;
+});
+document.getElementById("board").append(svg);
+
+function list(title, items, render) {
+  if (!items || !items.length) return null;
+  return [h("h3", {}, title), h("ul", {}, items.map(i => h("li", {}, render ? render(i) : i)))];
+}
+function chips(title, ids) {
+  if (!ids.length) return null;
+  return [h("h3", {}, title), h("div", { class: "chips" }, ids.map(id => {
+    const b = h("button", { class: "chip", type: "button" }, `${ICON[status[id]]} ${byId[id].title}`);
+    b.addEventListener("click", () => { select(id); nodeEls[id].focus(); });
+    return b;
+  }))];
+}
+function select(id) {
+  const n = byId[id], s = status[id];
+  Object.entries(nodeEls).forEach(([k, g]) => g.classList.toggle("sel", k === id));
+  edges.forEach(e => e.p.classList.toggle("hl", e.from === id || e.to === id));
+  const panel = document.getElementById("panel");
+  panel.replaceChildren(...[
+    h("h2", {}, n.title),
+    h("div", {}, h("span", { class: `pill ${s}` }, `${ICON[s]} ${LABEL[s]}`), n.branch ? h("span", { class: "foot" }, n.branch) : null),
+    n.summary ? [h("h3", {}, "What it is"), h("p", {}, n.summary)] : null,
+    n.why ? [h("h3", {}, "Why it matters"), h("p", {}, n.why)] : null,
+    chips("Needs first", n.requires || []),
+    chips("Unlocks", children[id]),
+    list("In the code / sources", n.refs, r => h("code", {}, r)),
+    list("Notes", n.notes),
+    list("Misconceptions to watch", n.misconceptions),
+    n.updated ? h("p", { class: "foot", style: "margin-top:14px" }, `Updated ${n.updated}`) : null,
+  ].flat(2).filter(Boolean));
+}
+
+document.getElementById("topic").textContent = tree.topic;
+document.title = `${tree.topic} · skill tree`;
+document.getElementById("goal").textContent = tree.goal || "";
+const counts = {}; Object.values(status).forEach(s => (counts[s] = (counts[s] || 0) + 1));
+const total = nodes.length, done = (counts.understood || 0) + (counts.verified || 0);
+const meter = document.getElementById("meter");
+meter.setAttribute("aria-label", `${done} of ${total} understood`);
+[["verified", "var(--verified)"], ["understood", "var(--done)"], ["learning", "var(--learning)"]].forEach(([k, c]) => {
+  if (counts[k]) meter.append(h("span", { style: `width:${(100 * counts[k]) / total}%;background:${c}` }));
+});
+document.getElementById("count").textContent =
+  `${done}/${total} done · ${counts.verified || 0} ★ · ${counts.available || 0} available · ${counts.locked || 0} locked`;
+const src = tree.source || {};
+document.getElementById("source").textContent = src.kind === "codebase"
+  ? `codebase: ${src.path || ""}${src.commit ? " @ " + String(src.commit).slice(0, 8) : ""}` : "";
+const sessions = tree.sessions || [];
+document.getElementById("log").append(h("details", {},
+  h("summary", {}, `Sessions (${sessions.length})`),
+  sessions.length ? h("ul", {}, sessions.slice().reverse().map(s => h("li", {}, h("strong", {}, s.date + " "), s.summary))) : h("p", { class: "empty" }, "None yet."),
+  h("p", { class: "foot" }, `Drawn ${DATA.generated}. Rewritten by the learn skill after every change.`)));
+const first = nodes.find(n => status[n.id] === "learning") || nodes.find(n => status[n.id] === "available") || nodes[0];
+select(first.id);
+</script>
+</body>
+</html>
