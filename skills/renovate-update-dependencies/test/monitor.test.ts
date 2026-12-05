@@ -16,13 +16,9 @@ import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
-import {
-  buildRunDetail,
-  listRuns,
-  renderTuiFrame,
-  startMonitorWebServer,
-  stripTerminalControlChars,
-} from "../scripts/commands/monitor.ts";
+import { buildRunDetail, listRuns } from "../scripts/lib/monitor/data.ts";
+import { renderTuiFrame, stripTerminalControlChars } from "../scripts/lib/monitor/tui.ts";
+import { startMonitorWebServer } from "../scripts/lib/monitor/web.ts";
 import { seedDemoState, startDemoSimulation } from "../scripts/lib/demo-fixture.ts";
 import {
   appendEvent,

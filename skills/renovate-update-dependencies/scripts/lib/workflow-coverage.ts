@@ -1,23 +1,6 @@
-import type { CommandRunner } from "./types.ts";
+import type { CommandRunner, WorkflowCoverage } from "./types.ts";
 
-/**
- * Workflow files a Renovate PR changes that never ran on it.
- *
- * A PR that changes only a deploy, release or scheduled workflow is green
- * because of the *other* workflows; the changed file first runs after merge.
- * Owner policy (dogfood D5): merge it with a note saying so, except a
- * workflow that publishes or deploys and whose change is more than a version
- * bump, which autonomous mode hands to a human.
- */
-export interface WorkflowCoverage {
-  path: string;
-  /** Ran on the PR head (directly, or as a reusable workflow a run called). */
-  ran: boolean;
-  /** Why it looks like it publishes or deploys (empty: it doesn't). */
-  publishSignals: string[];
-  /** Every changed line is an Action ref or a `*version*:` value. */
-  versionOnly: boolean;
-}
+export type { WorkflowCoverage };
 
 export const WORKFLOW_NOTE_PREFIX = "Workflow not run on this PR: ";
 

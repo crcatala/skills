@@ -4,14 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import {
-  describeDependency,
   generateReport,
   readEmbeddedReportData,
   renderReportHtml,
-  sweepRunWorktrees,
-  verifierConcerns,
   type StaticRunData,
 } from "../scripts/commands/report.ts";
+import { sweepRunWorktrees } from "../scripts/lib/finalize.ts";
+import { describeDependency, verifierConcerns } from "../scripts/lib/run-view.ts";
 import {
   initRun,
   prDirPath,

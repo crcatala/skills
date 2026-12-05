@@ -15,7 +15,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { basename, extname, isAbsolute, join, relative } from "node:path";
-import { extractAssessmentHighlights } from "../commands/report.ts";
+import { extractAssessmentHighlights } from "./run-view.ts";
 import { shouldPostCommentForOutcome } from "./config.ts";
 import { defaultCommandRunner } from "./exec.ts";
 import { redactSecrets, stripAnsi } from "./security.ts";

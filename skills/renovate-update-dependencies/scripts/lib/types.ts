@@ -1,5 +1,15 @@
-import type { WorkflowCoverage } from "./workflow-coverage.ts";
 export type ExecutionMode = "plan-only" | "dry-run" | "pr-only" | "autonomous";
+
+/** Workflow file a PR changes that never ran on it. */
+export interface WorkflowCoverage {
+  path: string;
+  /** Ran on the PR head (directly, or as a reusable workflow a run called). */
+  ran: boolean;
+  /** Why it looks like it publishes or deploys (empty: it doesn't). */
+  publishSignals: string[];
+  /** Every changed line is an Action ref or a `*version*:` value. */
+  versionOnly: boolean;
+}
 
 export type MergeStrategy = "squash" | "merge" | "rebase" | "auto";
 

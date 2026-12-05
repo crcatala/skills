@@ -6,7 +6,7 @@ import {
   parseArgs,
   UsageError,
 } from "../lib/args.ts";
-import { getCacheRoot, loadConfig } from "../lib/config.ts";
+import { getCacheRoot, loadConfig, mostRestrictiveMode } from "../lib/config.ts";
 import { assertCommandOk, defaultCommandRunner } from "../lib/exec.ts";
 import {
   cleanupWorktree,
@@ -26,7 +26,6 @@ import { readDiscoveryResult, readPrState, readRunMeta, upsertPrState } from "..
 import { defaultBoatClient } from "../lib/boat.ts";
 import { sandboxDown } from "../lib/sandbox.ts";
 import { TERMINAL_PR_PHASES, type ExecutionBackend, type ExecutionMode } from "../lib/types.ts";
-import { mostRestrictiveMode } from "./safe-merge.ts";
 
 /**
  * Notes recomputed from the worktree's own files (its target branch, after any
@@ -207,7 +206,17 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
           ...refreshedNotes(runDir!, repo!, prNumber!, worktreeDir),
         });
       }
-      console.log(JSON.stringify({ ...result, ...(placed ?? {}) }, null, 2));
+      const recoveryHint =
+        result.status === "conflict" || placed?.anchorMissing || placed?.anchorRematched
+          ? "See references/orchestrator-recovery.md §2."
+          : undefined;
+      console.log(
+        JSON.stringify(
+          { ...result, ...(placed ?? {}), ...(recoveryHint ? { hint: recoveryHint } : {}) },
+          null,
+          2,
+        ),
+      );
       return;
     }
 
@@ -277,6 +286,7 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
               conflictFiles: replay.conflictFiles,
               ownCommits: own.length,
               note: "Nothing changed. This run's commits don't apply to Renovate's new head; redo them on it (prepare a fresh worktree) or hold.",
+              hint: "See references/orchestrator-recovery.md §2.",
             },
             null,
             2,
@@ -443,7 +453,7 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
           throw new Error(
             `${headRef} moved on GitHub since this worktree was prepared (usually Renovate re-pushing its branch); nothing was pushed. ` +
               `Run workspace refresh --worktree ${worktreeDir} --head-ref ${headRef} --base-ref <base> --run-dir ${runDir} --repo ${repo} --pr ${prNumber}, ` +
-              "then diff-scope, the Verifier when there are edits, and push again.\n" +
+              "then diff-scope, the Verifier when there are edits, and push again (see references/orchestrator-recovery.md §2).\n" +
               text,
           );
         }
