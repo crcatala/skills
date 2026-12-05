@@ -439,6 +439,15 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
 
 ### Phase 4: Executive Reports & Handoff
 
+Before finalizing, if any queued PR was merged or closed externally mid-run
+(for example, Renovate auto-merged it after an earlier fix landed), mark it
+skipped so the report never leaves it as `In Progress`:
+
+```bash
+node {baseDir}/scripts/cli.ts emit --run-dir <runDir> --repo <repo> --pr <num> \
+  --phase skipped --message "Merged/closed externally mid-run"
+```
+
 Finalize the run and render inverted-pyramid `report.md` + offline `report.html`
 (the web monitor's page with the run embedded; it opens from disk with no server).
 `report.html` carries briefs, proof and the last 128 KiB of each `worker.log` and

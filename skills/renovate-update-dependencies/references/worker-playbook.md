@@ -48,7 +48,9 @@ with a crisp Decision Brief only when a real Hold boundary is crossed.
    worktree path. Never a broad `pkill -f vite`, `pkill node` or `killall`.
    A copy of the target branch to compare against (a baseline build or
    screenshots) goes in `<worktreeDir>.baseline`, never in a scratch or temp
-   folder, so cleanup finds whatever still runs there.
+   folder, so cleanup finds whatever still runs there. Remove
+   `<worktreeDir>.baseline` as soon as the comparison finishes to keep disk
+   usage low across parallel repos.
 
 ## 2. Step-by-Step Execution Loop
 
