@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Runs INSIDE a fresh boat sandbox (as `user`, passwordless sudo) to build the
-# `renovate-base` saved snapshot. Driven by remote-execution-base-image.sh.
-# Phase 1 of docs/plans/remote-execution-boat.md.
+# `renovate-base` saved snapshot. Driven by build-image.sh.
 #
-# Everything installed here must survive a snapshot: /home/user, /etc, /usr,
+# Everything installed here must survive a snapshot: the home folder, /etc, /usr,
 # /opt and folders at /. Not saved: ~/.cache (except ms-playwright), /tmp,
 # /var/cache, running processes.
 set -euxo pipefail

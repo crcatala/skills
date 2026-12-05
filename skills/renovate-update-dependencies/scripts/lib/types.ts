@@ -129,7 +129,7 @@ export type BoatInbound = "this-host" | "environment";
 export interface ExecutionConfig {
   backend: ExecutionBackend;
   boat: {
-    /** Saved snapshot every sandbox starts from (see docs/plans or references/remote-execution.md). */
+    /** Saved snapshot every sandbox starts from (`scripts/boat/build-image.sh`; references/remote-execution.md). */
     snapshot: string;
     type: BoatSandboxType;
     /** Auto-stop deadline; with no snapshots a stop erases the sandbox. `sandbox exec` extends it. */

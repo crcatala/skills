@@ -9,24 +9,69 @@ installs, builds, typecheck, lint, tests, codemods, dev servers and the
 headless browser. No agent, model login, GitHub token or secret reaches the
 sandbox.
 
-## Requirements
+## Setup (one time, by the account owner)
 
-- The `boat` CLI, signed in (`boat status --check`).
-- A boat environment for the skill, marked safe for third parties (nothing
-  of the owner's goes in), named by `execution.boat.environment`.
-- An API key limited to that environment (`boat api-key create --env <id>`)
-  with `sandbox.create,sandbox.read,sandbox.update,sandbox.delete-own,exec,
-  file.read,file.write,ssh,snapshot.read,snapshot.write,environment.read,
-  account.read,network.write`. The `ci` preset lacks `network.write`, which
-  both an environment network policy and `inbound: this-host` need.
-- A saved snapshot named by `execution.boat.snapshot` (default
-  `renovate-base`), taken from a sandbox in that environment (a key limited
-  to it sees no other snapshots), with the toolchains: mise (Node, Ruby, Python versions
-  picked from `.nvmrc`, `.ruby-version`, `.python-version`, `.mise.toml`),
-  corepack (pnpm, yarn), agent-browser on the sandbox's Chrome.
+The skill runs on an API key that can only reach one boat environment. The
+owner creates both with their own login. A temporary CLI profile keeps that
+login out of the profile the skill uses:
 
-`init-run` (and `sandbox check`) verify these and create no run when one is
-missing: the CLI is signed in, the environment exists, the key can use it
+```bash
+export BOAT_NO_UPDATE=1
+export XDG_CONFIG_HOME="$(mktemp -d)"          # temporary profile for the owner's login
+boat login                                     # sign in as the account owner
+
+# 1. An environment that injects nothing of the owner's (GitHub access,
+#    secrets, agent logins) and accepts no inbound connections.
+boat env new renovate --safe-for-third-parties true
+boat env set renovate --inbound boat-only
+boat env info renovate --json                  # note its "id"
+
+# 2. A key limited to that environment, with only the actions the skill uses.
+boat api-key create renovate-skill --ttl 365d --env <environment id> \
+  --actions sandbox.create,sandbox.read,sandbox.update,sandbox.delete-own,exec,file.read,file.write,ssh,snapshot.read,snapshot.write,environment.read,account.read,network.write
+# copy the secret it prints (shown once)
+
+boat logout; rm -rf "$XDG_CONFIG_HOME"; unset XDG_CONFIG_HOME
+
+# 3. Sign the CLI the skill uses in with that key (paste, then Ctrl-D).
+boat login --key-stdin
+boat status
+```
+
+Why these actions:
+
+- **`network.write`**: starting a sandbox in an environment with a network
+  policy needs it, and so does `--allow-from me` (see Security). The `ci` preset
+  lacks it.
+- **`ssh`**: `boat scp` (the sync and `pull`) runs over SSH.
+- **`snapshot.write`**: building the image. Left out: agent prompts,
+  desktop, `host` (publishing ports), stop/resume/fork.
+- **`--env`**: the key cannot see or touch the owner's other sandboxes (the
+  `ci` preset can `exec` and `ssh` into all of them). It also sees only
+  snapshots taken in that environment, so build the image with this key.
+
+4. Build the image with the skill's key (about 3 minutes, a fraction of a
+   cent; it deletes its builder and verifier sandboxes):
+
+   ```bash
+   ENVIRONMENT=renovate {baseDir}/scripts/boat/build-image.sh   # saves "renovate-base"
+   ```
+
+   It installs mise with several Node, Ruby and Python versions (a repo's
+   `.nvmrc`, `.ruby-version`, `.python-version` or `.mise.toml` picks one),
+   uv, corepack (pnpm, yarn), agent-browser with Chrome, Playwright's system
+   libraries and Docker's. It sets no `CI` variable, so commands behave as
+   on the host. Rebuild to update versions. A key cannot overwrite a name an
+   image it cannot see already holds (404): remove the old one with the
+   owner's login first.
+
+5. Use it for one run (`init-run --set execution.backend=boat --set
+   execution.boat.environment=renovate`), or for good in `config.json`
+   (`execution.boat.environment`, then `execution.backend` globally or per
+   repo; see `config-schema.md`).
+
+`init-run` (and `sandbox check`) check the setup and create no run when
+something is missing: the CLI is signed in, the environment exists, the key can use it
 and it is marked safe for third parties (or, with no environment set, the
 key can use the account default), and the image is visible to the key. A
 key's actions cannot be read ahead; a start without `network.write` fails

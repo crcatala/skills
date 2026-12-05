@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Builds (or rebuilds) the `renovate-base` boat saved snapshot and verifies it.
-# Phase 1 of docs/plans/remote-execution-boat.md.
+# See references/remote-execution.md (Setup). Run it signed in with the API key
+# the skill uses, so the image is saved where that key can see it.
 #
 #   1. create a builder sandbox (--no-env, so the template carries no owner secrets)
-#   2. upload + run remote-execution-base-provision.sh in it
+#   2. upload + run provision-image.sh in it
 #   3. save it as a saved snapshot (same name again replaces it)
 #   4. delete the builder (always, via trap)
 #   5. start a fresh --no-env --no-snapshots sandbox from the image, run
 #      rud-base-check, time it, delete it
 #
-# Usage: docs/plans/remote-execution-base-image.sh [snapshot-name]
+# Usage: scripts/boat/build-image.sh [snapshot-name]
 # Env: BUILDER_TYPE=large  OUT_DIR=…  VERIFY_ONLY=1 (skip build, only step 5)
 #      ENVIRONMENT=renovate (the boat environment the skill uses; an API key
 #      limited to it sees only snapshots taken there; ENVIRONMENT= for none)
@@ -88,7 +89,7 @@ if [ "${VERIFY_ONLY:-}" != "1" ]; then
     || { log "builder create failed:"; cat "$OUT_DIR/builder.jsonl" >&2; exit 1; }
   log "builder $BUILDER ($BUILDER_TYPE) ready in $(elapsed "$t")s"
 
-  boat scp "$HERE/remote-execution-base-provision.sh" "$BUILDER:/home/user/provision.sh" >>"$LOG" 2>&1 || exit 1
+  boat scp "$HERE/provision-image.sh" "$BUILDER:provision.sh" >>"$LOG" 2>&1 || exit 1
   t=$(date +%s.%N)
   log "provisioning (output in $LOG)…"
   rx "$BUILDER" 'bash ~/provision.sh && rm ~/provision.sh' >>"$LOG" 2>&1

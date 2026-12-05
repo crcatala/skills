@@ -180,6 +180,59 @@ files:
   usage attribution). Runs print the monitor commands upfront and never
   auto-launch a browser unless configured.
 
+### Remote execution on boat.dev (optional backend)
+
+Installs, test suites, dev servers and headless browsers for several repos at
+once can exhaust a single host. `execution.backend: "boat"` moves a PR's
+project commands into a throwaway boat.dev VM; `local` stays the default.
+
+- **Remote executor, not remote agent:** agents, inference, worktrees and every
+  gate stay on the host; only commands that need installed dependencies run in
+  the VM (`cli.ts sandbox exec`). No harness login, GitHub token or secret
+  reaches the VM, and no new trust boundary is needed for the gates.
+- **Git bundles, verified by tree hash:** the worktree's working state is sent
+  as a git bundle (thin after the first) and the VM must report the same tree
+  hash. The first bundle is a shallow seed with the real branch, HEAD and
+  `origin/<base>` back to their merge base, so `merge-base`, `diff
+  origin/main...HEAD` and "changed since" tooling behave as on the host (a repo's
+  CI-only test setup failed without it). `git archive` was rejected: export
+  attributes make the VM's tree differ. Changes made in the VM come back only
+  on request (`--sync-back`), as unstaged edits, so `diff-scope` and the
+  Verifier still judge the host worktree.
+- **One sandbox per PR, created on first use, deleted by cleanup:** written to
+  `state.json` before use, started `--no-env --no-snapshots` with a short
+  auto-stop deadline (a dead host leaves nothing billing), deleted by
+  `workspace cleanup`, swept by `report --finalize`, and reaped by `init-run`
+  when their run is gone (names carry the run id and a host tag, so other
+  machines' sandboxes are never touched). Replaced sandboxes stay in the
+  report.
+- **Least-privilege account setup:** a boat environment marked safe for third
+  parties (injects nothing of the owner's) with inbound `boat-only`, and an API
+  key limited to that environment with only the actions the skill uses. The
+  `ci` preset was not enough (no `network.write`) and too broad (it can `exec`
+  into all the owner's sandboxes). Sandboxes also accept inbound connections
+  from the host's address, because `boat scp` runs over SSH. Outbound stays
+  open: installs need registries, GitHub and CDNs, and an allow-list would break
+  new repos; tightening it is deferred.
+- **Same guards as local commands:** `sandbox exec` exports the install guards
+  (`npm_config_yes=false`, lifecycle scripts off) and nothing else from the
+  host's environment, and runs under `pipefail` (a piped `| tail` hid failures
+  in proof). A repo's own config file may keep its commands local but never
+  send them to boat; sending code off the host is the operator's call.
+- **A read-only Verifier cannot reach boat:** the OS sandbox has no network, so
+  for a boat PR `if-available` runs the Verifier guarded and `required` refuses.
+- **Health probe at creation:** a boat host with bad memory returned a
+  different hash on every read of the same file, which looked like project
+  failures (segfaults, garbled source). Every new sandbox hashes a 256 MB
+  random file twice; one that fails is deleted and replaced once.
+- **Preflight:** `init-run` refuses a boat run when the CLI is signed out, the
+  environment is missing, invisible to the key or not safe for third parties,
+  or the image is invisible to the key. A key's actions cannot be read, so a
+  missing `network.write` is named when a sandbox start fails.
+- **Validated:** a dry-run and a `pr-only` run of three repos in parallel
+  (Rails + Vite, Python, a Vite web game with browser proof): real CI agreed
+  with the sandbox on every PR, at about $0.01 of machine time per PR.
+
 ## Explicitly Deferred / Out of Scope for v1
 
 - **Non-Renovate sources** (Dependabot PRs, direct dependency sweeps).
@@ -189,5 +242,8 @@ files:
 - **Competing multi-model worker races.**
 - **Autonomous dependency removal/rewrites** or unasked `renovate.json`
   mutations.
+- **Remote execution follow-ups:** an outbound allow-list on the boat
+  environment, per-repo warm images when installs dominate, and the boat REST
+  API instead of the CLI.
 - Follow-up enhancements identified during dogfooding and PR reviews are
   tracked in GitHub Issues.
