@@ -260,8 +260,10 @@ follow explicit structural boundaries enforced by
   checks, network flags, and cost estimates (`lib/executors/boat.ts`) from the
   generic git-bundle sync engine, 256 MB health probe, TTL renewal, and orphan
   reaping in `lib/sandbox.ts`. Only `lib/executors/` imports `boat.ts`;
-  `SandboxRecord.provider` is a generic `string`, and `lib/verifier-guard.ts`
-  and callers stay provider-agnostic.
+  `SandboxRecord.provider` is a generic `string`, and `cli.ts`, `commands/`,
+  `lib/sandbox.ts`, `lib/finalize.ts`, and `lib/verifier-guard.ts` stay
+  provider-agnostic (adding a second backend still registers its config entry in
+  `ExecutionBackend` / `lib/config.ts`).
 - **PR source seam (`lib/sources/`) and bot-agnostic Action age
   (`lib/action-age.ts`):** `PrSource` (`lib/sources/source.ts`) and the source
   registry (`lib/sources/index.ts`, defaulting to `[renovateSource]`) isolate

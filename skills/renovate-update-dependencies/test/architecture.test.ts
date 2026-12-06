@@ -140,7 +140,7 @@ describe("architecture and layering boundaries", () => {
     assert.doesNotMatch(verifierGuardSrc, /\bboat(\.dev)?\b/i);
   });
 
-  test("PR source seam: only lib/sources/ imports renovate.ts or hardcodes Renovate rules", () => {
+  test("PR source seam: only lib/sources/ imports renovate.ts and core transport/commands stay bot-agnostic", () => {
     const renovateImporters: string[] = [];
     for (const [file, targets] of graph) {
       if (file.startsWith("lib/sources/")) continue;

@@ -31,8 +31,10 @@ separately unless they carry `metadata.version` for their own breaking changes.
 - `renovate-update-dependencies`: introduced provider-agnostic remote executor (`SandboxProvider` in
   `lib/executors/{provider,boat,index}.ts`) and PR source (`PrSource` in `lib/sources/{source,renovate,index}.ts`)
   extension seams, extracted bot-agnostic SHA-pinned GitHub Action age verification into `lib/action-age.ts`,
-  slimmed `lib/github.ts` to generic GitHub GraphQL/REST transport, generalized `SandboxRecord.provider` and
-  `lib/verifier-guard.ts` wording, and extended `test/architecture.test.ts` to enforce both seams.
+  slimmed `lib/github.ts` to generic GitHub GraphQL/REST transport, generalized `SandboxRecord.provider`,
+  made `sandboxUsage().costUsd` optional for providers without list-price estimates, generalized
+  `lib/verifier-guard.ts` ("remote sandbox") and `safe-merge.ts` cooldown rejection wording, and extended
+  `test/architecture.test.ts` to enforce both seams.
 - `renovate-update-dependencies`: restructured `SKILL.md` for progressive disclosure (500 → ~345 lines) with a
   "References (read on demand)" trigger table, extracted rare mid-run recovery flows into
   `references/orchestrator-recovery.md` with matching `hint` pointers in `workspace` recovery outputs, and

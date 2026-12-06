@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
+import { cliSandbox } from "../scripts/commands/sandbox.ts";
 import { createDefaultConfig } from "../scripts/lib/config.ts";
 import {
   BOAT_HOURLY_USD,
@@ -20,6 +21,7 @@ import {
   type RemoteSandboxInfo,
   type SandboxProvider,
 } from "../scripts/lib/executors/index.ts";
+import { sweepRunSandboxes } from "../scripts/lib/finalize.ts";
 import {
   ensureTtl,
   formatSandboxSummary,
@@ -295,5 +297,135 @@ describe("provider-agnostic sandbox lifecycle with a custom SandboxProvider", ()
     assert.equal(u.costUsd, undefined);
     assert.equal(formatSandboxUsage(u.minutes, u.costUsd), "15 min");
     assert.equal(formatSandboxSummary([customRec], now), "1 custom-vm sandbox, 15 min");
+  });
+
+  test("sandboxUp falls back to list() when provider omits info and deletes old VM on provider switch", async () => {
+    const stateRoot = mkTemp();
+    const now = new Date("2026-12-05T12:00:00Z");
+    const { runDir, meta } = initRun({
+      stateRoot,
+      mode: "dry-run",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 10,
+      now,
+    });
+
+    const providerA = createMockProvider({ id: "provider-a", displayName: "ProviderA", info: undefined });
+    const ctxA: SandboxContext = {
+      provider: providerA.provider,
+      run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      runDir,
+      repo: "acme/app",
+      prNumber: 11,
+      now: () => now,
+    };
+    const first = await sandboxUp(ctxA, {
+      runId: meta.runId,
+      worktreeDir: "/tmp/wt",
+      execution: createDefaultConfig().execution,
+    });
+    assert.equal(first.created, true);
+    // Calling sandboxUp again without provider.info reuses the live VM via list() instead of leaking one.
+    const reused = await sandboxUp(ctxA, {
+      runId: meta.runId,
+      worktreeDir: "/tmp/wt",
+      execution: createDefaultConfig().execution,
+      existing: first.record,
+    });
+    assert.equal(reused.created, false);
+    assert.equal(reused.record.id, first.record.id);
+    assert.equal(providerA.created.length, 1);
+
+    // Switching to provider-b deletes the old VM on provider-a before retiring it.
+    const providerB = createMockProvider({ id: "provider-b", displayName: "ProviderB" });
+    const ctxB: SandboxContext = { ...ctxA, provider: providerB.provider };
+    const switched = await sandboxUp(ctxB, {
+      runId: meta.runId,
+      worktreeDir: "/tmp/wt",
+      execution: createDefaultConfig().execution,
+      existing: first.record,
+      resolveProvider: (id) => (id === "provider-a" ? providerA.provider : null),
+    });
+    assert.equal(switched.created, true);
+    assert.equal(switched.record.provider, "provider-b");
+    assert.deepEqual(providerA.deleted, [first.record.id]);
+    const history = readPrState(runDir, "acme/app", 11)?.sandboxHistory ?? [];
+    assert.equal(history.length, 1);
+    assert.equal(history[0].id, first.record.id);
+    assert.ok(history[0].deletedAt);
+    assert.match(history[0].replacedReason ?? "", /provider changed \(provider-a -> provider-b\)/);
+  });
+
+  test("cliSandbox sync-back refuses a sandbox recorded under a different provider", async () => {
+    const stateRoot = mkTemp();
+    const now = new Date("2026-12-05T12:00:00Z");
+    const { runDir } = initRun({
+      stateRoot,
+      mode: "dry-run",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 10,
+      configSnapshot: { execution: { backend: "boat" } },
+      now,
+    });
+    upsertPrState(runDir, "acme/app", 12, {
+      sandbox: {
+        provider: "other-vm",
+        id: "ov_99",
+        name: "rud-other",
+        snapshot: "img",
+        type: "default",
+        createdAt: now.toISOString(),
+        expiresAt: new Date(now.getTime() + 3600_000).toISOString(),
+        worktreeDir: "/tmp/wt",
+        syncedCommit: "1111111111111111111111111111111111111111",
+      },
+    });
+    const mock = createMockProvider({ id: "boat", displayName: "boat.dev" });
+    await assert.rejects(
+      () => cliSandbox(["sync-back", "--run-dir", runDir, "--repo", "acme/app", "--pr", "12"], { provider: mock.provider }),
+      /belongs to provider "other-vm", not "boat"/,
+    );
+  });
+
+  test("sweepRunSandboxes skips local runs and deletes live sandboxes via injected provider", async () => {
+    const stateRoot = mkTemp();
+    const now = new Date("2026-12-05T12:00:00Z");
+    const local = initRun({
+      stateRoot,
+      mode: "dry-run",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 10,
+      now,
+    });
+    assert.equal(await sweepRunSandboxes(local.runDir), undefined);
+
+    const remote = initRun({
+      stateRoot,
+      mode: "dry-run",
+      repos: ["acme/app"],
+      configSources: [],
+      keepRuns: 10,
+      now,
+    });
+    const mock = createMockProvider({ id: "mock-vm", displayName: "MockVM" });
+    mock.live.set("mv_1", { id: "mv_1", name: "rud-live", state: "ready", createdAt: now.toISOString() });
+    upsertPrState(remote.runDir, "acme/app", 1, {
+      sandbox: {
+        provider: "mock-vm",
+        id: "mv_1",
+        name: "rud-live",
+        snapshot: "mock-base",
+        type: "m1",
+        createdAt: now.toISOString(),
+        expiresAt: new Date(now.getTime() + 3600_000).toISOString(),
+        worktreeDir: "/tmp/wt",
+      },
+    });
+    const swept = await sweepRunSandboxes(remote.runDir, { provider: mock.provider });
+    assert.deepEqual(swept, { deleted: ["mv_1"], failed: [] });
+    assert.ok(readPrState(remote.runDir, "acme/app", 1)?.sandbox?.deletedAt);
   });
 });

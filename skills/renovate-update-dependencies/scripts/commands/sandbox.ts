@@ -105,10 +105,15 @@ function assertRunAllowsSandbox(
   return { runId: meta.runId, provider: overrideProvider ?? provider };
 }
 
-function liveRecord(t: PrTarget): SandboxRecord {
+function liveRecord(t: PrTarget, expectedProvider?: string): SandboxRecord {
   const sb = readPrState(t.runDir, t.repo, t.prNumber)?.sandbox;
   if (!sb || sb.deletedAt) {
     throw new Error(`no live sandbox for ${t.repo}#${t.prNumber}; run \`sandbox up --worktree <path>\` first`);
+  }
+  if (expectedProvider && sb.provider !== expectedProvider) {
+    throw new Error(
+      `sandbox ${sb.id} belongs to provider "${sb.provider}", not "${expectedProvider}"; run \`sandbox up\` to switch providers`,
+    );
   }
   return sb;
 }
@@ -147,7 +152,11 @@ async function ensureSandbox(
     throw new Error(`the sandbox of ${t.repo}#${t.prNumber} was deleted (${sb.deletedAt}); run \`sandbox up\` to start a new one`);
   }
   if (!existsSync(worktreeDir)) throw new Error(`worktree ${worktreeDir} no longer exists`);
-  const fresh = sb && sb.worktreeDir === worktreeDir && Date.parse(sb.expiresAt) - Date.now() > 60_000;
+  const fresh =
+    sb &&
+    sb.provider === ctx.provider.id &&
+    sb.worktreeDir === worktreeDir &&
+    Date.parse(sb.expiresAt) - Date.now() > 60_000;
   if (fresh) return { record: sb, created: false };
   return withSandboxLock(t, () =>
     sandboxUp(ctx, { runId, worktreeDir, execution: cfg.execution, existing: readPrState(t.runDir, t.repo, t.prNumber)?.sandbox }),
@@ -312,7 +321,9 @@ export async function cliSandbox(argv: string[], deps: { provider?: SandboxProvi
       const { runId, provider } = assertRunAllowsSandbox(t, cfg, deps.provider);
       const ctx: SandboxContext = { provider, run, ...t };
       const { record, created } = await ensureSandbox(t, ctx, cfg, runId);
-      const res = await withSandboxLock(t, async () => syncToSandbox(ctx, liveRecord(t), cfg.sync_exclude, syncOptions(t)));
+      const res = await withSandboxLock(t, async () =>
+        syncToSandbox(ctx, liveRecord(t, provider.id), cfg.sync_exclude, syncOptions(t)),
+      );
       print({ sandbox: record.id, created, sync: res.result });
       return;
     }
@@ -331,7 +342,9 @@ export async function cliSandbox(argv: string[], deps: { provider?: SandboxProvi
       const script = remoteGuardPrefix(cfg.policy.ignore_scripts) + command;
       // A sandbox made just now has no copy yet, --no-sync or not.
       if (created || getBoolFlag(flags, "sync") !== false) {
-        const synced = await withSandboxLock(t, async () => syncToSandbox(ctx, liveRecord(t), cfg.sync_exclude, syncOptions(t)));
+        const synced = await withSandboxLock(t, async () =>
+          syncToSandbox(ctx, liveRecord(t, provider.id), cfg.sync_exclude, syncOptions(t)),
+        );
         record = synced.record;
         if (synced.result.reset) process.stderr.write(`[sandbox ${record.id}] discarded files changed only in the sandbox\n`);
       }
@@ -383,7 +396,7 @@ export async function cliSandbox(argv: string[], deps: { provider?: SandboxProvi
       let trailer = `[sandbox ${record.id}] exit ${res.exitCode} in ${secs}s`;
       if (getBoolFlag(flags, "sync-back")) {
         const back = await withSandboxLock(t, async () =>
-          syncBackFromSandbox(ctx, liveRecord(t), cfg.sync_exclude, prDirPath(t.runDir, t.repo, t.prNumber)),
+          syncBackFromSandbox(ctx, liveRecord(t, provider.id), cfg.sync_exclude, prDirPath(t.runDir, t.repo, t.prNumber)),
         );
         trailer += back.changes.length
           ? `; ${back.applied ? "applied" : "NOT applied"} ${back.changes.length} changed file(s) to the worktree: ${back.changes.map((c) => c.path).join(", ")}`
@@ -424,14 +437,14 @@ export async function cliSandbox(argv: string[], deps: { provider?: SandboxProvi
 
     case "sync-back": {
       const t = requireTarget(flags, action);
-      const record = liveRecord(t);
-      const cfg = resolvedConfig(t, record.worktreeDir);
+      const initial = liveRecord(t);
+      const cfg = resolvedConfig(t, initial.worktreeDir);
       const { provider } = assertRunAllowsSandbox(t, cfg, deps.provider);
       const ctx: SandboxContext = { provider, run, ...t };
       const back = await withSandboxLock(t, async () =>
-        syncBackFromSandbox(ctx, liveRecord(t), cfg.sync_exclude, prDirPath(t.runDir, t.repo, t.prNumber)),
+        syncBackFromSandbox(ctx, liveRecord(t, provider.id), cfg.sync_exclude, prDirPath(t.runDir, t.repo, t.prNumber)),
       );
-      print({ sandbox: record.id, applied: back.applied, changes: back.changes, ...(back.patchFile ? { patchFile: back.patchFile } : {}), ...(back.note ? { note: back.note } : {}) });
+      print({ sandbox: back.record.id, applied: back.applied, changes: back.changes, ...(back.patchFile ? { patchFile: back.patchFile } : {}), ...(back.note ? { note: back.note } : {}) });
       if (!back.applied) process.exitCode = 1;
       return;
     }

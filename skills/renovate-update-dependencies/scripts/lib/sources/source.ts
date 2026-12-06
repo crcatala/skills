@@ -75,6 +75,8 @@ export interface PrSource {
   matchesPr(pr: PrMatchInput): boolean;
   isBotCommit(commit: BotCommitInput): boolean;
   isBotGateCheck(checkName: string): boolean;
+  /** Optional override when a source matches cooldown gates differently from prefix matching (e.g. exact name). */
+  isCooldownGateCheck?(checkName: string): boolean;
   parseUpdates(body: string): ParsedPrUpdates;
   classifyPr(input: ClassifyPrInput): PrClassification;
 }

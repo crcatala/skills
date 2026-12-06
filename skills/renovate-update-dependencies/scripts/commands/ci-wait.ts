@@ -300,7 +300,10 @@ function listChecks(checks: NormalizedCheck[], max = 4): string {
 }
 
 /** One-line description of a CI wait result, for the PR's CI step log. */
-export function describeCiWait(result: CiWaitResult): string {
+export function describeCiWait(
+  result: CiWaitResult,
+  sources: readonly PrSource[] = defaultPrSources(),
+): string {
   const sha = result.expectedHeadSha.slice(0, 7);
   const took = formatWait(result.elapsedSeconds);
   switch (result.status) {
@@ -323,7 +326,7 @@ export function describeCiWait(result: CiWaitResult): string {
     case "sha-mismatch":
       return `Head moved during the CI wait: expected ${sha}, found ${result.observedHeadSha.slice(0, 7)}`;
     case "cooldown-pending": {
-      const gateName = findPendingCooldownGate(result.renovateGates)?.name ?? "cooldown gate";
+      const gateName = findPendingCooldownGate(result.renovateGates, sources)?.name ?? "cooldown gate";
       return `CI pending on ${sha}: ${gateName} has not passed yet`;
     }
     case "closed":
@@ -358,7 +361,7 @@ export function recordCiWait(
   runDir: string,
   repo: string,
   prNumber: number,
-  update: { start: string } | { result: CiWaitResult } | { sha: string; error: unknown },
+  update: { start: string } | { result: CiWaitResult; sources?: readonly PrSource[] } | { sha: string; error: unknown },
 ): void {
   try {
     const state = readPrState(runDir, repo, prNumber);
@@ -377,7 +380,7 @@ export function recordCiWait(
     if ("result" in update) {
       upsertPrState(runDir, repo, prNumber, {
         ciState: CI_STATE[update.result.status],
-        message: describeCiWait(update.result),
+        message: describeCiWait(update.result, update.sources),
       });
     } else {
       const reason = (update.error instanceof Error ? update.error.message : String(update.error)).split("\n")[0];

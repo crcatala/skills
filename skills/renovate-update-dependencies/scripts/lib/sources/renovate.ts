@@ -193,7 +193,7 @@ function analyzeUpdates(body: string): {
       to,
       // Understood: an explicit type, a digest, two readable versions, or a
       // row with no version change at all (lock file maintenance).
-      resolved: Boolean(u.updateType) || versionless || (from && to) || (!u.from && !u.to),
+      resolved: Boolean(u.updateType) || versionless || Boolean(from && to) || (!u.from && !u.to),
     };
   });
   // An empty table, or a row whose versions could not be read, is format drift
@@ -336,6 +336,7 @@ export const renovateSource: PrSource = {
   matchesPr: isRenovatePr,
   isBotCommit: isRenovateCommit,
   isBotGateCheck: isRenovateGateName,
+  isCooldownGateCheck: (name) => name.toLowerCase() === "renovate/stability-days",
   parseUpdates: parseRenovateUpdates,
   classifyPr: classifyRenovatePr,
 };

@@ -221,12 +221,20 @@ async function probeSandbox(ctx: SandboxContext, id: string): Promise<{ ok: bool
  */
 export async function sandboxUp(
   ctx: SandboxContext,
-  opts: { runId: string; worktreeDir: string; execution: ExecutionConfig; existing?: SandboxRecord },
+  opts: {
+    runId: string;
+    worktreeDir: string;
+    execution: ExecutionConfig;
+    existing?: SandboxRecord;
+    resolveProvider?: (backend: string) => SandboxProvider | null;
+  },
 ): Promise<{ record: SandboxRecord; created: boolean }> {
   const existing = opts.existing;
   let retired: SandboxRecord | undefined;
   if (existing && !existing.deletedAt && existing.provider === ctx.provider.id) {
-    const info = ctx.provider.info ? await ctx.provider.info(existing.id) : null;
+    const info = ctx.provider.info
+      ? await ctx.provider.info(existing.id)
+      : ((await ctx.provider.list()).find((s) => s.id === existing.id) ?? null);
     if (info && /^(ready|running|idle)$/.test(info.state)) {
       if (existing.worktreeDir !== opts.worktreeDir) {
         const record = { ...existing, worktreeDir: opts.worktreeDir, syncedTree: undefined, syncedCommit: undefined };
@@ -239,7 +247,25 @@ export async function sandboxUp(
     if (info) await ctx.provider.delete(existing.id).catch(() => undefined);
     retired = { ...existing, replacedReason: info ? `not usable (${info.state})` : "gone (auto-stop deadline passed)" };
   } else if (existing && !existing.deletedAt) {
-    retired = { ...existing, replacedReason: `provider changed (${existing.provider} -> ${ctx.provider.id})` };
+    // Switching providers mid-run: best-effort delete the old VM so it isn't orphaned.
+    const oldProvider = (opts.resolveProvider ?? resolveSandboxProvider)(existing.provider);
+    let deletedAt: string | undefined;
+    let deleteError: string | undefined;
+    if (oldProvider) {
+      try {
+        const down = await oldProvider.delete(existing.id);
+        if (down.deleted) deletedAt = nowOf(ctx).toISOString();
+        else deleteError = `still ${down.state ?? "present"} after delete`;
+      } catch (err) {
+        deleteError = (err as Error).message;
+      }
+    }
+    retired = {
+      ...existing,
+      replacedReason: `provider changed (${existing.provider} -> ${ctx.provider.id})`,
+      ...(deletedAt ? { deletedAt } : {}),
+      ...(deleteError ? { deleteError } : {}),
+    };
   } else if (existing) {
     retired = { ...existing, replacedReason: "deleted" };
   }

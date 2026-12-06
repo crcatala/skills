@@ -3,17 +3,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { runCiWait } from "../scripts/commands/ci-wait.ts";
+import { describeCiWait, runCiWait } from "../scripts/commands/ci-wait.ts";
 import { runDiscover } from "../scripts/commands/discover.ts";
 import { runSafeMerge } from "../scripts/commands/safe-merge.ts";
 import { buildRunSummary } from "../scripts/commands/summary.ts";
-import { countPriorNonBotCommits, listOwnerRepos } from "../scripts/lib/github.ts";
+import { countPriorNonBotCommits, fetchPrLiveStatus, listOwnerRepos } from "../scripts/lib/github.ts";
 import {
   defaultPrSources,
   failingArtifactGates,
   findPendingCooldownGate,
   isAnyBotCommit,
   isAnyBotGateCheck,
+  isCooldownGateCheck,
   matchPrSource,
   PRIORITY_RANK,
   queryAuthorsForSources,
@@ -113,6 +114,17 @@ describe("PrSource registry and helpers", () => {
     ];
     assert.equal(findPendingCooldownGate(gates, sources)?.name, "dependabot/cooldown");
     assert.deepEqual(failingArtifactGates(gates, sources).map((g) => g.name), ["dependabot/lockfile"]);
+
+    // Renovate preserves exact `renovate/stability-days` matching (a suffixed check is not treated as cooldown).
+    assert.equal(isCooldownGateCheck("renovate/stability-days", [renovateSource]), true);
+    assert.equal(isCooldownGateCheck("renovate/stability-days/extra", [renovateSource]), false);
+    assert.equal(
+      findPendingCooldownGate(
+        [{ name: "renovate/stability-days/extra", state: "pending", rawState: "PENDING", kind: "status", isRenovateGate: true, isBaselineFailure: false }],
+        [renovateSource],
+      ),
+      undefined,
+    );
   });
 });
 
@@ -308,6 +320,10 @@ describe("custom PrSource end-to-end through github, discover, summary, ci-wait,
       sleep: async () => undefined,
     });
     assert.equal(wait.status, "cooldown-pending");
+    assert.equal(
+      describeCiWait(wait, [fakeDependabotSource]),
+      `CI pending on ${headSha.slice(0, 7)}: dependabot/cooldown has not passed yet`,
+    );
 
     const { runDir } = initRun({
       stateRoot: join(tmp, "state2"),
@@ -334,5 +350,64 @@ describe("custom PrSource end-to-end through github, discover, summary, ci-wait,
     });
     assert.equal(merge.action, "rejected");
     assert.match(merge.reason ?? "", /Dependabot cooldown gate \(dependabot\/cooldown\) is PENDING/);
+  });
+
+  test("two-source scoping: another bot's commit on a Renovate PR still counts as external", async () => {
+    const both = [renovateSource, fakeDependabotSource];
+    const sha1 = "1111111111111111111111111111111111111111";
+    const sha2 = "2222222222222222222222222222222222222222";
+
+    const commitRunner: CommandRunner = async () => ({
+      exitCode: 0,
+      stdout: [`${sha1}\trenovate[bot]`, `${sha2}\tdependabot[bot]`].join("\n"),
+      stderr: "",
+    });
+    const prior = await countPriorNonBotCommits("acme/web", 99, {
+      sources: both,
+      pr: { author: "renovate[bot]", headRefName: "renovate/foo-2.x" },
+      runner: commitRunner,
+    });
+    assert.deepEqual(prior, { priorCommits: 1, headSha: sha2 });
+
+    const liveRunner: CommandRunner = async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              number: 99,
+              state: "OPEN",
+              isDraft: false,
+              isCrossRepository: false,
+              headRefName: "renovate/foo-2.x",
+              baseRefName: "main",
+              author: { login: "renovate[bot]" },
+              baseRef: {
+                target: { oid: sha1, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [] } } },
+                branchProtectionRule: null,
+              },
+              headRefOid: sha2,
+              mergeable: "MERGEABLE",
+              mergeStateStatus: "CLEAN",
+              commits: {
+                nodes: [
+                  { commit: { oid: sha1, author: { user: { login: "renovate[bot]" }, name: "renovate[bot]" } } },
+                  {
+                    commit: {
+                      oid: sha2,
+                      author: { user: { login: "dependabot[bot]" }, name: "dependabot[bot]" },
+                      statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [] } },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      }),
+      stderr: "",
+    });
+    const live = await fetchPrLiveStatus("acme/web", 99, { sources: both, runner: liveRunner });
+    assert.equal(live.hasExternalCommits, true);
   });
 });

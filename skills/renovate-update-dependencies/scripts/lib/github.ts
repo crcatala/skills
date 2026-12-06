@@ -16,6 +16,7 @@ import {
   isAnyBotGateCheck,
   matchPrSource,
   queryAuthorsForSources,
+  type PrMatchInput,
   type PrSource,
 } from "./sources/index.ts";
 import { getLocalHold, parseHoldMarker } from "./state.ts";
@@ -582,11 +583,14 @@ export async function countPriorNonBotCommits(
   prNumber: number,
   options: {
     sources?: readonly PrSource[];
+    pr?: PrMatchInput;
     runner?: CommandRunner;
   } = {},
 ): Promise<{ priorCommits: number; headSha: string }> {
   const runner = options.runner ?? defaultCommandRunner;
-  const sources = options.sources ?? defaultPrSources();
+  const allSources = options.sources ?? defaultPrSources();
+  const matched = options.pr ? matchPrSource(options.pr, allSources) : null;
+  const sources: readonly PrSource[] = matched ? [matched] : allSources;
   const args = ["api", `repos/${repo}/pulls/${prNumber}/commits`, "--paginate", "--jq", '.[] | [.sha, (.author.login // "")] | @tsv'];
   const res = await runner("gh", args);
   assertCommandOk("gh", args, res);
@@ -987,7 +991,11 @@ query($owner: String!, $name: String!, $number: Int!) {
       state
       isDraft
       isCrossRepository
+      headRefName
       baseRefName
+      author {
+        login
+      }
       baseRef {
         target {
           ... on Commit {
@@ -1119,7 +1127,9 @@ export async function fetchPrLiveStatus(
           state: string;
           isDraft: boolean;
           isCrossRepository?: boolean;
+          headRefName?: string;
           baseRefName: string;
+          author?: { login?: string } | null;
           baseRef?: {
             target?: {
               oid?: string;
@@ -1160,6 +1170,14 @@ export async function fetchPrLiveStatus(
     throw new Error(`Pull request ${repo}#${prNumber} not found`);
   }
 
+  // Narrow commit-author and gate checks to the PR's matched PrSource when
+  // author or headRefName is available (falling back to all sources for legacy mocks).
+  const matched =
+    pr.author?.login !== undefined || pr.headRefName !== undefined
+      ? matchPrSource({ author: pr.author?.login, headRefName: pr.headRefName }, sources)
+      : null;
+  const prSources: readonly PrSource[] = matched ? [matched] : sources;
+
   // Prefer live target-branch baseline checks straight from GitHub; fall back to
   // caller/persisted baseline only when baseRef.target is absent (e.g. legacy mocks).
   let baselineFailingChecks: string[];
@@ -1170,7 +1188,7 @@ export async function fetchPrLiveStatus(
       pr.baseRef.target.statusCheckRollup?.contexts,
       runner,
     );
-    baselineFailingChecks = normalizeStatusRollup(baseNodes, [], sources)
+    baselineFailingChecks = normalizeStatusRollup(baseNodes, [], prSources)
       .filter((c) => !c.isRenovateGate && c.state === "fail")
       .map((c) => c.name);
   } else {
@@ -1185,11 +1203,11 @@ export async function fetchPrLiveStatus(
     lastCommit?.statusCheckRollup?.contexts,
     runner,
   );
-  const allChecks = normalizeStatusRollup(rollupNodes, baselineFailingChecks, sources);
+  const allChecks = normalizeStatusRollup(rollupNodes, baselineFailingChecks, prSources);
 
   // Protection of the PR's target branch, not the repository default branch.
   const branchProtection = toBranchProtection(pr.baseRef?.branchProtectionRule);
-  const hasExternalCommits = hasNonBotCommit(commitNodes, sources);
+  const hasExternalCommits = hasNonBotCommit(commitNodes, prSources);
 
   return {
     state: pr.state,

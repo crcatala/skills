@@ -103,7 +103,11 @@ export function isCooldownGateCheck(
   checkName: string,
   sources: readonly PrSource[] = DEFAULT_SOURCES,
 ): boolean {
-  return sources.some((s) => matchesGatePrefixes(checkName, s.cooldownGatePrefixes));
+  return sources.some((s) =>
+    s.isCooldownGateCheck
+      ? s.isCooldownGateCheck(checkName)
+      : matchesGatePrefixes(checkName, s.cooldownGatePrefixes),
+  );
 }
 
 /** True when `checkName` is a broken artifact / lockfile gate for any active PR source. */
