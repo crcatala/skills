@@ -19,11 +19,12 @@ import {
   replayCommitsOnto,
   repoRootForTarget,
 } from "../lib/git.ts";
-import { countPriorNonRenovateCommits, fetchPrLiveStatus } from "../lib/github.ts";
+import { countPriorNonBotCommits, fetchPrLiveStatus } from "../lib/github.ts";
 import { assertRepoLease } from "../lib/leases.ts";
 import { detectNodeFloorInDir, refreshTypesNodeNote } from "../lib/node-floor.ts";
+import { defaultPrSources } from "../lib/sources/index.ts";
 import { readDiscoveryResult, readPrState, readRunMeta, upsertPrState } from "../lib/state.ts";
-import { defaultBoatClient } from "../lib/boat.ts";
+import { requireSandboxProvider } from "../lib/executors/index.ts";
 import { sandboxDown } from "../lib/sandbox.ts";
 import { TERMINAL_PR_PHASES, type ExecutionBackend, type ExecutionMode } from "../lib/types.ts";
 
@@ -146,7 +147,7 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
         // migration, or a human's) is diffed from Renovate's last commit, so
         // diff-scope, the forbidden-path check and the Verifier cover them.
         if (existing?.hasExternalCommits) {
-          const prior = await countPriorNonRenovateCommits(repo, prNumber);
+          const prior = await countPriorNonBotCommits(repo, prNumber, { sources: defaultPrSources() });
           if (prior.headSha !== result.headSha) {
             throw new Error(
               `PR head on GitHub (${prior.headSha}) differs from the prepared worktree (${result.headSha}); re-run workspace prepare.`,
@@ -267,7 +268,7 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
       const own = (await git("rev-list", "--reverse", `${anchor}..HEAD`, "--not", remote)).split("\n").filter(Boolean);
       // Renovate's last commit on the new head, below any non-Renovate commit
       // there (GitHub-verified authors), so those stay in the diff too.
-      const prior = await countPriorNonRenovateCommits(repo, prNumber);
+      const prior = await countPriorNonBotCommits(repo, prNumber, { sources: defaultPrSources() });
       if (prior.headSha !== remote) {
         throw new Error(
           `GitHub reports ${repo}#${prNumber} at ${prior.headSha.slice(0, 7)}, not the fetched ${remote.slice(0, 7)}; the branch moved again. Run refresh again.`,
@@ -490,7 +491,7 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
       const sb = cleanupRunDir && cleanupPr !== undefined ? readPrState(cleanupRunDir, repo, cleanupPr)?.sandbox : undefined;
       if (sb && !sb.deletedAt) {
         const next = await sandboxDown(
-          { client: defaultBoatClient(), run: defaultCommandRunner, runDir: cleanupRunDir!, repo, prNumber: cleanupPr! },
+          { provider: requireSandboxProvider(sb.provider), run: defaultCommandRunner, runDir: cleanupRunDir!, repo, prNumber: cleanupPr! },
           sb,
         );
         sandbox = { id: sb.id, deleted: Boolean(next.deletedAt), ...(next.deleteError ? { error: next.deleteError } : {}) };

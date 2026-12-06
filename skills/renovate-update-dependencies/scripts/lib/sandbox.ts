@@ -1,7 +1,7 @@
 /**
- * Remote execution of a PR's project commands in a throwaway boat.dev sandbox
- * (`execution.backend: "boat"`). The host keeps the worktree, every agent and
- * every gate; the sandbox only runs commands.
+ * Provider-agnostic remote execution of a PR's project commands in a throwaway
+ * sandbox (`execution.backend !== "local"`). The host keeps the worktree, every
+ * agent and every gate; the sandbox only runs commands.
  *
  * Sync model: the host worktree is the source of truth. Its working state
  * (tracked files plus untracked, non-ignored ones, minus `sync_exclude`) is
@@ -22,25 +22,15 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { hostname, tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import {
-  type BoatClient,
-  boatCreate,
-  boatDelete,
-  boatDownload,
-  type BoatEnvironmentInfo,
-  boatEnvironments,
-  boatExecCapture,
-  boatExtend,
-  boatInfo,
-  boatList,
-  boatSavedSnapshotExists,
-  boatSignedIn,
-  boatUpload,
-  type BoatSandboxInfo,
-} from "./boat.ts";
 import { assertCommandOk } from "./exec.ts";
+import {
+  resolveSandboxProvider,
+  sandboxProviderDisplayName,
+  type RemoteSandboxInfo,
+  type SandboxProvider,
+} from "./executors/index.ts";
 import { listPrStates, readPrState, readRunMeta, runDirPath, upsertPrState } from "./state.ts";
-import type { BoatSandboxType, CommandRunner, ExecutionConfig, SandboxRecord } from "./types.ts";
+import type { CommandRunner, ExecutionConfig, SandboxRecord } from "./types.ts";
 
 export const SANDBOX_PREFIX = "rud-";
 const RUN_ID_RE = /^\d{8}-\d{6}-[0-9a-f]{6}$/;
@@ -152,7 +142,7 @@ const SYNC_ENV_SH = Object.entries(SYNC_IDENTITY)
 // ---------------------------------------------------------------------------
 
 export interface SandboxContext {
-  client: BoatClient;
+  provider: SandboxProvider;
   run: CommandRunner;
   runDir: string;
   repo: string;
@@ -190,7 +180,7 @@ function probeMb(): number {
 
 /**
  * Health probe for a new sandbox: writes a random file and hashes it twice.
- * A boat host with bad memory once returned a different hash on every read
+ * A remote host with bad memory once returned a different hash on every read
  * of the same file, which showed up as segfaults and garbled source files
  * that looked like project failures. Also prepares `~/.rud` and checks git.
  */
@@ -206,7 +196,7 @@ async function probeSandbox(ctx: SandboxContext, id: string): Promise<{ ok: bool
     'echo "RUD_HOST $(uname -n)"',
     'echo "RUD_PROBE $a $b"',
   ].join("\n");
-  const res = await boatExecCapture(ctx.client, id, script, { timeoutSeconds: 120 });
+  const res = await ctx.provider.exec(id, script, { timeoutSeconds: 120 });
   const host = res.stdout.match(/^RUD_HOST (\S+)$/m)?.[1];
   const probe = res.stdout.match(/^RUD_PROBE (\S+) (\S+)$/m);
   if (res.exitCode !== 0 || !probe) {
@@ -235,8 +225,8 @@ export async function sandboxUp(
 ): Promise<{ record: SandboxRecord; created: boolean }> {
   const existing = opts.existing;
   let retired: SandboxRecord | undefined;
-  if (existing && !existing.deletedAt) {
-    const info = await boatInfo(ctx.client, existing.id);
+  if (existing && !existing.deletedAt && existing.provider === ctx.provider.id) {
+    const info = ctx.provider.info ? await ctx.provider.info(existing.id) : null;
     if (info && /^(ready|running|idle)$/.test(info.state)) {
       if (existing.worktreeDir !== opts.worktreeDir) {
         const record = { ...existing, worktreeDir: opts.worktreeDir, syncedTree: undefined, syncedCommit: undefined };
@@ -246,34 +236,31 @@ export async function sandboxUp(
       return { record: existing, created: false };
     }
     // Gone (auto-stopped, which erases it) or broken: make sure, then start over.
-    if (info) await boatDelete(ctx.client, existing.id).catch(() => undefined);
+    if (info) await ctx.provider.delete(existing.id).catch(() => undefined);
     retired = { ...existing, replacedReason: info ? `not usable (${info.state})` : "gone (auto-stop deadline passed)" };
+  } else if (existing && !existing.deletedAt) {
+    retired = { ...existing, replacedReason: `provider changed (${existing.provider} -> ${ctx.provider.id})` };
   } else if (existing) {
     retired = { ...existing, replacedReason: "deleted" };
   }
   if (retired) retireSandbox(ctx, { ...retired, replacedAt: nowOf(ctx).toISOString(), running: [], background: [] });
 
-  const b = opts.execution.boat;
   const name = sandboxName(opts.runId, ctx.repo, ctx.prNumber, hostTag(stateRootOf(ctx.runDir)));
   for (let attempt = 1; ; attempt += 1) {
-    const created = await boatCreate(ctx.client, {
+    const created = await ctx.provider.create({
       name,
-      snapshot: b.snapshot,
-      type: b.type,
-      ttlSeconds: b.ttl_minutes * 60,
-      environment: b.environment || undefined,
-      allowFromHost: b.inbound === "this-host",
+      execution: opts.execution,
     });
     const at = nowOf(ctx);
     let record: SandboxRecord = {
-      provider: "boat",
+      provider: ctx.provider.id,
       id: created.id,
       name,
-      snapshot: b.snapshot,
-      type: b.type,
+      snapshot: created.snapshot,
+      type: created.type,
       worktreeDir: opts.worktreeDir,
       createdAt: at.toISOString(),
-      expiresAt: expiresAt(at, b.ttl_minutes, created.archiveAfter),
+      expiresAt: expiresAt(at, created.ttlMinutes, created.archiveAfter),
     };
     // Write-ahead: recorded before anything else uses the sandbox, so cleanup finds it.
     upsertPrState(ctx.runDir, ctx.repo, ctx.prNumber, { sandbox: record });
@@ -283,8 +270,8 @@ export async function sandboxUp(
       upsertPrState(ctx.runDir, ctx.repo, ctx.prNumber, { sandbox: record });
     }
     if (probe.ok) return { record, created: true };
-    // Never use it: delete it, keep it in the history, and try once more (boat places it on another host).
-    const down = await boatDelete(ctx.client, created.id).catch((err: Error) => ({ deleted: false, error: err.message }));
+    // Never use it: delete it, keep it in the history, and try once more (provider places it on another host).
+    const down = await ctx.provider.delete(created.id).catch((err: Error) => ({ deleted: false, error: err.message }));
     const deleted = "deleted" in down && down.deleted;
     retireSandbox(ctx, {
       ...record,
@@ -305,10 +292,11 @@ function retireSandbox(ctx: SandboxContext, record: SandboxRecord): void {
 
 /** Pushes the auto-stop deadline out when a command is about to run close to it. */
 export async function ensureTtl(ctx: SandboxContext, record: SandboxRecord, ttlMinutes: number): Promise<SandboxRecord> {
+  if (!ctx.provider.extend) return record;
   const left = Date.parse(record.expiresAt) - nowOf(ctx).getTime();
   if (Number.isFinite(left) && left > EXTEND_BELOW_MS) return record;
   const at = nowOf(ctx);
-  const archiveAfter = await boatExtend(ctx.client, record.id, ttlMinutes * 60);
+  const archiveAfter = await ctx.provider.extend(record.id, ttlMinutes * 60);
   const next = { ...record, expiresAt: expiresAt(at, ttlMinutes, archiveAfter) };
   saveSandbox(ctx, next);
   return next;
@@ -422,8 +410,7 @@ export async function syncToSandbox(
   if (record.syncedCommit && record.syncedTree === tree && record.syncedHead === head && record.syncedBase === base) {
     // Nothing to send, but a command may have changed files in the sandbox:
     // put them back, so what runs next is exactly the worktree's state.
-    const check = await boatExecCapture(
-      ctx.client,
+    const check = await ctx.provider.exec(
       record.id,
       [
         `cd ~/${REMOTE_REPO}`,
@@ -487,7 +474,7 @@ export async function syncToSandbox(
         }
       }
       const tu = Date.now();
-      if (bytes > 0) await boatUpload(ctx.client, record.id, file, REMOTE_BUNDLE);
+      if (bytes > 0) await ctx.provider.upload(record.id, file, REMOTE_BUNDLE);
       const ta = Date.now();
       const repoDir = `~/${REMOTE_REPO}`;
       const script = [
@@ -516,7 +503,7 @@ export async function syncToSandbox(
         'rm -f "$B"',
         "git rev-parse 'HEAD^{tree}'",
       ].join("\n");
-      const res = await boatExecCapture(ctx.client, record.id, script, { timeoutSeconds: 600 });
+      const res = await ctx.provider.exec(record.id, script, { timeoutSeconds: 600 });
       const done = Date.now();
       const remoteTree = res.stdout.trim().split("\n").pop() ?? "";
       return {
@@ -574,8 +561,7 @@ function parseNameStatus(text: string): RemoteChange[] {
 
 /** Files a command changed in the sandbox since the last sync (ignored files excluded). */
 export async function remoteChanges(ctx: SandboxContext, record: SandboxRecord): Promise<RemoteChange[]> {
-  const res = await boatExecCapture(
-    ctx.client,
+  const res = await ctx.provider.exec(
     record.id,
     `cd ~/${REMOTE_REPO} && git add -A && git diff --cached --name-status --no-renames HEAD`,
     { timeoutSeconds: 120 },
@@ -609,7 +595,7 @@ export async function syncBackFromSandbox(
     "git diff --name-status --no-renames HEAD \"$C\"",
     "echo \"RUD_SYNCED $T $C\"",
   ].join("\n");
-  const res = await boatExecCapture(ctx.client, record.id, script, { timeoutSeconds: 300 });
+  const res = await ctx.provider.exec(record.id, script, { timeoutSeconds: 300 });
   if (res.exitCode !== 0) throw new Error(`sync-back failed in sandbox: ${(res.stderr || res.stdout).trim()}`);
   if (res.stdout.includes("RUD_NOCHANGE")) return { record, changes: [], applied: true };
   const marker = res.stdout.split("\n").find((l) => l.startsWith("RUD_SYNCED "));
@@ -622,7 +608,7 @@ export async function syncBackFromSandbox(
   const changes = parseNameStatus(res.stdout.split("\n").filter((l) => !l.startsWith("RUD_")).join("\n"));
 
   const patchFile = join(patchDir, `syncback-${Date.now()}.patch`);
-  await boatDownload(ctx.client, record.id, REMOTE_PATCH, patchFile);
+  await ctx.provider.download(record.id, REMOTE_PATCH, patchFile);
   // A symlink or submodule entry could point the worktree at files outside it.
   const links = readFileSync(patchFile, "latin1").match(/^(?:new file mode|new mode|deleted file mode|old mode) (?:120000|160000)$/m);
   if (links) {
@@ -635,7 +621,7 @@ export async function syncBackFromSandbox(
     };
   }
   // Step 2, only now: the sandbox's HEAD moves to the commit the host has the patch for.
-  const moved = await boatExecCapture(ctx.client, record.id, `cd ~/${REMOTE_REPO} && git reset -q ${shq(commit)}`, { timeoutSeconds: 60 });
+  const moved = await ctx.provider.exec(record.id, `cd ~/${REMOTE_REPO} && git reset -q ${shq(commit)}`, { timeoutSeconds: 60 });
   if (moved.exitCode !== 0) throw new Error(`sync-back: could not update the sandbox: ${(moved.stderr || moved.stdout).trim()}`);
   let next: SandboxRecord = { ...record, syncedTree: tree, syncedCommit: commit, syncedAt: nowOf(ctx).toISOString() };
   saveSandbox(ctx, next);
@@ -692,13 +678,13 @@ export async function pullFiles(
     `tar -czf ~/${shq(archive)} -C "$D" -- ${names.map(shq).join(" ")}`,
     'rm -rf "$D"',
   ].join("\n");
-  const res = await boatExecCapture(ctx.client, record.id, script, { timeoutSeconds: 300 });
+  const res = await ctx.provider.exec(record.id, script, { timeoutSeconds: 300 });
   if (res.exitCode !== 0) throw new Error(`sandbox pull failed: ${(res.stderr || res.stdout).trim()}`);
   const dir = mkdtempSync(join(tmpdir(), "rud-pull-"));
   try {
     const local = join(dir, "pull.tgz");
-    await boatDownload(ctx.client, record.id, archive, local);
-    await boatExecCapture(ctx.client, record.id, `rm -f ~/${shq(archive)}`, { timeoutSeconds: 60 }).catch(() => undefined);
+    await ctx.provider.download(record.id, archive, local);
+    await ctx.provider.exec(record.id, `rm -f ~/${shq(archive)}`, { timeoutSeconds: 60 }).catch(() => undefined);
     // Exactly the expected names (portable `tar -t`, GNU and bsdtar alike);
     // each must unpack as a regular file, checked with lstat below.
     const listing = await ctx.run("tar", ["-tzf", local], { cwd: dir, timeoutMs: 60_000 });
@@ -733,7 +719,7 @@ export async function pullFiles(
 export async function sandboxDown(ctx: SandboxContext, record: SandboxRecord): Promise<SandboxRecord> {
   let next: SandboxRecord;
   try {
-    const res = await boatDelete(ctx.client, record.id);
+    const res = await ctx.provider.delete(record.id);
     next = res.deleted
       ? { ...record, deletedAt: nowOf(ctx).toISOString(), deleteError: undefined }
       : { ...record, deleteError: `still ${res.state ?? "present"} after delete` };
@@ -776,7 +762,7 @@ function lastActivityMs(runDir: string): number | null {
  * candidates.
  */
 export function reapCandidates(
-  sandboxes: BoatSandboxInfo[],
+  sandboxes: RemoteSandboxInfo[],
   opts: { stateRoot: string; runId?: string; now: Date; idleMs: number; tag?: string },
 ): ReapEntry[] {
   const tag = opts.tag ?? hostTag(opts.stateRoot);
@@ -813,15 +799,15 @@ export function reapCandidates(
 }
 
 export async function reapSandboxes(
-  client: BoatClient,
+  provider: SandboxProvider,
   opts: { stateRoot: string; runId?: string; now?: Date; idleMs: number; dryRun?: boolean },
 ): Promise<ReapEntry[]> {
-  const list = await boatList(client);
+  const list = await provider.list();
   const entries = reapCandidates(list, { ...opts, now: opts.now ?? new Date() });
   if (opts.dryRun) return entries;
   for (const e of entries) {
     try {
-      e.deleted = (await boatDelete(client, e.id)).deleted;
+      e.deleted = (await provider.delete(e.id)).deleted;
     } catch (err) {
       e.deleted = false;
       e.error = (err as Error).message;
@@ -831,11 +817,12 @@ export async function reapSandboxes(
 }
 
 /**
- * End of run: delete every sandbox this run recorded, plus any listed under its
- * run id (one created just before a crash, before it was recorded).
+ * End of run: delete every sandbox this run recorded for `provider`, plus any
+ * listed under its run id (one created just before a crash, before it was
+ * recorded).
  */
 export async function reapRunSandboxes(
-  client: BoatClient,
+  provider: SandboxProvider,
   runDir: string,
   stateRoot: string,
 ): Promise<{ deleted: string[]; failed: Array<{ id: string; error: string }> }> {
@@ -845,20 +832,20 @@ export async function reapRunSandboxes(
   const seen = new Set<string>();
   for (const st of listPrStates(runDir)) {
     const sb = st.sandbox;
-    if (!sb || sb.deletedAt) continue;
+    if (!sb || sb.deletedAt || sb.provider !== provider.id) continue;
     seen.add(sb.id);
-    const next = await sandboxDown({ client, run: async () => ({ stdout: "", stderr: "", exitCode: 0 }), runDir, repo: st.repo, prNumber: st.prNumber }, sb);
+    const next = await sandboxDown({ provider, run: async () => ({ stdout: "", stderr: "", exitCode: 0 }), runDir, repo: st.repo, prNumber: st.prNumber }, sb);
     if (next.deletedAt) deleted.push(sb.id);
     else failed.push({ id: sb.id, error: next.deleteError ?? "unknown" });
   }
   if (meta) {
     // The run's own root (names carry its tag), whatever root the caller uses.
     const root = existsSync(runDirPath(stateRoot, meta.runId)) ? stateRoot : stateRootOf(runDir);
-    const named = reapCandidates(await boatList(client), { stateRoot: root, runId: meta.runId, now: new Date(), idleMs: 0 });
+    const named = reapCandidates(await provider.list(), { stateRoot: root, runId: meta.runId, now: new Date(), idleMs: 0 });
     for (const e of named) {
       if (seen.has(e.id)) continue;
       try {
-        if ((await boatDelete(client, e.id)).deleted) deleted.push(e.id);
+        if ((await provider.delete(e.id)).deleted) deleted.push(e.id);
         else failed.push({ id: e.id, error: "still present after delete" });
       } catch (err) {
         failed.push({ id: e.id, error: (err as Error).message });
@@ -877,16 +864,12 @@ export async function reapRunSandboxes(
   return { deleted, failed };
 }
 
-/** Whether a run (or a config) can put work on boat: the default backend, or any per-repo entry. */
 // ---------------------------------------------------------------------------
 // Time and cost (report)
 // ---------------------------------------------------------------------------
 
-/** boat.dev list prices per running hour (December 2026); the report labels the result an estimate. */
-export const BOAT_HOURLY_USD: Record<BoatSandboxType, number> = { small: 0.018, default: 0.036, large: 0.072, xlarge: 0.2 };
-
 /** Machine time of one sandbox: created until deleted, else until its auto-stop deadline or now. */
-export function sandboxUsage(record: SandboxRecord, now = new Date()): { minutes: number; costUsd: number; live: boolean } {
+export function sandboxUsage(record: SandboxRecord, now = new Date()): { minutes: number; costUsd?: number; live: boolean } {
   const start = Date.parse(record.createdAt);
   const deadline = Date.parse(record.expiresAt);
   // A replaced sandbox stopped counting when it was replaced (deleted, or already gone).
@@ -896,15 +879,18 @@ export function sandboxUsage(record: SandboxRecord, now = new Date()): { minutes
     : Math.min(now.getTime(), Number.isFinite(deadline) ? deadline : now.getTime());
   const ms = Number.isFinite(start) && end > start ? end - start : 0;
   const minutes = ms / 60_000;
+  const provider = resolveSandboxProvider(record.provider);
+  const costUsd = provider?.estimateCostUsd?.(record.type, minutes);
   return {
     minutes,
-    costUsd: (minutes / 60) * (BOAT_HOURLY_USD[record.type] ?? BOAT_HOURLY_USD.default),
+    ...(costUsd !== undefined ? { costUsd } : {}),
     live: !stopped && Number.isFinite(deadline) && deadline > now.getTime(),
   };
 }
 
-export function formatSandboxUsage(minutes: number, costUsd: number): string {
+export function formatSandboxUsage(minutes: number, costUsd?: number): string {
   const time = minutes < 1 ? "<1 min" : `${Math.round(minutes)} min`;
+  if (costUsd === undefined) return time;
   return `${time}, est. $${costUsd < 0.01 ? costUsd.toFixed(4) : costUsd.toFixed(2)}`;
 }
 
@@ -913,95 +899,26 @@ export function formatSandboxSummary(records: SandboxRecord[], now = new Date())
   if (records.length === 0) return null;
   let minutes = 0;
   let cost = 0;
+  let anyCost = false;
   let live = 0;
   let failed = 0;
   for (const r of records) {
     const u = sandboxUsage(r, now);
     minutes += u.minutes;
-    cost += u.costUsd;
+    if (u.costUsd !== undefined) {
+      cost += u.costUsd;
+      anyCost = true;
+    }
     if (u.live) live += 1;
     if (r.deleteError) failed += 1;
   }
+  const providers = new Set(records.map((r) => r.provider));
+  const label = providers.size === 1 ? sandboxProviderDisplayName([...providers][0]) : "remote";
+  const usageText = formatSandboxUsage(minutes, anyCost ? cost : undefined);
   const parts = [
-    `${records.length} boat.dev sandbox${records.length === 1 ? "" : "es"}, ${formatSandboxUsage(minutes, cost)} (machine time at list price)`,
+    `${records.length} ${label} sandbox${records.length === 1 ? "" : "es"}, ${usageText}${anyCost ? " (machine time at list price)" : ""}`,
   ];
   if (live > 0) parts.push(`${live} still running`);
   if (failed > 0) parts.push(`${failed} failed to delete`);
   return parts.join("; ");
-}
-
-export interface BoatReadiness {
-  ok: boolean;
-  /** One line per check, for `sandbox check` and the init-run refusal. */
-  checks: Array<{ check: string; ok: boolean; detail: string }>;
-  error?: string;
-}
-
-/**
- * What `init-run` (and `sandbox check`) verify before a run uses boat: the CLI
- * is signed in, the environment exists, this key can see it and it injects
- * nothing of the owner's, and the image is saved where this key can see it.
- * A key's actions (network.write) cannot be read; a sandbox start that lacks
- * one fails with a message saying which.
- */
-export async function boatReadiness(client: BoatClient, execution: ExecutionConfig): Promise<BoatReadiness> {
-  const checks: BoatReadiness["checks"] = [];
-  const done = (error?: string): BoatReadiness => ({ ok: !error, checks, ...(error ? { error } : {}) });
-
-  const signedIn = await boatSignedIn(client);
-  checks.push({ check: "signed in", ok: signedIn.ok, detail: signedIn.detail });
-  if (!signedIn.ok) return done(signedIn.detail);
-
-  const wanted = execution.boat.environment;
-  let envs: BoatEnvironmentInfo[];
-  try {
-    envs = await boatEnvironments(client);
-  } catch (err) {
-    const detail = `could not list boat environments: ${(err as Error).message}`;
-    checks.push({ check: "environment", ok: false, detail });
-    return done(detail);
-  }
-  const visible = envs.map((e) => e.name).join(", ") || "none";
-  const env = wanted ? envs.find((e) => e.name === wanted) : envs.find((e) => e.isDefault);
-  if (!env) {
-    const detail = wanted
-      ? `boat environment "${wanted}" does not exist or this API key cannot use it (it can use: ${visible})`
-      : `execution.boat.environment is not set and this API key cannot use the account's default environment; set it to one of: ${visible}`;
-    checks.push({ check: "environment", ok: false, detail });
-    return done(detail);
-  }
-  if (wanted && !env.safeForThirdParties) {
-    const detail =
-      `boat environment "${env.name}" is not marked safe for third parties, so it may put the owner's GitHub ` +
-      "access, secrets or agent logins into sandboxes; use one that is (boat env set <name> --safe-for-third-parties true)";
-    checks.push({ check: "environment", ok: false, detail });
-    return done(detail);
-  }
-  checks.push({
-    check: "environment",
-    ok: true,
-    detail: `${env.name}${env.safeForThirdParties ? " (safe for third parties)" : " (account default; sandboxes start with --no-env)"}`,
-  });
-
-  const snapshot = execution.boat.snapshot;
-  const ready = await boatSavedSnapshotExists(client, snapshot).catch(() => false);
-  const snapDetail = ready
-    ? `"${snapshot}" ready`
-    : `saved snapshot "${snapshot}" not found where this API key can see it (a key limited to an environment sees only snapshots taken there); build it or set execution.boat.snapshot`;
-  checks.push({ check: "snapshot", ok: ready, detail: snapDetail });
-  return done(ready ? undefined : snapDetail);
-}
-
-/**
- * Whether a run would use boat: for its repos when they are known (an entry
- * for another repo must not make a local run need boat), else for any repo.
- */
-export function configUsesBoat(
-  cfg: { execution: ExecutionConfig; repos: Record<string, { execution?: { backend?: string } }> },
-  runRepos?: string[],
-): boolean {
-  if (runRepos && runRepos.length > 0) {
-    return runRepos.some((r) => (cfg.repos[r]?.execution?.backend ?? cfg.execution.backend) === "boat");
-  }
-  return cfg.execution.backend === "boat" || Object.values(cfg.repos).some((r) => r.execution?.backend === "boat");
 }

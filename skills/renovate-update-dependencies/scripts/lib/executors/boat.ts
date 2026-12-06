@@ -1,8 +1,9 @@
 /**
- * Thin wrapper around the `boat` CLI (boat.dev sandboxes). Every call passes
- * `--json` and runs with `BOAT_NO_UPDATE=1`, so a CLI self-update never changes
- * a command mid-run. The binary is `$RUD_BOAT_BIN` or `boat` on PATH (tests
- * point it at a fake).
+ * boat.dev remote executor (`execution.backend: "boat"`), implementing
+ * `SandboxProvider` over the `boat` CLI. Every call passes `--json` and runs
+ * with `BOAT_NO_UPDATE=1`, so a CLI self-update never changes a command
+ * mid-run. The binary is `$RUD_BOAT_BIN` or `boat` on PATH (tests point it at
+ * a fake).
  *
  * Output shapes (boat CLI 1.0.x, checked December 2026):
  * - `new`: JSON Lines; `{"event":"created","id":…}`, `{"event":"state",…}`,
@@ -15,8 +16,21 @@
  * - `delete --yes`: `{operation:{status:"pending"|…}}`; repeat deletes are fine.
  */
 import { spawn } from "node:child_process";
-import { defaultCommandRunner } from "./exec.ts";
-import type { BoatSandboxType, CommandRunner } from "./types.ts";
+import { defaultCommandRunner } from "../exec.ts";
+import type { BoatSandboxType, CommandRunner, ExecutionConfig } from "../types.ts";
+import type {
+  CreateSandboxSpec,
+  CreatedSandboxInfo,
+  DeleteSandboxResult,
+  ReadinessResult,
+  RemoteExecDetachResult,
+  RemoteExecOptions,
+  RemoteExecResult,
+  RemoteExecStreamOptions,
+  RemoteExecStreamResult,
+  RemoteSandboxInfo,
+  SandboxProvider,
+} from "./provider.ts";
 
 export interface BoatClient {
   bin: string;
@@ -28,6 +42,19 @@ export function defaultBoatClient(env: NodeJS.ProcessEnv = process.env): BoatCli
 }
 
 const BOAT_ENV = { BOAT_NO_UPDATE: "1", NO_COLOR: "1" };
+
+/** boat.dev list prices per running hour (December 2026); the report labels the result an estimate. */
+export const BOAT_HOURLY_USD: Record<BoatSandboxType, number> = {
+  small: 0.018,
+  default: 0.036,
+  large: 0.072,
+  xlarge: 0.2,
+};
+
+export function estimateBoatCostUsd(type: string, minutes: number): number {
+  const rate = (BOAT_HOURLY_USD as Record<string, number>)[type] ?? BOAT_HOURLY_USD.default;
+  return (minutes / 60) * rate;
+}
 
 export interface BoatError {
   code?: string;
@@ -92,16 +119,7 @@ async function boatJson(
   return objs;
 }
 
-export interface BoatSandboxInfo {
-  id: string;
-  name: string;
-  state: string;
-  createdAt?: string;
-  archiveAfter?: string;
-  type?: string;
-}
-
-function toInfo(o: Record<string, unknown>): BoatSandboxInfo | null {
+function toInfo(o: Record<string, unknown>): RemoteSandboxInfo | null {
   if (typeof o.id !== "string") return null;
   return {
     id: o.id,
@@ -147,6 +165,61 @@ export async function boatSavedSnapshotExists(client: BoatClient, name: string):
   return named.some((s) => s.name === name && (s.status === undefined || s.status === "ready"));
 }
 
+/**
+ * What `init-run` (and `sandbox check`) verify before a run uses boat: the CLI
+ * is signed in, the environment exists, this key can see it and it injects
+ * nothing of the owner's, and the image is saved where this key can see it.
+ * A key's actions (network.write) cannot be read; a sandbox start that lacks
+ * one fails with a message saying which.
+ */
+export async function boatReadiness(client: BoatClient, execution: ExecutionConfig): Promise<ReadinessResult> {
+  const checks: ReadinessResult["checks"] = [];
+  const done = (error?: string): ReadinessResult => ({ ok: !error, checks, ...(error ? { error } : {}) });
+
+  const signedIn = await boatSignedIn(client);
+  checks.push({ check: "signed in", ok: signedIn.ok, detail: signedIn.detail });
+  if (!signedIn.ok) return done(signedIn.detail);
+
+  const wanted = execution.boat.environment;
+  let envs: BoatEnvironmentInfo[];
+  try {
+    envs = await boatEnvironments(client);
+  } catch (err) {
+    const detail = `could not list boat environments: ${(err as Error).message}`;
+    checks.push({ check: "environment", ok: false, detail });
+    return done(detail);
+  }
+  const visible = envs.map((e) => e.name).join(", ") || "none";
+  const env = wanted ? envs.find((e) => e.name === wanted) : envs.find((e) => e.isDefault);
+  if (!env) {
+    const detail = wanted
+      ? `boat environment "${wanted}" does not exist or this API key cannot use it (it can use: ${visible})`
+      : `execution.boat.environment is not set and this API key cannot use the account's default environment; set it to one of: ${visible}`;
+    checks.push({ check: "environment", ok: false, detail });
+    return done(detail);
+  }
+  if (wanted && !env.safeForThirdParties) {
+    const detail =
+      `boat environment "${env.name}" is not marked safe for third parties, so it may put the owner's GitHub ` +
+      "access, secrets or agent logins into sandboxes; use one that is (boat env set <name> --safe-for-third-parties true)";
+    checks.push({ check: "environment", ok: false, detail });
+    return done(detail);
+  }
+  checks.push({
+    check: "environment",
+    ok: true,
+    detail: `${env.name}${env.safeForThirdParties ? " (safe for third parties)" : " (account default; sandboxes start with --no-env)"}`,
+  });
+
+  const snapshot = execution.boat.snapshot;
+  const ready = await boatSavedSnapshotExists(client, snapshot).catch(() => false);
+  const snapDetail = ready
+    ? `"${snapshot}" ready`
+    : `saved snapshot "${snapshot}" not found where this API key can see it (a key limited to an environment sees only snapshots taken there); build it or set execution.boat.snapshot`;
+  checks.push({ check: "snapshot", ok: ready, detail: snapDetail });
+  return done(ready ? undefined : snapDetail);
+}
+
 export async function boatCreate(
   client: BoatClient,
   opts: { name: string; snapshot: string; type: BoatSandboxType; ttlSeconds: number; environment?: string; allowFromHost?: boolean },
@@ -187,7 +260,7 @@ export async function boatCreate(
   return { id, ...(typeof ready.archiveAfter === "string" ? { archiveAfter: ready.archiveAfter } : {}) };
 }
 
-export async function boatInfo(client: BoatClient, id: string): Promise<BoatSandboxInfo | null> {
+export async function boatInfo(client: BoatClient, id: string): Promise<RemoteSandboxInfo | null> {
   try {
     const objs = await boatJson(client, "info", ["info", id], 30_000);
     const sb = objs[0]?.sandbox as Record<string, unknown> | undefined;
@@ -198,10 +271,10 @@ export async function boatInfo(client: BoatClient, id: string): Promise<BoatSand
   }
 }
 
-export async function boatList(client: BoatClient): Promise<BoatSandboxInfo[]> {
+export async function boatList(client: BoatClient): Promise<RemoteSandboxInfo[]> {
   const objs = await boatJson(client, "list", ["list", "--all"], 60_000);
   const list = (objs[0]?.sandboxes ?? []) as Record<string, unknown>[];
-  return list.map(toInfo).filter((x): x is BoatSandboxInfo => x !== null);
+  return list.map(toInfo).filter((x): x is RemoteSandboxInfo => x !== null);
 }
 
 export async function boatExtend(client: BoatClient, id: string, ttlSeconds: number): Promise<string | undefined> {
@@ -218,7 +291,7 @@ export async function boatDelete(
   client: BoatClient,
   id: string,
   options: { sleep?: (ms: number) => Promise<void>; attempts?: number } = {},
-): Promise<{ deleted: boolean; state?: string }> {
+): Promise<DeleteSandboxResult> {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   // RUD_BOAT_POLL_MS shortens the wait in tests.
   const pollMs = Number(process.env.RUD_BOAT_POLL_MS) || 2000;
@@ -239,8 +312,8 @@ export async function boatExecCapture(
   client: BoatClient,
   id: string,
   script: string,
-  options: { cwd?: string; timeoutSeconds?: number } = {},
-): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }> {
+  options: RemoteExecOptions = {},
+): Promise<RemoteExecResult> {
   const timeout = Math.min(Math.max(options.timeoutSeconds ?? 300, 1), 600);
   const objs = await boatJson(
     client,
@@ -267,8 +340,8 @@ export function boatExecStream(
   client: BoatClient,
   id: string,
   script: string,
-  options: { cwd?: string; onStdout?: (s: string) => void; onStderr?: (s: string) => void } = {},
-): Promise<{ exitCode: number; signal?: string | null }> {
+  options: RemoteExecStreamOptions = {},
+): Promise<RemoteExecStreamResult> {
   return new Promise((resolve, reject) => {
     const args = [
       "exec", id, "--timeout", "0", "--json",
@@ -323,7 +396,7 @@ export async function boatExecDetach(
   id: string,
   script: string,
   options: { cwd?: string } = {},
-): Promise<{ processId: number; logPath?: string; errLogPath?: string }> {
+): Promise<RemoteExecDetachResult> {
   const objs = await boatJson(
     client,
     "exec",
@@ -356,4 +429,46 @@ export async function boatUpload(client: BoatClient, id: string, local: string, 
 
 export async function boatDownload(client: BoatClient, id: string, remote: string, local: string): Promise<void> {
   await boatJson(client, "scp", ["scp", `${id}:${remote}`, local], 15 * 60_000);
+}
+
+export function createBoatProvider(
+  options: { client?: BoatClient; env?: NodeJS.ProcessEnv } = {},
+): SandboxProvider {
+  const client = options.client ?? defaultBoatClient(options.env);
+  return {
+    id: "boat",
+    displayName: "boat.dev",
+    checkReadiness: (execution) => boatReadiness(client, execution),
+    create: async (spec: CreateSandboxSpec): Promise<CreatedSandboxInfo> => {
+      const b = spec.execution.boat;
+      const created = await boatCreate(client, {
+        name: spec.name,
+        snapshot: b.snapshot,
+        type: b.type,
+        ttlSeconds: b.ttl_minutes * 60,
+        environment: b.environment || undefined,
+        allowFromHost: b.inbound === "this-host",
+      });
+      return {
+        id: created.id,
+        snapshot: b.snapshot,
+        type: b.type,
+        ttlMinutes: b.ttl_minutes,
+        ...(created.archiveAfter ? { archiveAfter: created.archiveAfter } : {}),
+      };
+    },
+    exec: (id, script, opts) => boatExecCapture(client, id, script, opts),
+    execStream: (id, script, opts) => boatExecStream(client, id, script, opts),
+    execDetach: (id, script, opts) => boatExecDetach(client, id, script, opts),
+    processStatus: (id, pid) => boatProcessStatus(client, id, pid),
+    processKill: (id, pid) => boatProcessKill(client, id, pid),
+    upload: (id, localPath, remotePath) => boatUpload(client, id, localPath, remotePath),
+    download: (id, remotePath, localPath) => boatDownload(client, id, remotePath, localPath),
+    extend: (id, ttlSeconds) => boatExtend(client, id, ttlSeconds),
+    delete: (id) => boatDelete(client, id),
+    list: () => boatList(client),
+    info: (id) => boatInfo(client, id),
+    ttlMinutes: (execution) => execution.boat.ttl_minutes,
+    estimateCostUsd: (type, minutes) => estimateBoatCostUsd(type, minutes),
+  };
 }

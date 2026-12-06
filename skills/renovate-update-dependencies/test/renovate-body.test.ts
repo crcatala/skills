@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { formatDiscoverHuman, formatUnrecognizedBodies } from "../scripts/commands/discover.ts";
 import {
-  classifyPr,
+  classifyRenovatePr as classifyPr,
   parseRenovateUpdateTable,
   renovateVersionFromBody,
   versionCore,
-} from "../scripts/lib/github.ts";
+} from "../scripts/lib/sources/renovate.ts";
 import { describeDependency } from "../scripts/lib/run-view.ts";
 import type { DiscoverResult, DiscoveredPr, PrStateRecord } from "../scripts/lib/types.ts";
 

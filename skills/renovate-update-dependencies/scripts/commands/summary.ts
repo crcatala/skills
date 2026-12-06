@@ -9,6 +9,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { getConfigPath, loadConfig, overriddenRepoKeys } from "../lib/config.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
+import {
+  defaultPrSources,
+  queryAuthorsForSources,
+  type PrSource,
+} from "../lib/sources/index.ts";
 import type { AgentRoleConfig, CommandRunner, ExecutionMode, ResolvedRepoConfig } from "../lib/types.ts";
 
 export interface SummaryScopeInput {
@@ -100,12 +105,36 @@ function modeSource(cliMode: ExecutionMode | undefined, configPath: string): str
   return "built-in default";
 }
 
-async function countOpenRenovatePrs(repo: string, runner: CommandRunner): Promise<number | null> {
-  const res = await runner("gh", [
-    "pr", "list", "--repo", repo, "--author", "app/renovate", "--state", "open", "--limit", "500", "--json", "number", "--jq", "length",
-  ]);
-  const n = Number.parseInt(res.stdout.trim(), 10);
-  return res.exitCode === 0 && Number.isFinite(n) ? n : null;
+async function countOpenSourcePrs(
+  repo: string,
+  runner: CommandRunner,
+  sources: readonly PrSource[],
+): Promise<number | null> {
+  const authors = queryAuthorsForSources(sources);
+  if (authors.length === 0) return 0;
+  if (authors.length === 1) {
+    const res = await runner("gh", [
+      "pr", "list", "--repo", repo, "--author", authors[0], "--state", "open", "--limit", "500", "--json", "number", "--jq", "length",
+    ]);
+    const n = Number.parseInt(res.stdout.trim(), 10);
+    return res.exitCode === 0 && Number.isFinite(n) ? n : null;
+  }
+  const seen = new Set<number>();
+  for (const author of authors) {
+    const res = await runner("gh", [
+      "pr", "list", "--repo", repo, "--author", author, "--state", "open", "--limit", "500", "--json", "number",
+    ]);
+    if (res.exitCode !== 0) return null;
+    try {
+      const items = JSON.parse(res.stdout) as Array<{ number?: number }>;
+      for (const item of items) {
+        if (typeof item.number === "number") seen.add(item.number);
+      }
+    } catch {
+      return null;
+    }
+  }
+  return seen.size;
 }
 
 export async function buildRunSummary(options: {
@@ -116,10 +145,12 @@ export async function buildRunSummary(options: {
   overrides?: Record<string, unknown>;
   /** The checkout's repo-local config root for a target repo (only the cwd's own repo has one). */
   repoRootFor?: (repo: string) => string | undefined;
+  sources?: readonly PrSource[];
   runner?: CommandRunner;
   env?: NodeJS.ProcessEnv;
 }): Promise<RunSummary> {
   const runner = options.runner ?? defaultCommandRunner;
+  const sources = options.sources ?? defaultPrSources();
   const configPath = options.configPath ?? getConfigPath(options.env);
   const { scope } = options;
   const explicitRepos = scope.repos.filter(Boolean);
@@ -166,7 +197,7 @@ export async function buildRunSummary(options: {
   }
 
   const openRenovatePrs: Record<string, number | null> = {};
-  for (const repo of repos.slice(0, 5)) openRenovatePrs[repo] = await countOpenRenovatePrs(repo, runner);
+  for (const repo of repos.slice(0, 5)) openRenovatePrs[repo] = await countOpenSourcePrs(repo, runner, sources);
 
   const describeComments = (c: ResolvedRepoConfig) =>
     c.github.post_comments === "never"

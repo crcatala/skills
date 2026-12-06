@@ -404,7 +404,7 @@ export function unrecognizedBodyWarning(discovery: DiscoverResult | null): strin
     .flatMap((r) => r.prs)
     .filter((p) => p.bodyFormat === "unrecognized");
   if (prs.length === 0) return null;
-  return `Renovate PR body format not recognized on ${formatUnrecognizedBodies(prs)}. Priorities for these fell back to title/branch hints; the update-table parser in scripts/lib/github.ts likely needs a new fixture.`;
+  return `Renovate PR body format not recognized on ${formatUnrecognizedBodies(prs)}. Priorities for these fell back to title/branch hints; the update-table parser in scripts/lib/sources/renovate.ts likely needs a new fixture.`;
 }
 
 /** Every sandbox a PR used: the ones it replaced (`sandboxHistory`), then the current one. */

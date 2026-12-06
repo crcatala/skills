@@ -1,24 +1,23 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { getBoolFlag, getMultiFlag, getNumberFlag, getStringFlag, parseArgs, UsageError } from "../lib/args.ts";
-import {
-  boatExecDetach,
-  boatExecStream,
-  boatProcessKill,
-  boatProcessStatus,
-  boatDownload,
-  defaultBoatClient,
-  type BoatClient,
-} from "../lib/boat.ts";
 import { getStateRoot, loadConfig } from "../lib/config.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
+import {
+  registeredSandboxProviders,
+  remoteExecutionBackends,
+  requireSandboxProvider,
+  resolveSandboxProvider,
+  type RemoteExecStreamResult,
+  type SandboxProvider,
+} from "../lib/executors/index.ts";
 import { LEASE_IDLE_MS } from "../lib/leases.ts";
 import {
-  boatReadiness,
   ensureTtl,
   PULL_NAME,
   pullFiles,
   REMOTE_REPO,
+  type ReapEntry,
   reapSandboxes,
   remoteChanges,
   sandboxDown,
@@ -89,16 +88,21 @@ function resolvedConfig(t: PrTarget, worktreeDir?: string): ResolvedRepoConfig {
   });
 }
 
-function assertRunAllowsSandbox(t: PrTarget, cfg: ResolvedRepoConfig): string {
+function assertRunAllowsSandbox(
+  t: PrTarget,
+  cfg: ResolvedRepoConfig,
+  overrideProvider?: SandboxProvider,
+): { runId: string; provider: SandboxProvider } {
   const meta = readRunMeta(t.runDir);
   if (!meta) throw new Error(`No run.json found in run directory ${t.runDir}`);
   if (meta.mode === "plan-only") throw new Error("plan-only runs never run project commands; no sandbox");
-  if (cfg.execution.backend !== "boat") {
+  const provider = resolveSandboxProvider(cfg.execution.backend);
+  if (!provider) {
     throw new Error(
       `execution.backend is "${cfg.execution.backend}" for ${t.repo}; run project commands on this host instead`,
     );
   }
-  return meta.runId;
+  return { runId: meta.runId, provider: overrideProvider ?? provider };
 }
 
 function liveRecord(t: PrTarget): SandboxRecord {
@@ -227,7 +231,7 @@ function print(obj: unknown): void {
   console.log(JSON.stringify(obj, null, 2));
 }
 
-export async function cliSandbox(argv: string[], deps: { client?: BoatClient } = {}): Promise<void> {
+export async function cliSandbox(argv: string[], deps: { provider?: SandboxProvider } = {}): Promise<void> {
   const [action, ...rest] = argv;
   const { flags, positionals } = parseArgs(rest, {
     booleanFlags: ["help", "sync", "sync-back", "detach", "dry-run"],
@@ -238,13 +242,17 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
     console.log(HELP);
     return;
   }
-  const client = deps.client ?? defaultBoatClient();
   const run = defaultCommandRunner;
 
   switch (action) {
     case "check": {
       const cfg = loadConfig({ runDir: getStringFlag(flags, "run-dir") });
-      const ready = await boatReadiness(client, cfg.execution);
+      const backend =
+        cfg.execution.backend !== "local"
+          ? cfg.execution.backend
+          : (remoteExecutionBackends(cfg)[0] ?? registeredSandboxProviders()[0]);
+      const provider = deps.provider ?? requireSandboxProvider(backend);
+      const ready = await provider.checkReadiness(cfg.execution);
       print({ ok: ready.ok, backend: cfg.execution.backend, checks: ready.checks, ...(ready.error ? { error: ready.error } : {}) });
       if (!ready.ok) process.exitCode = 1;
       return;
@@ -255,12 +263,20 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
       const stateRoot = getStringFlag(flags, "state-root") ?? getStateRoot();
       const runId = runDir ? readRunMeta(runDir)?.runId : undefined;
       if (runDir && !runId) throw new Error(`No run.json found in run directory ${runDir}`);
-      const entries = await reapSandboxes(client, {
-        stateRoot,
-        runId,
-        idleMs: LEASE_IDLE_MS,
-        dryRun: getBoolFlag(flags, "dry-run") ?? false,
-      });
+      const providers = deps.provider
+        ? [deps.provider]
+        : registeredSandboxProviders().map((id) => requireSandboxProvider(id));
+      const entries: ReapEntry[] = [];
+      for (const provider of providers) {
+        entries.push(
+          ...(await reapSandboxes(provider, {
+            stateRoot,
+            runId,
+            idleMs: LEASE_IDLE_MS,
+            dryRun: getBoolFlag(flags, "dry-run") ?? false,
+          })),
+        );
+      }
       print({ reaped: entries });
       if (entries.some((e) => e.deleted === false)) process.exitCode = 1;
       return;
@@ -271,8 +287,8 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
       const worktreeDir = getStringFlag(flags, "worktree") ?? worktreeFor(t);
       if (!worktreeDir) throw new UsageError("sandbox up requires --worktree <path> (none recorded by workspace prepare)");
       const cfg = resolvedConfig(t, worktreeDir);
-      const runId = assertRunAllowsSandbox(t, cfg);
-      const ctx: SandboxContext = { client, run, ...t };
+      const { runId, provider } = assertRunAllowsSandbox(t, cfg, deps.provider);
+      const ctx: SandboxContext = { provider, run, ...t };
       const out = await withSandboxLock(t, async () => {
         const existing = readPrState(t.runDir, t.repo, t.prNumber)?.sandbox;
         const { record, created } = await sandboxUp(ctx, { runId, worktreeDir, execution: cfg.execution, existing });
@@ -293,8 +309,8 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
     case "sync": {
       const t = requireTarget(flags, action);
       const cfg = resolvedConfig(t, worktreeFor(t));
-      const runId = assertRunAllowsSandbox(t, cfg);
-      const ctx: SandboxContext = { client, run, ...t };
+      const { runId, provider } = assertRunAllowsSandbox(t, cfg, deps.provider);
+      const ctx: SandboxContext = { provider, run, ...t };
       const { record, created } = await ensureSandbox(t, ctx, cfg, runId);
       const res = await withSandboxLock(t, async () => syncToSandbox(ctx, liveRecord(t), cfg.sync_exclude, syncOptions(t)));
       print({ sandbox: record.id, created, sync: res.result });
@@ -306,11 +322,12 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
       const command = commandFromPositionals(positionals);
       const cwd = remoteCwd(getStringFlag(flags, "cwd"));
       const cfg = resolvedConfig(t, worktreeFor(t));
-      const runId = assertRunAllowsSandbox(t, cfg);
-      const ctx: SandboxContext = { client, run, ...t };
+      const { runId, provider } = assertRunAllowsSandbox(t, cfg, deps.provider);
+      const ctx: SandboxContext = { provider, run, ...t };
+      const ttlMinutes = provider.ttlMinutes(cfg.execution);
       let { record, created } = await ensureSandbox(t, ctx, cfg, runId);
       if (created) process.stderr.write(`[sandbox ${record.id}] created for ${t.repo}#${t.prNumber}\n`);
-      record = await ensureTtl(ctx, record, cfg.execution.boat.ttl_minutes);
+      record = await ensureTtl(ctx, record, ttlMinutes);
       const script = remoteGuardPrefix(cfg.policy.ignore_scripts) + command;
       // A sandbox made just now has no copy yet, --no-sync or not.
       if (created || getBoolFlag(flags, "sync") !== false) {
@@ -319,7 +336,7 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
         if (synced.result.reset) process.stderr.write(`[sandbox ${record.id}] discarded files changed only in the sandbox\n`);
       }
       if (getBoolFlag(flags, "detach")) {
-        const started = await boatExecDetach(client, record.id, script, { cwd });
+        const started = await provider.execDetach(record.id, script, { cwd });
         await recordCommands(t, record.id, (sb) => ({
           background: [
             ...(sb.background ?? []),
@@ -338,15 +355,15 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
       const entry = { command: sandboxCommandLabel(command), startedAt: new Date(startedAt).toISOString() };
       const notRunning = (sb: SandboxRecord) => (sb.running ?? []).filter((r) => r.startedAt !== entry.startedAt || r.command !== entry.command);
       await recordCommands(t, record.id, (sb) => ({ running: [...(sb.running ?? []), entry] }));
-      let res: Awaited<ReturnType<typeof boatExecStream>>;
+      let res: RemoteExecStreamResult;
       // A long command must not outlive the auto-stop deadline: keep pushing it out while it runs.
       const keepAlive = setInterval(() => {
         const sb = readPrState(t.runDir, t.repo, t.prNumber)?.sandbox;
-        if (sb && sb.id === record.id && !sb.deletedAt) ensureTtl(ctx, sb, cfg.execution.boat.ttl_minutes).catch(() => undefined);
+        if (sb && sb.id === record.id && !sb.deletedAt) ensureTtl(ctx, sb, ttlMinutes).catch(() => undefined);
       }, KEEPALIVE_MS);
       keepAlive.unref();
       try {
-        res = await boatExecStream(client, record.id, script, {
+        res = await provider.execStream(record.id, script, {
           cwd,
           onStdout: (s) => process.stdout.write(s),
           onStderr: (s) => process.stderr.write(s),
@@ -394,9 +411,10 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
       const pid = getNumberFlag(flags, "process");
       if (pid === undefined) throw new UsageError(`sandbox ${action} requires --process <pid>`);
       const record = liveRecord(t);
+      const provider = deps.provider ?? requireSandboxProvider(record.provider);
       const res = action === "status"
-        ? await boatProcessStatus(client, record.id, pid)
-        : await boatProcessKill(client, record.id, pid);
+        ? await provider.processStatus(record.id, pid)
+        : await provider.processKill(record.id, pid);
       if (action === "kill") {
         await recordCommands(t, record.id, (sb) => ({ background: (sb.background ?? []).filter((b) => b.processId !== pid) }));
       }
@@ -408,8 +426,8 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
       const t = requireTarget(flags, action);
       const record = liveRecord(t);
       const cfg = resolvedConfig(t, record.worktreeDir);
-      assertRunAllowsSandbox(t, cfg);
-      const ctx: SandboxContext = { client, run, ...t };
+      const { provider } = assertRunAllowsSandbox(t, cfg, deps.provider);
+      const ctx: SandboxContext = { provider, run, ...t };
       const back = await withSandboxLock(t, async () =>
         syncBackFromSandbox(ctx, liveRecord(t), cfg.sync_exclude, prDirPath(t.runDir, t.repo, t.prNumber)),
       );
@@ -427,18 +445,19 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
       }
       const remotes = froms.map(remoteSourcePath);
       const record = liveRecord(t);
+      const provider = deps.provider ?? requireSandboxProvider(record.provider);
       const proofDir = join(prDirPath(t.runDir, t.repo, t.prNumber), "proof");
       mkdirSync(proofDir, { recursive: true });
       if (remotes.length === 1) {
         const name = getStringFlag(flags, "name") ?? basename(remotes[0]);
         if (!PULL_NAME.test(name)) throw new UsageError(`--name must be a plain file name (letters, digits, . _ @ + -): ${name}`);
         const local = join(proofDir, name);
-        await boatDownload(client, record.id, remotes[0], local);
+        await provider.download(record.id, remotes[0], local);
         print({ sandbox: record.id, from: remotes[0], file: local });
         return;
       }
-      // Several files: one archive, one transfer (each scp costs seconds).
-      const files = await pullFiles({ client, run, ...t }, record, remotes.map((r) => ({ remote: r, name: basename(r) })), proofDir);
+      // Several files: one archive, one transfer (each transfer costs seconds).
+      const files = await pullFiles({ provider, run, ...t }, record, remotes.map((r) => ({ remote: r, name: basename(r) })), proofDir);
       print({ sandbox: record.id, from: remotes, files });
       return;
     }
@@ -454,7 +473,8 @@ export async function cliSandbox(argv: string[], deps: { client?: BoatClient } =
         print({ sandbox: sb.id, deleted: true, deletedAt: sb.deletedAt });
         return;
       }
-      const next = await sandboxDown({ client, run, ...t }, sb);
+      const provider = deps.provider ?? requireSandboxProvider(sb.provider);
+      const next = await sandboxDown({ provider, run, ...t }, sb);
       print({ sandbox: sb.id, deleted: Boolean(next.deletedAt), ...(next.deleteError ? { error: next.deleteError } : {}) });
       if (!next.deletedAt) process.exitCode = 1;
       return;

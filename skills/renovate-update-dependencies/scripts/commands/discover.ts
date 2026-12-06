@@ -1,14 +1,12 @@
+import { type ResolvedActionTimestamp } from "../lib/action-age.ts";
 import { getBoolFlag, getListFlag, getStringFlag, parseArgs } from "../lib/args.ts";
 import { getStateRoot, loadConfig } from "../lib/config.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
 import { detectRepoFromCwd, repoRootForTarget } from "../lib/git.ts";
-import {
-  discoverRepoPrs,
-  listOwnerRepos,
-  type ResolvedActionTimestamp,
-} from "../lib/github.ts";
+import { discoverRepoPrs, listOwnerRepos } from "../lib/github.ts";
 import { claimRepoLease, stateRootForRunDir, writesToGitHub } from "../lib/leases.ts";
 import { formatUnrecognizedBodies } from "../lib/run-view.ts";
+import { defaultPrSources, type PrSource } from "../lib/sources/index.ts";
 import {
   readPrState,
   readRunMeta,
@@ -33,6 +31,7 @@ export interface RunDiscoverOptions {
   recheck?: boolean;
   ignoreCooldown?: boolean;
   concurrency?: number;
+  sources?: readonly PrSource[];
   env?: NodeJS.ProcessEnv;
   runner?: CommandRunner;
   now?: Date;
@@ -65,6 +64,7 @@ export async function runDiscover(
   const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
   const runner = options.runner ?? defaultCommandRunner;
+  const sources = options.sources ?? defaultPrSources();
   const now = options.now ?? new Date();
   const stateRoot = getStateRoot(env);
 
@@ -104,7 +104,8 @@ export async function runDiscover(
     targetRepos = await listOwnerRepos(targetOwner, {
       includePatterns: baseConfig.scope.include_repos,
       excludePatterns: baseConfig.scope.exclude_repos,
-      onlyWithOpenRenovatePrs: !options.includeEmpty,
+      onlyWithOpenSourcePrs: !options.includeEmpty,
+      sources,
       runner,
     });
   } else if (detected) {
@@ -143,6 +144,7 @@ export async function runDiscover(
             repoCfg.policy.require_verified_action_timestamp,
           minActionAgeDays: repoCfg.policy.min_action_age_days,
           recheck: Boolean(options.recheck),
+          sources,
           runner,
           now,
           commitDateCache,

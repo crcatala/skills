@@ -36,8 +36,12 @@ function extractRelativeImports(relFile: string, src: string): string[] {
   return Array.from(targets).sort();
 }
 
+function readScript(relFile: string): string {
+  return readFileSync(join(SCRIPTS_ROOT, relFile), "utf8");
+}
+
 function relativeImports(relFile: string): string[] {
-  return extractRelativeImports(relFile, readFileSync(join(SCRIPTS_ROOT, relFile), "utf8"));
+  return extractRelativeImports(relFile, readScript(relFile));
 }
 
 describe("architecture and layering boundaries", () => {
@@ -86,6 +90,10 @@ describe("architecture and layering boundaries", () => {
     assert.deepEqual(violations, []);
   });
 
+  test("lib/types.ts sits at the bottom of the DAG with zero relative imports", () => {
+    assert.deepEqual(graph.get("lib/types.ts"), []);
+  });
+
   test("scripts/ import graph has no circular dependencies", () => {
     const visiting = new Set<string>();
     const visited = new Set<string>();
@@ -110,6 +118,58 @@ describe("architecture and layering boundaries", () => {
       if (!visited.has(file)) dfs(file, [file]);
     }
     assert.deepEqual(cycles, []);
+  });
+
+  test("remote executor seam: only lib/executors/ imports boat and core layers stay provider-agnostic", () => {
+    assert.equal(existsSync(join(SCRIPTS_ROOT, "lib", "boat.ts")), false, "legacy lib/boat.ts must be removed");
+    const boatImporters: string[] = [];
+    for (const [file, targets] of graph) {
+      if (file.startsWith("lib/executors/")) continue;
+      for (const target of targets) {
+        if (target === "lib/executors/boat.ts" || target.endsWith("/boat.ts")) {
+          boatImporters.push(`${file} -> ${target}`);
+        }
+      }
+    }
+    assert.deepEqual(boatImporters, []);
+
+    const sandboxSrc = readScript("lib/sandbox.ts");
+    assert.doesNotMatch(sandboxSrc, /\bBOAT_HOURLY_USD\b|boat\.dev/);
+
+    const verifierGuardSrc = readScript("lib/verifier-guard.ts");
+    assert.doesNotMatch(verifierGuardSrc, /\bboat(\.dev)?\b/i);
+  });
+
+  test("PR source seam: only lib/sources/ imports renovate.ts or hardcodes Renovate rules", () => {
+    const renovateImporters: string[] = [];
+    for (const [file, targets] of graph) {
+      if (file.startsWith("lib/sources/")) continue;
+      for (const target of targets) {
+        if (target === "lib/sources/renovate.ts") {
+          renovateImporters.push(`${file} -> ${target}`);
+        }
+      }
+    }
+    assert.deepEqual(renovateImporters, []);
+
+    // lib/action-age.ts stays completely independent of github.ts and sources/.
+    for (const target of graph.get("lib/action-age.ts") ?? []) {
+      assert.notEqual(target, "lib/github.ts");
+      assert.ok(!target.startsWith("lib/sources/"), `lib/action-age.ts must not import ${target}`);
+    }
+
+    const githubSrc = readScript("lib/github.ts");
+    assert.doesNotMatch(githubSrc, /["']app\/renovate["']|["']renovate\[bot\]["']|["']mend-for-github-com["']/);
+    assert.doesNotMatch(githubSrc, /["']renovate\/(stability-days|artifacts|merge-confidence)["']/);
+    assert.doesNotMatch(githubSrc, /renovate-debug|parseRenovateUpdateTable/);
+
+    const summarySrc = readScript("commands/summary.ts");
+    assert.doesNotMatch(summarySrc, /["']app\/renovate["']/);
+
+    for (const cmd of ["commands/ci-wait.ts", "commands/safe-merge.ts"]) {
+      const src = readScript(cmd);
+      assert.doesNotMatch(src, /===\s*["']renovate\/|startsWith\(["']renovate\//, `${cmd} must delegate gate checks to lib/sources/`);
+    }
   });
 
   test("every reference linked from SKILL.md exists and SKILL.md stays compact", () => {

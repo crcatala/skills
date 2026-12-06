@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { verifyPinnedActionAges } from "../lib/action-age.ts";
 import {
   getBoolFlag,
   getNumberFlag,
@@ -11,14 +12,19 @@ import { assertRepoLease } from "../lib/leases.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
 import { detectRepoFromCwd, repoRootForTarget } from "../lib/git.ts";
 import {
-  failingArtifactGates,
   fetchPrLiveStatus,
   mergePrWithShaPin,
   missingRequiredChecks,
-  verifyPinnedActionAges,
 } from "../lib/github.ts";
 import { publishReviewComment } from "../lib/pr-comment.ts";
 import { explainMergeBlock } from "../lib/merge-block.ts";
+import {
+  defaultPrSources,
+  failingArtifactGates,
+  findPendingCooldownGate,
+  sourceDisplayNameForGate,
+  type PrSource,
+} from "../lib/sources/index.ts";
 import { fetchWorkflowCoverage, refreshWorkflowNote, workflowsNeedingHuman } from "../lib/workflow-coverage.ts";
 import { isFullCommitSha, parseVerifierOutput } from "../lib/security.ts";
 import {
@@ -57,6 +63,7 @@ export interface SafeMergeOptions {
   /** Attach image proof to the review comment (`github.attach_screenshots`). */
   attachScreenshots: boolean;
   runDir?: string;
+  sources?: readonly PrSource[];
   runner?: CommandRunner;
   now?: Date;
 }
@@ -187,6 +194,7 @@ export async function runSafeMerge(
   rawOptions: SafeMergeOptions,
 ): Promise<SafeMergeResult> {
   const runner = rawOptions.runner ?? defaultCommandRunner;
+  const sources = rawOptions.sources ?? defaultPrSources();
 
   // The run's recorded mode is binding: a dry-run started with
   // `init-run --mode dry-run` stays a dry-run even if this call passes autonomous.
@@ -335,6 +343,7 @@ export async function runSafeMerge(
   );
   const live = await fetchPrLiveStatus(options.repo, options.prNumber, {
     baselineFailingChecks: fallbackBaseline,
+    sources,
     runner,
   });
 
@@ -441,22 +450,22 @@ export async function runSafeMerge(
   }
 
   if (options.respectStabilityDays) {
-    const stability = live.renovateGates.find(
-      (g) => g.name.toLowerCase() === "renovate/stability-days",
-    );
-    if (stability && (stability.state === "pending" || stability.state === "fail")) {
+    const cooldownGate = findPendingCooldownGate(live.renovateGates, sources);
+    if (cooldownGate) {
+      const label = sourceDisplayNameForGate(cooldownGate.name, sources);
       return reject(
-        `Renovate stability-days cooldown gate is ${stability.rawState}.`,
+        `${label} cooldown gate (${cooldownGate.name}) is ${cooldownGate.rawState}.`,
       );
     }
   }
 
-  // A failed `renovate/artifacts` gate means Renovate could not update the
-  // lockfile/artifacts; the PR is broken even if the rest of CI is green.
-  const brokenArtifacts = failingArtifactGates(live.renovateGates);
+  // A failed artifact gate means the bot could not update the lockfile/artifacts;
+  // the PR is broken even if the rest of CI is green.
+  const brokenArtifacts = failingArtifactGates(live.renovateGates, sources);
   if (brokenArtifacts.length > 0) {
+    const label = sourceDisplayNameForGate(brokenArtifacts[0].name, sources);
     return reject(
-      `Renovate artifact update failed: ${brokenArtifacts.map((g) => g.name).join(", ")}.`,
+      `${label} artifact update failed: ${brokenArtifacts.map((g) => g.name).join(", ")}.`,
     );
   }
 

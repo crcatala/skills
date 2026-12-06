@@ -46,3 +46,15 @@ export function assertCommandOk(
   }
   return result.stdout;
 }
+
+/** Runs a `gh` command, retrying once on transient network/server errors. */
+export async function runGhWithRetry(
+  runner: CommandRunner,
+  args: string[],
+): Promise<CommandResult> {
+  const res = await runner("gh", args);
+  if (res.exitCode !== 0 && /HTTP 50[0234]|timeout|EOF|connection reset/i.test(res.stderr)) {
+    return runner("gh", args);
+  }
+  return res;
+}

@@ -9,6 +9,7 @@ import {
 } from "../lib/args.ts";
 import { loadConfig } from "../lib/config.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
+import { isRemoteExecutionBackend } from "../lib/executors/index.ts";
 import { detectRepoFromCwd, repoRootForTarget } from "../lib/git.ts";
 import {
   formatAgentLabel,
@@ -257,7 +258,7 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
   if (options.role === "verifier") {
     const remoteExecution =
       options.runDir && options.repo && options.prNumber !== undefined
-        ? readPrState(options.runDir, options.repo, options.prNumber)?.execution === "boat"
+        ? isRemoteExecutionBackend(readPrState(options.runDir, options.repo, options.prNumber)?.execution)
         : false;
     const resolved = await resolveVerifierIsolation(spec, cfg.policy.verifier_sandbox, env, { remoteExecution });
     if ("error" in resolved) return verifierSetupFailure(resolved.error);

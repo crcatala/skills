@@ -5,12 +5,11 @@ import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { formatDiscoverHuman, runDiscover } from "../scripts/commands/discover.ts";
 import {
-  classifyPr,
-  collectAllRollupContexts,
   extractPinnedActionsFromPatch,
-  isRenovatePr,
   verifyPinnedActionAges,
-} from "../scripts/lib/github.ts";
+} from "../scripts/lib/action-age.ts";
+import { collectAllRollupContexts } from "../scripts/lib/github.ts";
+import { classifyRenovatePr as classifyPr, isRenovatePr } from "../scripts/lib/sources/renovate.ts";
 import {
   formatHoldMarker,
   initRun,

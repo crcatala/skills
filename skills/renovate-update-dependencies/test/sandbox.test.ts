@@ -7,7 +7,8 @@ import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { NO_HOST_ENV } from "./host-env.ts";
 import { createDefaultConfig, loadConfig } from "../scripts/lib/config.ts";
-import { configUsesBoat, hostTag, parseSandboxName, reapCandidates, sandboxName, sandboxUsage, stateRootOf } from "../scripts/lib/sandbox.ts";
+import { configUsesRemoteExecution } from "../scripts/lib/executors/index.ts";
+import { hostTag, parseSandboxName, reapCandidates, sandboxName, sandboxUsage, stateRootOf } from "../scripts/lib/sandbox.ts";
 import { initRun, readEvents, readPrState, sandboxCommandLabel, upsertPrState } from "../scripts/lib/state.ts";
 import { buildPrViewExtras } from "../scripts/lib/run-view.ts";
 import { remoteCwd } from "../scripts/commands/sandbox.ts";
@@ -266,25 +267,25 @@ describe("sandbox accounting and scope", () => {
     assert.throws(() => remoteCwd("/etc"), /absolute/);
   });
 
-  test("a run needs boat only for its own repos", () => {
+  test("a run needs remote execution only for its own repos", () => {
     const cfg = createDefaultConfig();
     cfg.repos = { "acme/boaty": { execution: { backend: "boat" } } } as typeof cfg.repos;
-    assert.equal(configUsesBoat(cfg, ["acme/app"]), false);
-    assert.equal(configUsesBoat(cfg, ["acme/app", "acme/boaty"]), true);
-    assert.equal(configUsesBoat(cfg), true);
+    assert.equal(configUsesRemoteExecution(cfg, ["acme/app"]), false);
+    assert.equal(configUsesRemoteExecution(cfg, ["acme/app", "acme/boaty"]), true);
+    assert.equal(configUsesRemoteExecution(cfg), true);
     cfg.execution.backend = "boat";
     cfg.repos = { "acme/app": { execution: { backend: "local" } } } as typeof cfg.repos;
-    assert.equal(configUsesBoat(cfg, ["acme/app"]), false);
+    assert.equal(configUsesRemoteExecution(cfg, ["acme/app"]), false);
   });
 });
 
 describe("verifier isolation with remote execution", () => {
-  test("a boat PR's verifier runs guarded (it needs the network), or refuses under required", async () => {
+  test("a remote-execution PR's verifier runs guarded (it needs the network), or refuses under required", async () => {
     const spec = { harness: "codex", model: "m" } as unknown as HarnessSpec;
     assert.deepEqual(await resolveVerifierIsolation(spec, "if-available", {}, { remoteExecution: true }), { isolation: "guarded" });
     const required = await resolveVerifierIsolation(spec, "required", {}, { remoteExecution: true });
     assert.ok("error" in required);
-    assert.match(required.error, /boat\.dev sandbox, which a network-less OS sandbox cannot reach/);
+    assert.match(required.error, /remote sandbox, which a network-less OS sandbox cannot reach/);
   });
 });
 

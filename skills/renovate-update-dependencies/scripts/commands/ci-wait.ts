@@ -9,12 +9,17 @@ import { loadConfig } from "../lib/config.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
 import { detectRepoFromCwd, repoRootForTarget } from "../lib/git.ts";
 import {
-  failingArtifactGates,
   fetchFailingLogTails,
   fetchPrLiveStatus,
   missingRequiredChecks,
   type PrLiveStatus,
 } from "../lib/github.ts";
+import {
+  defaultPrSources,
+  failingArtifactGates,
+  findPendingCooldownGate,
+  type PrSource,
+} from "../lib/sources/index.ts";
 import { readPrState, upsertPrState } from "../lib/state.ts";
 import {
   TERMINAL_PR_PHASES,
@@ -45,6 +50,7 @@ export interface CiWaitOptions {
   pushReplacedSha?: string;
   /** How long to wait for GitHub to show the pushed head (default 60). */
   pushLagSeconds?: number;
+  sources?: readonly PrSource[];
   runner?: CommandRunner;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -78,6 +84,7 @@ const defaultSleep = (ms: number): Promise<void> =>
 
 export async function runCiWait(options: CiWaitOptions): Promise<CiWaitResult> {
   const runner = options.runner ?? defaultCommandRunner;
+  const sources = options.sources ?? defaultPrSources();
   const sleep = options.sleep ?? defaultSleep;
   const now = options.now ?? (() => Date.now());
   const graceMs = (options.graceSeconds ?? 20) * 1000;
@@ -103,6 +110,7 @@ export async function runCiWait(options: CiWaitOptions): Promise<CiWaitResult> {
     try {
       live = await fetchPrLiveStatus(options.repo, options.prNumber, {
         baselineFailingChecks: options.baselineFailingChecks,
+        sources,
         runner,
       });
       fetchErrors = 0;
@@ -158,14 +166,8 @@ export async function runCiWait(options: CiWaitOptions): Promise<CiWaitResult> {
       };
     }
 
-    const stabilityGate = live.renovateGates.find(
-      (g) => g.name.toLowerCase() === "renovate/stability-days",
-    );
-    if (
-      respectStabilityDays &&
-      stabilityGate &&
-      (stabilityGate.state === "pending" || stabilityGate.state === "fail")
-    ) {
+    const cooldownGate = findPendingCooldownGate(live.renovateGates, sources);
+    if (respectStabilityDays && cooldownGate) {
       return {
         status: "cooldown-pending",
         repo: options.repo,
@@ -185,8 +187,8 @@ export async function runCiWait(options: CiWaitOptions): Promise<CiWaitResult> {
 
     const effectiveFailingChecks = [
       ...live.checks.filter((c) => c.state === "fail" && !c.isBaselineFailure),
-      // A failed `renovate/artifacts` gate means the lockfile update is broken.
-      ...failingArtifactGates(live.renovateGates),
+      // A failed artifact gate means the lockfile/artifact update is broken.
+      ...failingArtifactGates(live.renovateGates, sources),
     ];
     const effectivePendingChecks = live.checks.filter((c) => c.state === "pending");
     const missing = missingRequiredChecks(live.branchProtection, live.checks);
@@ -320,8 +322,10 @@ export function describeCiWait(result: CiWaitResult): string {
     }
     case "sha-mismatch":
       return `Head moved during the CI wait: expected ${sha}, found ${result.observedHeadSha.slice(0, 7)}`;
-    case "cooldown-pending":
-      return `CI pending on ${sha}: renovate/stability-days has not passed yet`;
+    case "cooldown-pending": {
+      const gateName = findPendingCooldownGate(result.renovateGates)?.name ?? "cooldown gate";
+      return `CI pending on ${sha}: ${gateName} has not passed yet`;
+    }
     case "closed":
       return "PR was closed or merged during the CI wait";
   }
