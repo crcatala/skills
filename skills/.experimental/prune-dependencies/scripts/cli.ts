@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   getBoolFlag,
   getListFlag,
@@ -19,16 +20,25 @@ import {
 } from "./lib/config.ts";
 import { detectRepoFromCwd, repoRootForTarget } from "./lib/git.ts";
 import { detectHostAgent } from "./lib/host.ts";
+import { launchDetachedWebMonitor } from "./lib/monitor/web.ts";
 import { preflightRunAgents } from "./lib/preflight.ts";
 import { formatSkillBuild, tryComputeSkillBuild } from "./lib/skill-build.ts";
-import { initRun, loadAuditCandidates } from "./lib/state.ts";
+import { initRun, loadAuditCandidates, upsertCandidateState, upsertRepoState } from "./lib/state.ts";
 import type { PruneMode } from "./lib/types.ts";
 import { cliDiscover } from "./commands/discover.ts";
 import { cliEmit } from "./commands/emit.ts";
 import { cliFinalize } from "./commands/finalize.ts";
+import { cliMonitor } from "./commands/monitor.ts";
+import { cliReport } from "./commands/report.ts";
 import { cliSpawn } from "./commands/spawn.ts";
 import { buildRunSummary, formatRunSummary } from "./commands/summary.ts";
 import { cliWorkspace } from "./commands/workspace.ts";
+
+const CLI_SCRIPT_PATH = fileURLToPath(import.meta.url);
+
+function shellQuote(arg: string): string {
+  return /^[A-Za-z0-9_./:@=-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, "'\\''")}'`;
+}
 
 function printRootHelp(): void {
   console.log(
@@ -44,6 +54,8 @@ function printRootHelp(): void {
       "  workspace   Manage bare-mirror cache, audit/worker/verifier worktrees, diff-scope, push gate, cleanup",
       "  spawn       Preflight (`--check [--probe]`) or run worker/verifier with guarded isolation",
       "  emit        Update per-repo/per-candidate state.json, events.ndjson, and native verifier verdicts",
+      "  report      Render inverted-pyramid report.md and self-contained offline report.html (optional --finalize)",
+      "  monitor     Watch a live run or browse past runs in ANSI TUI or localhost SSE web dashboard (--web, --demo)",
       "  finalize    Release per-repo leases, sweep leftover worktree processes, mark run finished",
       "  version     Print this copy's build id (content hash) to detect stale installs",
       "",
@@ -134,6 +146,7 @@ async function cliInitRun(argv: string[]): Promise<void> {
       "dry-run",
       "all",
       "here",
+      "auto-launch",
       "skip-preflight",
       "fresh-preflight",
       "help",
@@ -163,7 +176,7 @@ async function cliInitRun(argv: string[]): Promise<void> {
         "                       [--repo <o/r> | --repos <a,b> | --owner <owner> | --all | --here]",
         "                       [--from-audit <auditRunId>] [--worker <spec>] [--verifier <spec>]",
         "                       [--parallel N] [--max-candidates N] [--ledger-dir PATH]",
-        "                       [--set <key=value> ...] [--config <path>] [--state-root <path>]",
+        "                       [--set <key=value> ...] [--config <path>] [--state-root <path>] [--no-auto-launch]",
         "                       [--skip-preflight | --fresh-preflight] [--host-model <id>] [--host-effort <lvl>]",
       ].join("\n"),
     );
@@ -203,9 +216,11 @@ async function cliInitRun(argv: string[]): Promise<void> {
   const globalPath = configPath ?? getConfigPath();
   const configSnapshot = existsSync(globalPath) ? readJsonFile(globalPath) : {};
 
-  const stateRoot = getStringFlag(flags, "state-root") ?? getStateRoot();
+  const explicitStateRoot = getStringFlag(flags, "state-root");
+  const stateRoot = explicitStateRoot ?? getStateRoot();
   const fromAuditRunId = getStringFlag(flags, "from-audit");
   let auditCandidates: ReturnType<typeof loadAuditCandidates>["candidates"] | undefined;
+  let auditRepoStates: ReturnType<typeof loadAuditCandidates>["repoStates"] | undefined;
   let excludedFromAudit: string[] = [];
   if (fromAuditRunId) {
     const loaded = loadAuditCandidates(stateRoot, fromAuditRunId);
@@ -214,6 +229,13 @@ async function cliInitRun(argv: string[]): Promise<void> {
     auditCandidates = loaded.candidates.filter((entry) => {
       if (excludeSet.has(entry.repo.toLowerCase())) {
         excludedRepos.add(entry.repo);
+        return false;
+      }
+      return true;
+    });
+    auditRepoStates = loaded.repoStates.filter((rs) => {
+      if (excludeSet.has(rs.repo.toLowerCase())) {
+        excludedRepos.add(rs.repo);
         return false;
       }
       return true;
@@ -290,6 +312,68 @@ async function cliInitRun(argv: string[]): Promise<void> {
     skill: tryComputeSkillBuild(),
   });
 
+  if (auditRepoStates && auditRepoStates.length > 0) {
+    for (const rs of auditRepoStates) {
+      upsertRepoState(runDir, rs.repo, rs);
+      for (const item of rs.shortlist ?? []) {
+        if (!item?.slug && !item?.packageName) continue;
+        try {
+          upsertCandidateState(runDir, rs.repo, item.slug || item.packageName, {
+            packageName: item.packageName,
+            ecosystem: item.ecosystem,
+            verdict: item.verdict,
+            phase: "shortlisted",
+            reason: item.reason,
+          });
+        } catch {
+          // Skip invalid slug from legacy audit state.
+        }
+      }
+    }
+  }
+
+  const stateRootArg = explicitStateRoot
+    ? ` --state-root ${shellQuote(explicitStateRoot)}`
+    : "";
+  const tuiCommand = `node ${shellQuote(CLI_SCRIPT_PATH)} monitor --run ${shellQuote(meta.runId)}${stateRootArg}`;
+  const webCommand = `node ${shellQuote(CLI_SCRIPT_PATH)} monitor --web --run ${shellQuote(meta.runId)}${stateRootArg}`;
+  const stopCommand = `node ${shellQuote(CLI_SCRIPT_PATH)} monitor --stop${stateRootArg}`;
+
+  const monitorInfo: {
+    autoLaunch: string;
+    tuiCommand: string;
+    webCommand: string;
+    stopCommand?: string;
+    launched?: {
+      url: string;
+      baseUrl: string;
+      port: number;
+      pid: number;
+      readyFile: string;
+      reused?: boolean;
+    };
+    launchError?: string;
+  } = {
+    autoLaunch: cfg.monitor.auto_launch,
+    tuiCommand,
+    webCommand,
+  };
+
+  if (cfg.monitor.auto_launch === "web" && getBoolFlag(flags, "auto-launch") !== false) {
+    const launchRes = await launchDetachedWebMonitor({
+      runId: meta.runId,
+      runDir,
+      stateRoot,
+      port: cfg.monitor.web_port,
+      configPath,
+    });
+    if (launchRes.launched) {
+      monitorInfo.launched = launchRes.launched;
+      monitorInfo.stopCommand = stopCommand;
+    }
+    if (launchRes.launchError) monitorInfo.launchError = launchRes.launchError;
+  }
+
   const showUser = [
     `Run ${meta.runId} (${meta.mode}) started. Results: ${runDir}`,
     ...(meta.skill ? [`Skill ${formatSkillBuild(meta.skill)}`] : []),
@@ -301,6 +385,16 @@ async function cliInitRun(argv: string[]): Promise<void> {
               : ""),
         ]
       : []),
+    ...(monitorInfo.launched
+      ? [
+          `Monitor (Web): ${monitorInfo.launched.url} (stop: ${stopCommand})`,
+          `Monitor (TUI): ${tuiCommand}`,
+        ]
+      : [
+          `Monitor (TUI): ${tuiCommand}`,
+          `Monitor (Web): ${webCommand}`,
+        ]),
+    ...(monitorInfo.launchError ? [`Monitor auto-launch warning: ${monitorInfo.launchError}`] : []),
   ].join("\n");
 
   console.log(
@@ -309,6 +403,7 @@ async function cliInitRun(argv: string[]): Promise<void> {
         runId: meta.runId,
         runDir,
         showUser,
+        monitor: monitorInfo,
         ...(auditCandidates ? { auditCandidates } : {}),
         ...(excludedFromAudit.length > 0 ? { excludedFromAudit } : {}),
         meta,
@@ -369,6 +464,12 @@ async function main(): Promise<void> {
       return;
     case "emit":
       await cliEmit(rest);
+      return;
+    case "report":
+      await cliReport(rest);
+      return;
+    case "monitor":
+      await cliMonitor(rest);
       return;
     case "finalize":
       await cliFinalize(rest);

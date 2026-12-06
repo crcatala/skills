@@ -111,4 +111,26 @@ describe("prune-dependencies architecture and layering boundaries", () => {
       assert.ok(existsSync(join(SKILL_ROOT, ref)), `Missing referenced doc: ${ref}`);
     }
   });
+
+  test("lib/demo-fixture.ts is only imported lazily via dynamic import()", () => {
+    const staticImporters: string[] = [];
+    for (const file of files) {
+      if (file === "lib/demo-fixture.ts") continue;
+      const src = readFileSync(join(SCRIPTS_ROOT, file), "utf8");
+      const staticPatterns = [
+        /\bfrom\s+["'][^"']*demo-fixture\.ts["']/,
+        /(?:^|[;\n])\s*import\s+["'][^"']*demo-fixture\.ts["']/,
+      ];
+      if (staticPatterns.some((re) => re.test(src))) {
+        staticImporters.push(file);
+      }
+    }
+    assert.deepEqual(staticImporters, []);
+  });
+
+  test("draft-PR-only guardrail: no safe-merge command exists", () => {
+    assert.equal(existsSync(join(SCRIPTS_ROOT, "commands", "safe-merge.ts")), false);
+    const cliSrc = readFileSync(join(SCRIPTS_ROOT, "cli.ts"), "utf8");
+    assert.doesNotMatch(cliSrc, /\bsafe-merge\b/);
+  });
 });

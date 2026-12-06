@@ -68,6 +68,16 @@ export const VALID_CANDIDATE_PHASES: ReadonlySet<CandidatePhase> = new Set([
   "failed",
 ]);
 
+export const TERMINAL_CANDIDATE_PHASES: ReadonlySet<CandidatePhase> = new Set([
+  "draft-pr-opened",
+  "dry-run-verified",
+  "not-pursued",
+  "unverified",
+  "failed",
+]);
+
+export type MonitorAutoLaunch = "none" | "web";
+
 export type VerifierVerdict = "APPROVE" | "REQUEST_CHANGES" | "REJECT";
 
 export type VerifierIsolation = "guarded" | "none";
@@ -135,6 +145,7 @@ export interface AgentsConfig {
 export interface MonitorConfig {
   keep_runs: number;
   web_port: number;
+  auto_launch: MonitorAutoLaunch;
 }
 
 export interface RepoOverrideConfig {
@@ -163,6 +174,57 @@ export interface RunHostRecord {
   effort?: string;
   sessionId?: string;
   sessionFile?: string;
+  modelSource?: "env" | "session" | "declared";
+  effortSource?: "env" | "session" | "declared";
+}
+
+export interface TokenTotals {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  reasoning: number;
+  total: number;
+}
+
+export interface AgentSessionStats {
+  source:
+    | "claude"
+    | "claude-result"
+    | "codex"
+    | "codex-events"
+    | "pi"
+    | "antigravity"
+    | "mixed";
+  sessions: number;
+  assistantMessages: number;
+  toolCalls: number;
+  tokens: TokenTotals;
+  models: string[];
+  subagents?: number;
+  costUsd?: number;
+  durationMs?: number;
+  partial?: string;
+}
+
+export interface AgentUsageRecord {
+  spawns: number;
+  measured: number;
+  stats?: AgentSessionStats;
+  gaps?: string[];
+  harnesses?: string[];
+}
+
+export interface RunUsageRecord {
+  computedAt: string;
+  host?: {
+    name: string;
+    stats?: AgentSessionStats;
+    unavailable?: string;
+  };
+  nativeWorkers?: Record<string, AgentUsageRecord>;
+  uncreditedSubagents?: number;
+  spawns?: Partial<Record<SpawnRole, AgentUsageRecord>>;
 }
 
 export interface RunAgentRecord {
@@ -204,6 +266,7 @@ export interface RunMeta {
   agents?: Partial<Record<SpawnRole, RunAgentRecord>>;
   skill?: SkillBuild;
   leftovers?: RunLeftoversRecord;
+  usage?: RunUsageRecord;
 }
 
 export interface ExistingPrunePr {
@@ -259,6 +322,43 @@ export interface AuditCandidateSummary {
   runtimeClosureDelta?: number;
 }
 
+export interface OsvUpgradeAlert {
+  packageName: string;
+  version?: string;
+  ecosystem?: string;
+  advisories: string[];
+  fixedVersion?: string;
+  handoffTo?: string;
+  summary?: string;
+}
+
+export interface LedgerRecheckItem {
+  packageName: string;
+  ecosystem?: string;
+  verdict?: PruneVerdict;
+  sourceVersion?: string;
+  decidedAt?: string;
+  advisories?: string[];
+  ledgerPath?: string;
+  note: string;
+}
+
+export interface PreviouslyDecidedItem {
+  packageName: string;
+  ecosystem?: string;
+  verdict: string;
+  decidedAt?: string;
+  revisitTriggered?: boolean;
+  note?: string;
+}
+
+export interface KeptDependencyItem {
+  packageName: string;
+  ecosystem?: string;
+  verdict: "keep" | "keep-core";
+  reason: string;
+}
+
 export interface RepoStateRecord {
   repo: string;
   phase: RepoAuditPhase;
@@ -269,7 +369,14 @@ export interface RepoStateRecord {
   candidatesCount?: number;
   shortlist?: AuditCandidateSummary[];
   osvUpgradeAlerts?: number;
+  osvUpgrades?: OsvUpgradeAlert[];
   ledgerRecheckHits?: number;
+  ledgerRechecks?: LedgerRecheckItem[];
+  previouslyDecided?: PreviouslyDecidedItem[];
+  keptDeps?: KeptDependencyItem[];
+  suggestedGuardrails?: string[];
+  stacks?: string[];
+  methodNotes?: string;
   existingPrunePrs?: ExistingPrunePr[];
   busyReason?: string;
   error?: string;
@@ -345,6 +452,11 @@ export interface CandidateStateRecord {
   metricDelta?: string;
   proofPaths?: string[];
   reason?: string;
+  message?: string;
+  harness?: string;
+  model?: string;
+  effort?: string;
+  usage?: Partial<Record<SpawnRole, AgentUsageRecord>>;
   reviewFixRounds?: number;
   updatedAt: string;
 }

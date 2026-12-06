@@ -404,3 +404,21 @@ export function redactSecrets(text: string): string {
   for (const [re, replacement] of SECRET_RULES) out = out.replace(re, replacement);
   return out;
 }
+
+/**
+ * Recursively redacts secrets across JSON-compatible structured objects
+ * (verifier findings, candidate state, events, audit alerts) before exporting
+ * to live dashboard snapshots or offline HTML reports.
+ */
+export function redactObjectSecrets<T>(value: T): T {
+  if (typeof value === "string") return redactSecrets(value) as T;
+  if (Array.isArray(value)) return value.map((item) => redactObjectSecrets(item)) as T;
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = redactObjectSecrets(v);
+    }
+    return out as T;
+  }
+  return value;
+}
