@@ -27,9 +27,13 @@
 3. `repos["owner/repo"]` entry in global `config.json`.
 4. Repo-local `.prune-dependencies.json` — **tighten-only** (may add to
    `forbid_paths`, lower `max_candidates`/`max_review_rounds`, or enforce
-   `ignore_scripts: true`; cannot disable `ignore_scripts`).
-5. Per-run `--set key=value` overrides (recorded in `run.json`; tighten-only for
-   safety gates).
+   `ignore_scripts: true`; cannot disable `ignore_scripts` and cannot override
+   `ledger_dir`, which controls the `--ledger-only` verifier bypass).
+5. Per-run `--set key=value` overrides (recorded in `run.json` alongside
+   `init-run` CLI flags `--worker`, `--verifier`, `--parallel`,
+   `--max-candidates`, `--ledger-dir`). `--set` blocks loosening
+   `policy.ignore_scripts` and rejects `verifier=self`; mode, parallelism, and
+   other non-safety keys may be overridden per run.
 6. Direct CLI flags (`--audit-only`, `--dry-run`, `--mode`, `--worker`, `--verifier`,
    `--parallel`, `--max-candidates`, `--ledger-dir`).
 
@@ -73,9 +77,14 @@ tests. `cli.ts spawn --role verifier` enforces three harness-independent guards:
 
 1. **No GitHub write credentials:** strips `GH_TOKEN`/`GITHUB_TOKEN`/registry
    secrets, isolates `GH_CONFIG_DIR` to an empty temp dir, disables global/system
-   git config, and sets `GIT_SSH_COMMAND=false`.
+   git config, and sets `GIT_SSH_COMMAND=false` (applied to external workers too,
+   since the orchestrator owns all GitHub writes).
 2. **Pre/post tamper snapshots:** hashes the **worker's** worktree (`HEAD`,
    tracked/untracked tree, index), git config/hooks/excludes on both git-dir and
    common-dir, and `candidates/<candKey>/proof/`. Any mutation discards the verdict.
-3. **Exact SHA & verdict contract:** requires a unique `VERDICT: APPROVE | REQUEST_CHANGES | REJECT`
-   and exact 40-char `HEAD_SHA` matching `--head-sha` before persisting `verifier.json`.
+3. **Exact SHA & verdict contract:** verifies worker and verify worktrees sit at
+   `--head-sha` before launch, clears any stale output file, and requires a unique
+   `VERDICT: APPROVE | REQUEST_CHANGES | REJECT` plus an explicit 40-char `HEAD_SHA`
+   matching `--head-sha` before persisting `verifier.json`. Native subagent
+   verifiers persisted via `emit --verifier-file` enforce the same `VERDICT`/`HEAD_SHA`
+   contract and record `isolation: "none"`.

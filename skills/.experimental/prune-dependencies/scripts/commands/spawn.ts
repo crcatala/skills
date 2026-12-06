@@ -8,6 +8,7 @@ import {
   UsageError,
 } from "../lib/args.ts";
 import { loadConfig } from "../lib/config.ts";
+import { defaultCommandRunner } from "../lib/exec.ts";
 import { detectRepoFromCwd, repoRootForTarget } from "../lib/git.ts";
 import {
   harnessSpecFromRoleConfig,
@@ -129,7 +130,6 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
     configPath: options.configPath,
     runDir: options.runDir,
     repo: options.repo,
-    repoRoot: options.worktreeDir,
     env,
   });
 
@@ -169,16 +169,72 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
 
   let beforeSnapshot: VerifierInputsSnapshot | undefined;
   if (options.role === "verifier") {
+    if (!isFullCommitSha(options.headSha)) {
+      return {
+        ok: false,
+        role: "verifier",
+        harness: spec.harness,
+        model: spec.model,
+        effort: spec.effort,
+        exitCode: 2,
+        timedOut: false,
+        durationMs: 0,
+        logFile,
+        outputFile,
+        error: "Verifier spawn requires a valid 40-char --head-sha.",
+      };
+    }
     beforeSnapshot = await snapshotVerifierInputs(options.worktreeDir, proofDir, [
       logFile,
       ...(outputFile ? [outputFile] : []),
     ]);
+    if (beforeSnapshot.head.toLowerCase() !== options.headSha.toLowerCase()) {
+      return {
+        ok: false,
+        role: "verifier",
+        harness: spec.harness,
+        model: spec.model,
+        effort: spec.effort,
+        exitCode: 1,
+        timedOut: false,
+        durationMs: 0,
+        logFile,
+        outputFile,
+        error: `Worker worktree HEAD (${beforeSnapshot.head}) does not match --head-sha (${options.headSha})`,
+      };
+    }
+    if (options.verifyWorktreeDir) {
+      const verifyHeadRes = await defaultCommandRunner("git", ["rev-parse", "HEAD"], {
+        cwd: options.verifyWorktreeDir,
+      });
+      const verifyHead = verifyHeadRes.exitCode === 0 ? verifyHeadRes.stdout.trim() : "";
+      if (verifyHead.toLowerCase() !== options.headSha.toLowerCase()) {
+        return {
+          ok: false,
+          role: "verifier",
+          harness: spec.harness,
+          model: spec.model,
+          effort: spec.effort,
+          exitCode: 1,
+          timedOut: false,
+          durationMs: 0,
+          logFile,
+          outputFile,
+          error: `Verify worktree HEAD (${verifyHead || "unknown"}) does not match --head-sha (${options.headSha})`,
+        };
+      }
+    }
   }
 
   const execCwd =
     options.role === "verifier" && options.verifyWorktreeDir
       ? options.verifyWorktreeDir
       : options.worktreeDir;
+
+  // Workers and verifiers never push or create PRs directly (the orchestrator
+  // owns all GitHub writes), and CLI flags may tighten ignoreScripts but never
+  // loosen `policy.ignore_scripts: true`.
+  const effectiveIgnoreScripts = cfg.policy.ignore_scripts || (options.ignoreScripts ?? true);
 
   const res = await invokeHarness({
     spec,
@@ -187,8 +243,8 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
     logFile,
     outputFile,
     timeoutMs: timeoutMinutes * 60 * 1000,
-    ignoreScripts: options.ignoreScripts ?? cfg.policy.ignore_scripts,
-    lockWrites: options.role === "verifier",
+    ignoreScripts: effectiveIgnoreScripts,
+    lockWrites: true,
     env,
     checkTimeoutMs: options.checkTimeoutMs,
   });
@@ -283,8 +339,7 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
     };
   }
 
-  const effectiveSha = parsed.headSha ?? options.headSha;
-  if (!isFullCommitSha(effectiveSha)) {
+  if (!isFullCommitSha(parsed.headSha)) {
     return {
       ok: false,
       role: "verifier",
@@ -297,10 +352,10 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
       sessionId: res.sessionId,
       logFile: res.logFile,
       outputFile: res.outputFile,
-      error: "Verifier output did not provide a valid 40-char HEAD_SHA",
+      error: "Verifier output is missing a valid 40-char HEAD_SHA line (treated as REJECT).",
     };
   }
-  if (options.headSha && parsed.headSha && parsed.headSha.toLowerCase() !== options.headSha.toLowerCase()) {
+  if (options.headSha && parsed.headSha.toLowerCase() !== options.headSha.toLowerCase()) {
     return {
       ok: false,
       role: "verifier",
@@ -316,6 +371,7 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
       error: `Verifier HEAD_SHA (${parsed.headSha}) does not match expected HEAD (${options.headSha})`,
     };
   }
+  const effectiveSha = parsed.headSha.toLowerCase();
 
   if (outputFile && !existsSync(outputFile)) {
     writeFileSync(outputFile, res.outputText, "utf8");

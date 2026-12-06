@@ -87,9 +87,8 @@ async function runOfflineChecks(
   cliPath: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
-): Promise<{ problems: string[]; suspects: string[]; notes: string[]; authFingerprint: string }> {
+): Promise<{ problems: string[]; notes: string[]; authFingerprint: string }> {
   const problems: string[] = [];
-  const suspects: string[] = [];
   const notes: string[] = [];
   const scrubbed = buildScrubbedEnv(env, { mode: "harness" });
 
@@ -104,7 +103,7 @@ async function runOfflineChecks(
       secretTag(env.CLAUDE_CODE_OAUTH_TOKEN),
       env.ANTHROPIC_BASE_URL ?? "",
     ]);
-    return { problems, suspects, notes, authFingerprint };
+    return { problems, notes, authFingerprint };
   }
 
   if (spec.harness === "pi") {
@@ -118,7 +117,7 @@ async function runOfflineChecks(
       secretTag(env.ANTHROPIC_API_KEY),
       secretTag(env.OPENAI_API_KEY),
     ]);
-    return { problems, suspects, notes, authFingerprint };
+    return { problems, notes, authFingerprint };
   }
 
   if (spec.harness === "codex") {
@@ -137,12 +136,11 @@ async function runOfflineChecks(
       secretTag(env.CODEX_API_KEY),
       combined.slice(0, 120),
     ]);
-    return { problems, suspects, notes, authFingerprint };
+    return { problems, notes, authFingerprint };
   }
 
   return {
     problems,
-    suspects,
     notes,
     authFingerprint: fingerprint([spec.harness, secretTag(env.GEMINI_API_KEY)]),
   };
@@ -213,7 +211,7 @@ export async function checkAgentSpec(
     offline.authFingerprint,
   ]);
 
-  if (live === "cached" && offline.suspects.length === 0) {
+  if (live === "cached") {
     const cached = readProbeCache(cPath)[key];
     if (cached && now - Date.parse(cached.probedAt) < PROBE_CACHE_TTL_MS) {
       return {

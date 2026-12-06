@@ -132,6 +132,7 @@ async function cliInitRun(argv: string[]): Promise<void> {
     booleanFlags: [
       "audit-only",
       "dry-run",
+      "all",
       "here",
       "skip-preflight",
       "fresh-preflight",
@@ -159,7 +160,7 @@ async function cliInitRun(argv: string[]): Promise<void> {
     console.log(
       [
         "Usage: cli.ts init-run [--audit-only | --dry-run | --mode <audit-only|dry-run|draft-pr>]",
-        "                       [--repo <o/r> | --repos <a,b> | --owner <owner> | --here]",
+        "                       [--repo <o/r> | --repos <a,b> | --owner <owner> | --all | --here]",
         "                       [--from-audit <auditRunId>] [--worker <spec>] [--verifier <spec>]",
         "                       [--parallel N] [--max-candidates N] [--ledger-dir PATH]",
         "                       [--set <key=value> ...] [--config <path>] [--state-root <path>]",
@@ -180,26 +181,23 @@ async function cliInitRun(argv: string[]): Promise<void> {
   const configOverrides = parseConfigOverrides(getMultiFlag(flags, "set"));
   const workerFlag = getStringFlag(flags, "worker");
   const verifierFlag = getStringFlag(flags, "verifier");
+  const parallelFlag = getNumberFlag(flags, "parallel");
+  const maxCandidatesFlag = getNumberFlag(flags, "max-candidates");
+  const ledgerDirFlag = getStringFlag(flags, "ledger-dir");
   if (workerFlag) configOverrides["agents.roles.worker"] = workerFlag;
   if (verifierFlag) configOverrides["agents.roles.verifier"] = verifierFlag;
+  if (parallelFlag !== undefined) configOverrides["orchestration.max_parallel"] = String(parallelFlag);
+  if (maxCandidatesFlag !== undefined) {
+    configOverrides["orchestration.max_candidates"] = String(maxCandidatesFlag);
+  }
+  if (ledgerDirFlag) configOverrides["policy.ledger_dir"] = ledgerDirFlag;
 
   const cfg = loadConfig({
     configPath,
     overrides: configOverrides,
     repo: getStringFlag(flags, "repo") ?? detected?.repo,
     repoRoot: detected?.repoRoot,
-    cliOverrides: {
-      ...(modeFlag ? { mode: modeFlag } : {}),
-      ...(getNumberFlag(flags, "parallel") !== undefined
-        ? { maxParallel: getNumberFlag(flags, "parallel") }
-        : {}),
-      ...(getNumberFlag(flags, "max-candidates") !== undefined
-        ? { maxCandidates: getNumberFlag(flags, "max-candidates") }
-        : {}),
-      ...(getStringFlag(flags, "ledger-dir")
-        ? { ledgerDir: getStringFlag(flags, "ledger-dir") }
-        : {}),
-    },
+    cliOverrides: modeFlag ? { mode: modeFlag } : undefined,
   });
 
   const globalPath = configPath ?? getConfigPath();
@@ -208,9 +206,26 @@ async function cliInitRun(argv: string[]): Promise<void> {
   const stateRoot = getStringFlag(flags, "state-root") ?? getStateRoot();
   const fromAuditRunId = getStringFlag(flags, "from-audit");
   let auditCandidates: ReturnType<typeof loadAuditCandidates>["candidates"] | undefined;
+  let excludedFromAudit: string[] = [];
   if (fromAuditRunId) {
     const loaded = loadAuditCandidates(stateRoot, fromAuditRunId);
-    auditCandidates = loaded.candidates;
+    const excludeSet = new Set(cfg.scope.exclude_repos.map((r) => r.toLowerCase()));
+    const excludedRepos = new Set<string>();
+    auditCandidates = loaded.candidates.filter((entry) => {
+      if (excludeSet.has(entry.repo.toLowerCase())) {
+        excludedRepos.add(entry.repo);
+        return false;
+      }
+      return true;
+    });
+    excludedFromAudit = Array.from(excludedRepos).sort();
+  }
+
+  const explicitOwner = getStringFlag(flags, "owner");
+  const effectiveOwner =
+    explicitOwner ?? (getBoolFlag(flags, "all") ? cfg.scope.default_owner : undefined);
+  if (getBoolFlag(flags, "all") && !effectiveOwner) {
+    throw new UsageError("--all requires scope.default_owner in config or an explicit --owner");
   }
 
   const repoSingle = getStringFlag(flags, "repo");
@@ -221,7 +236,8 @@ async function cliInitRun(argv: string[]): Promise<void> {
       ...(auditCandidates ? auditCandidates.map((c) => c.repo) : []),
     ]),
   );
-  const effectiveRepos = repos.length > 0 ? repos : detected ? [detected.repo] : [];
+  const effectiveRepos =
+    repos.length > 0 ? repos : effectiveOwner ? [] : detected ? [detected.repo] : [];
 
   const auditOnly = cfg.orchestration.mode === "audit-only";
   const skipLive = getBoolFlag(flags, "skip-preflight") === true;
@@ -263,7 +279,7 @@ async function cliInitRun(argv: string[]): Promise<void> {
     stateRoot,
     mode: cfg.orchestration.mode,
     repos: effectiveRepos,
-    owner: getStringFlag(flags, "owner"),
+    owner: effectiveOwner,
     here: getBoolFlag(flags, "here") === true,
     fromAuditRunId,
     configSources: cfg.config_sources,
@@ -278,7 +294,12 @@ async function cliInitRun(argv: string[]): Promise<void> {
     `Run ${meta.runId} (${meta.mode}) started. Results: ${runDir}`,
     ...(meta.skill ? [`Skill ${formatSkillBuild(meta.skill)}`] : []),
     ...(fromAuditRunId
-      ? [`Loaded ${auditCandidates?.length ?? 0} shortlisted candidate(s) from audit ${fromAuditRunId}`]
+      ? [
+          `Loaded ${auditCandidates?.length ?? 0} shortlisted candidate(s) from audit ${fromAuditRunId}` +
+            (excludedFromAudit.length > 0
+              ? ` (excluded by current config: ${excludedFromAudit.join(", ")})`
+              : ""),
+        ]
       : []),
   ].join("\n");
 
@@ -289,6 +310,7 @@ async function cliInitRun(argv: string[]): Promise<void> {
         runDir,
         showUser,
         ...(auditCandidates ? { auditCandidates } : {}),
+        ...(excludedFromAudit.length > 0 ? { excludedFromAudit } : {}),
         meta,
       },
       null,

@@ -70,7 +70,7 @@ export const VALID_CANDIDATE_PHASES: ReadonlySet<CandidatePhase> = new Set([
 
 export type VerifierVerdict = "APPROVE" | "REQUEST_CHANGES" | "REJECT";
 
-export type VerifierIsolation = "guarded";
+export type VerifierIsolation = "guarded" | "none";
 
 export interface CommandOptions {
   cwd?: string;
@@ -239,6 +239,8 @@ export interface DiscoverResult {
   repos: DiscoveredRepo[];
   skippedBusy: Array<{ repo: string; reason: string }>;
   excludedRepos: string[];
+  truncated?: boolean;
+  warnings?: string[];
 }
 
 export interface AuditCandidateSummary {

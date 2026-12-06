@@ -46,16 +46,18 @@ interface GhPrListItem {
   updatedAt?: string;
 }
 
+const OWNER_REPO_LIMIT = 200;
+
 async function listOwnerRepos(
   owner: string,
   options: { includeForks: boolean; includeArchived: boolean; runner: CommandRunner },
-): Promise<GhRepoListItem[]> {
+): Promise<{ items: GhRepoListItem[]; truncated: boolean }> {
   const args = [
     "repo",
     "list",
     owner,
     "--limit",
-    "200",
+    String(OWNER_REPO_LIMIT),
     "--json",
     "nameWithOwner,defaultBranchRef,isPrivate,isFork,isArchived,primaryLanguage",
   ];
@@ -64,16 +66,19 @@ async function listOwnerRepos(
     throw new Error(`Failed to list repos for owner "${owner}": ${res.stderr.trim()}`);
   }
   const parsed = JSON.parse(res.stdout) as GhRepoListItem[];
-  return parsed.filter((r) => {
+  const truncated = parsed.length >= OWNER_REPO_LIMIT;
+  const items = parsed.filter((r) => {
     if (!options.includeForks && r.isFork) return false;
     if (!options.includeArchived && r.isArchived) return false;
     return true;
   });
+  return { items, truncated };
 }
 
 async function fetchRepoMetadata(
   repo: string,
   runner: CommandRunner,
+  warnings: string[],
 ): Promise<GhRepoListItem> {
   assertRepoSlug(repo);
   const res = await runGhWithRetry(runner, [
@@ -84,6 +89,9 @@ async function fetchRepoMetadata(
     "nameWithOwner,defaultBranchRef,isPrivate,isFork,isArchived,primaryLanguage",
   ]);
   if (res.exitCode !== 0) {
+    warnings.push(
+      `gh repo view ${repo} failed (${res.stderr.trim() || `exit ${res.exitCode}`}); assuming default branch "main"`,
+    );
     return { nameWithOwner: repo, defaultBranchRef: { name: "main" } };
   }
   return JSON.parse(res.stdout) as GhRepoListItem;
@@ -92,6 +100,7 @@ async function fetchRepoMetadata(
 async function listExistingPrunePrs(
   repo: string,
   runner: CommandRunner,
+  warnings: string[],
 ): Promise<ExistingPrunePr[]> {
   const res = await runGhWithRetry(runner, [
     "pr",
@@ -107,7 +116,12 @@ async function listExistingPrunePrs(
     "--json",
     "number,url,title,headRefName,state,isDraft,updatedAt",
   ]);
-  if (res.exitCode !== 0) return [];
+  if (res.exitCode !== 0) {
+    warnings.push(
+      `gh pr list for ${repo} failed (${res.stderr.trim() || `exit ${res.exitCode}`}); existing prune-deps/* PRs unknown`,
+    );
+    return [];
+  }
   try {
     const items = JSON.parse(res.stdout) as GhPrListItem[];
     return items
@@ -121,7 +135,8 @@ async function listExistingPrunePrs(
         isDraft: Boolean(pr.isDraft),
         ...(pr.updatedAt ? { updatedAt: pr.updatedAt } : {}),
       }));
-  } catch {
+  } catch (err) {
+    warnings.push(`Failed to parse gh pr list JSON for ${repo}: ${(err as Error).message}`);
     return [];
   }
 }
@@ -147,21 +162,30 @@ export async function discoverRepos(options: {
   const includeArchived = options.includeArchived ?? cfg.scope.include_archived;
   const excludeSet = new Set(cfg.scope.exclude_repos.map((r) => r.toLowerCase()));
 
+  const warnings: string[] = [];
+  let truncated = false;
   let rawItems: GhRepoListItem[] = [];
   let effectiveOwner = options.owner;
 
   if (options.repos && options.repos.length > 0) {
-    rawItems = await Promise.all(options.repos.map((r) => fetchRepoMetadata(r, runner)));
+    rawItems = await Promise.all(options.repos.map((r) => fetchRepoMetadata(r, runner, warnings)));
   } else if (options.owner || options.all) {
     effectiveOwner = options.owner ?? cfg.scope.default_owner;
     if (!effectiveOwner) {
       throw new UsageError("--all requires scope.default_owner in config or an explicit --owner");
     }
-    rawItems = await listOwnerRepos(effectiveOwner, {
+    const listed = await listOwnerRepos(effectiveOwner, {
       includeForks,
       includeArchived,
       runner,
     });
+    rawItems = listed.items;
+    truncated = listed.truncated;
+    if (truncated) {
+      warnings.push(
+        `gh repo list hit the ${OWNER_REPO_LIMIT}-repo limit for "${effectiveOwner}"; fleet discovery may be incomplete.`,
+      );
+    }
   } else {
     const detected = await detectRepoFromCwd(options.cwd ?? process.cwd(), runner);
     if (!detected) {
@@ -169,7 +193,7 @@ export async function discoverRepos(options: {
         "Could not detect GitHub repository from cwd; pass --repo, --repos, --owner, or --all",
       );
     }
-    rawItems = [await fetchRepoMetadata(detected.repo, runner)];
+    rawItems = [await fetchRepoMetadata(detected.repo, runner, warnings)];
   }
 
   const excludedRepos: string[] = [];
@@ -207,7 +231,7 @@ export async function discoverRepos(options: {
 
     const existingPrunePrs = options.skipPrLookup
       ? []
-      : await listExistingPrunePrs(repo, runner);
+      : await listExistingPrunePrs(repo, runner, warnings);
 
     const discovered: DiscoveredRepo = {
       repo,
@@ -241,6 +265,8 @@ export async function discoverRepos(options: {
     repos,
     skippedBusy,
     excludedRepos,
+    ...(truncated ? { truncated: true } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 
   writeDiscoveryResult(options.runDir, result);

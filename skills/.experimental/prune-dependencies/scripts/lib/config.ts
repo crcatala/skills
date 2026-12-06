@@ -355,9 +355,13 @@ function parseRepoOverride(raw: Record<string, unknown>): RepoOverrideConfig {
   return out;
 }
 
-/** Repo-local `.prune-dependencies.json` can only tighten safety gates. */
+/**
+ * Repo-local `.prune-dependencies.json` can only tighten safety gates.
+ * Note: `ledger_dir` is intentionally ignored here so a judged worktree cannot
+ * redefine `ledger_dir` (e.g. to `src`) and bypass the Blind Verifier via
+ * `--ledger-only`.
+ */
 function applyTightenOnlyRepoLocal(cfg: PruneConfig, local: RepoOverrideConfig): void {
-  if (local.ledger_dir) cfg.policy.ledger_dir = local.ledger_dir;
   if (local.forbid_paths?.length) {
     cfg.policy.forbid_paths = Array.from(
       new Set([...cfg.policy.forbid_paths, ...local.forbid_paths]),
@@ -378,7 +382,11 @@ function applyTightenOnlyRepoLocal(cfg: PruneConfig, local: RepoOverrideConfig):
   }
 }
 
-/** Per-run `--set` overrides can tighten safety settings, never loosen them. */
+/**
+ * Per-run `--set` overrides apply to this run only. Safety invariants
+ * (`policy.ignore_scripts` and `verifier=self`) cannot be loosened via `--set`;
+ * mode, parallelism, and non-safety settings may be set freely per run.
+ */
 function applySetOverrides(cfg: PruneConfig, overrides: Record<string, string>): void {
   for (const [key, value] of Object.entries(overrides)) {
     switch (key) {

@@ -1,8 +1,12 @@
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import { getBoolFlag, getStringFlag, parseArgs, UsageError } from "../lib/args.ts";
 import { getCacheRoot, loadConfig } from "../lib/config.ts";
+import { defaultCommandRunner } from "../lib/exec.ts";
 import {
   cleanupWorktree,
   inspectDiffScope,
+  parseGitHubRepoSlug,
   prepareAuditWorktree,
   prepareCandidateWorktree,
   prepareVerifyWorktree,
@@ -14,11 +18,20 @@ import {
   appendEvent,
   candidateSlug,
   readCandidateState,
+  readRepoState,
   readRunMeta,
   readVerifierRecord,
   upsertCandidateState,
   upsertRepoState,
 } from "../lib/state.ts";
+
+function canonicalDir(dir: string): string {
+  try {
+    return realpathSync(dir);
+  } catch {
+    return resolve(dir);
+  }
+}
 
 function printHelp(): void {
   console.log(
@@ -59,13 +72,14 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
       const runId = getStringFlag(flags, "run-id");
       if (!repo || !runId) throw new UsageError("--repo and --run-id are required");
       const cacheRoot = getStringFlag(flags, "cache-root") ?? getCacheRoot();
+      const runDir = getStringFlag(flags, "run-dir");
+      const discoveredBranch = runDir ? readRepoState(runDir, repo)?.defaultBranch : undefined;
       const res = await prepareAuditWorktree(repo, {
         cacheRoot,
         runId,
-        baseRef: getStringFlag(flags, "base-ref"),
+        baseRef: getStringFlag(flags, "base-ref") ?? discoveredBranch,
         remoteUrl: getStringFlag(flags, "remote-url"),
       });
-      const runDir = getStringFlag(flags, "run-dir");
       if (runDir) {
         upsertRepoState(runDir, repo, {
           phase: "auditing",
@@ -200,12 +214,22 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
       const runDir = getStringFlag(flags, "run-dir");
       const repo = getStringFlag(flags, "repo");
       const slug = getStringFlag(flags, "slug");
+      // Never load repo-local config from the judged worker worktree: an edited
+      // `.prune-dependencies.json` inside it must not alter diff-scope policy.
       const cfg = loadConfig({
         runDir,
         configPath: getStringFlag(flags, "config"),
         repo,
-        repoRoot: worktreeDir,
       });
+
+      if (runDir && repo && slug) {
+        const existing = readCandidateState(runDir, repo, slug);
+        if (existing?.baseSha && existing.baseSha.toLowerCase() !== baseSha.toLowerCase()) {
+          throw new Error(
+            `Refusing diff-scope: --base-sha (${baseSha}) does not match prepared baseSha (${existing.baseSha})`,
+          );
+        }
+      }
 
       const scope = await inspectDiffScope({
         worktreeDir,
@@ -274,10 +298,43 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
       assertRepoLease(runDir, repo, meta.mode);
 
       const candState = readCandidateState(runDir, repo, slug);
-      const diffScope = candState?.diffScope;
+      if (!candState) {
+        throw new Error(
+          `Refusing to push: no candidate state found for ${repo}:${slug}. Run \`workspace prepare\` and \`workspace diff-scope\` first.`,
+        );
+      }
+      if (candState.worktreeDir && canonicalDir(candState.worktreeDir) !== canonicalDir(worktreeDir)) {
+        throw new Error(
+          `Refusing to push: --worktree (${worktreeDir}) does not match prepared worktree (${candState.worktreeDir})`,
+        );
+      }
+
+      const explicitRemoteUrl = getStringFlag(flags, "remote-url");
+      if (!explicitRemoteUrl) {
+        const remoteRes = await defaultCommandRunner("git", ["remote", "get-url", "origin"], {
+          cwd: worktreeDir,
+        });
+        const remoteSlug =
+          remoteRes.exitCode === 0 ? parseGitHubRepoSlug(remoteRes.stdout) : null;
+        if (!remoteSlug || remoteSlug.toLowerCase() !== repo.toLowerCase()) {
+          throw new Error(
+            `Refusing to push: worktree origin (${remoteRes.stdout.trim() || "unknown"}) does not match leased repo ${repo}`,
+          );
+        }
+      }
+
+      const diffScope = candState.diffScope;
       if (!diffScope || diffScope.headSha.toLowerCase() !== expectedSha.toLowerCase()) {
         throw new Error(
           `Refusing to push: diff-scope has not been recorded for HEAD ${expectedSha}. Run \`workspace diff-scope\` first.`,
+        );
+      }
+      if (
+        candState.baseSha &&
+        diffScope.baseSha.toLowerCase() !== candState.baseSha.toLowerCase()
+      ) {
+        throw new Error(
+          `Refusing to push: diff-scope baseSha (${diffScope.baseSha}) does not match prepared baseSha (${candState.baseSha})`,
         );
       }
       if (diffScope.forbiddenTouches.length > 0) {
@@ -311,15 +368,24 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
         }
       }
 
+      const requestedBranch = getStringFlag(flags, "branch");
       const branchName =
-        getStringFlag(flags, "branch") ??
-        candState?.branchName ??
-        `prune-deps/${candidateSlug(slug)}`;
+        requestedBranch ?? candState.branchName ?? `prune-deps/${candidateSlug(slug)}`;
+      if (!branchName.startsWith("prune-deps/") || branchName.length <= "prune-deps/".length) {
+        throw new Error(
+          `Refusing to push: destination branch must start with "prune-deps/" (got "${branchName}")`,
+        );
+      }
+      if (candState.branchName && branchName !== candState.branchName) {
+        throw new Error(
+          `Refusing to push: --branch (${branchName}) does not match prepared branch (${candState.branchName})`,
+        );
+      }
       const pushed = await pushVerifiedBranch({
         worktreeDir,
         branchName,
         expectedSha,
-        remoteUrl: getStringFlag(flags, "remote-url"),
+        remoteUrl: explicitRemoteUrl,
       });
 
       appendEvent(runDir, {

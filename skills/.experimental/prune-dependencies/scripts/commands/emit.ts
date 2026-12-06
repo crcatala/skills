@@ -182,7 +182,12 @@ export async function cliEmit(argv: string[]): Promise<void> {
     if (parsed.error || !parsed.verdict) {
       throw new Error(parsed.error ?? "Unparseable verifier output");
     }
-    if (parsed.headSha && parsed.headSha.toLowerCase() !== headSha.toLowerCase()) {
+    if (!isFullCommitSha(parsed.headSha)) {
+      throw new Error(
+        "Verifier output is missing a valid 40-char HEAD_SHA line; refusing to persist verdict",
+      );
+    }
+    if (parsed.headSha.toLowerCase() !== headSha.toLowerCase()) {
       throw new Error(
         `Verifier HEAD_SHA (${parsed.headSha}) does not match --head-sha (${headSha})`,
       );
@@ -211,6 +216,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
       harness,
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
+      isolation: "none",
       recordedAt: nowIso,
     };
 
@@ -222,6 +228,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
       harness,
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
+      isolation: "none",
       round: roundNumber,
       rounds: [...(prev?.rounds ?? []), roundEntry],
       verifierFile,
@@ -245,11 +252,12 @@ export async function cliEmit(argv: string[]): Promise<void> {
       ? Array.from(new Set([...(existing?.proofPaths ?? []), ...newProofs]))
       : undefined;
 
+  // When persisting an APPROVE verdict, promote `--phase verifying` (or omitted
+  // phase) to `verified` so state matches external `cli.ts spawn`.
   const effectivePhase =
-    phaseRaw ??
-    (persistedVerifier?.verdict === "APPROVE"
+    persistedVerifier?.verdict === "APPROVE" && (!phaseRaw || phaseRaw === "verifying")
       ? "verified"
-      : existing?.phase ?? "working");
+      : (phaseRaw ?? existing?.phase ?? "working");
 
   const updated = upsertCandidateState(runDir, repo, normSlug, {
     phase: effectivePhase as NonNullable<typeof existing>["phase"],

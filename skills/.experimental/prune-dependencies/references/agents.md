@@ -33,17 +33,22 @@ node {baseDir}/scripts/cli.ts spawn --check [--probe] [--role worker|verifier] [
 
 - **Native (`native`) or `self`:** dispatch with the host harness's subagent tool
   (or run in-session for `self`). For a native Blind Verifier, write its reply to
-  `<runDir>/candidates/<candKey>/verifier.md` and persist it via:
+  `<runDir>/candidates/<candKey>/verifier.md` (it must include both `VERDICT:`
+  and the exact 40-char `HEAD_SHA:` line) and persist it via:
 
   ```bash
   node {baseDir}/scripts/cli.ts emit --run-dir <runDir> --repo <repo> --slug <slug> \
     --phase verifying --head-sha <40-hex> --verifier-file <verifier.md>
   ```
 
+  Native verification trusts the orchestrator (recorded as `isolation: "none"`),
+  whereas external CLI verifiers get `isolation: "guarded"` via `cli.ts spawn`.
+  On `APPROVE`, `emit` promotes the candidate phase to `verified`.
+
 - **External CLI (`codex`, `claude`, `pi`, `antigravity`):** write the prompt to
-  a file and invoke `cli.ts spawn` (which scrubs secrets, strips GitHub write
-  credentials from verifiers, tamper-checks the worker worktree + git metadata +
-  `proof/` before/after verification, and persists `verifier.json`):
+  a file and invoke `cli.ts spawn` (which scrubs secrets and strips GitHub write
+  credentials for both workers and verifiers, tamper-checks the worker worktree +
+  git metadata + `proof/` before/after verification, and persists `verifier.json`):
 
   ```bash
   # Worker

@@ -13,7 +13,7 @@ for the user's own effective settings.
 
 | Mode | Flag | What it does |
 | --- | --- | --- |
-| **audit-only** | `--audit-only` | Read-only Phase A audit across 1 repo or a fleet. Writes `inventory.md`, `report.md`, and structured state (`audit.json`). No edits, branches, or GitHub writes. |
+| **audit-only** | `--audit-only` | Read-only Phase A audit across 1 repo or a fleet. Writes `inventory.md`, `report.md`, and structured state (`repos/<repoKey>/state.json`). No edits, branches, or GitHub writes. |
 | **dry-run** *(default)* | `--dry-run` | Full Phase A + Phase B in ephemeral worktrees (proof + Blind Verifier). Blocks all GitHub pushes and draft PRs. |
 | **draft-pr** | `--mode draft-pr` | Full Phase A + Phase B through pushing verified branches and opening draft PRs. **Never merges.** |
 

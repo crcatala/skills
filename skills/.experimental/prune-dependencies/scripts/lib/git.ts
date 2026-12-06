@@ -126,23 +126,35 @@ async function resolveDefaultBranch(
   explicit?: string,
 ): Promise<string> {
   if (explicit) return explicit;
-  const sym = await runner("git", ["--git-dir", mirrorDir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-  if (sym.exitCode === 0 && sym.stdout.trim()) {
-    return sym.stdout.trim().replace(/^origin\//, "");
-  }
-  const head = await runner("git", ["--git-dir", mirrorDir, "symbolic-ref", "--short", "HEAD"]);
-  if (head.exitCode === 0 && head.stdout.trim()) {
-    return head.stdout.trim();
-  }
-  for (const fallback of ["main", "master"]) {
-    const check = await runner("git", [
+  const verifyRemote = async (branch: string): Promise<boolean> => {
+    const res = await runner("git", [
       "--git-dir",
       mirrorDir,
       "rev-parse",
       "--verify",
-      `refs/remotes/origin/${fallback}`,
+      "--quiet",
+      `refs/remotes/origin/${branch}`,
     ]);
-    if (check.exitCode === 0) return fallback;
+    return res.exitCode === 0;
+  };
+  const sym = await runner("git", [
+    "--git-dir",
+    mirrorDir,
+    "symbolic-ref",
+    "--short",
+    "refs/remotes/origin/HEAD",
+  ]);
+  if (sym.exitCode === 0 && sym.stdout.trim()) {
+    const candidate = sym.stdout.trim().replace(/^origin\//, "");
+    if (await verifyRemote(candidate)) return candidate;
+  }
+  const head = await runner("git", ["--git-dir", mirrorDir, "symbolic-ref", "--short", "HEAD"]);
+  if (head.exitCode === 0 && head.stdout.trim()) {
+    const candidate = head.stdout.trim();
+    if (await verifyRemote(candidate)) return candidate;
+  }
+  for (const fallback of ["main", "master"]) {
+    if (await verifyRemote(fallback)) return fallback;
   }
   throw new Error(`Could not determine default branch for mirror ${mirrorDir}`);
 }
@@ -162,9 +174,15 @@ async function ensureMirrorUnlocked(
 
   if (!existsSync(mirrorDir)) {
     mkdirSync(dirname(mirrorDir), { recursive: true });
-    // Full-history bare clone so `git log -S` ("why was this dependency added") works.
-    const cloneArgs = [...net.argsPrefix, "clone", "--bare", url, mirrorDir];
-    assertCommandOk("git", cloneArgs, await runner("git", cloneArgs, { env: net.env }));
+    // Initialize bare mirror without copying remote branches into refs/heads/*
+    // (which `fetch --prune` would never delete), then fetch full history into
+    // refs/remotes/origin/* so `git log -S` works and local refs stay clean.
+    assertCommandOk("git", ["init", "--bare", mirrorDir], await runner("git", ["init", "--bare", mirrorDir]));
+    assertCommandOk(
+      "git",
+      ["remote", "add", "origin"],
+      await runner("git", ["--git-dir", mirrorDir, "remote", "add", "origin", url]),
+    );
     assertCommandOk(
       "git",
       ["config", "remote.origin.fetch"],
@@ -178,11 +196,19 @@ async function ensureMirrorUnlocked(
     );
     const fetchArgs = [...net.argsPrefix, "--git-dir", mirrorDir, "fetch", "--prune", "origin"];
     assertCommandOk("git", fetchArgs, await runner("git", fetchArgs, { env: net.env }));
+    // Best-effort refresh of refs/remotes/origin/HEAD for default-branch detection.
+    await runner("git", [...net.argsPrefix, "--git-dir", mirrorDir, "remote", "set-head", "origin", "-a"], {
+      env: net.env,
+    });
     return { mirrorDir, created: true };
   }
 
   const fetchArgs = [...net.argsPrefix, "--git-dir", mirrorDir, "fetch", "--prune", "origin"];
   assertCommandOk("git", fetchArgs, await runner("git", fetchArgs, { env: net.env }));
+  // Keep origin/HEAD fresh when a repository renames its default branch.
+  await runner("git", [...net.argsPrefix, "--git-dir", mirrorDir, "remote", "set-head", "origin", "-a"], {
+    env: net.env,
+  });
   return { mirrorDir, created: false };
 }
 
@@ -280,6 +306,9 @@ export async function prepareCandidateWorktree(
     const defaultBranch = await resolveDefaultBranch(mirrorDir, runner, options.baseRef);
     const normSlug = candidateSlug(options.slug);
     const branchName = options.branchName ?? `prune-deps/${normSlug}`;
+    if (!branchName.startsWith("prune-deps/") || branchName.length <= "prune-deps/".length) {
+      throw new Error(`Candidate branch must start with "prune-deps/" (got "${branchName}")`);
+    }
 
     const remoteRef = await runner("git", [
       "--git-dir",
@@ -444,15 +473,18 @@ export async function inspectDiffScope(options: {
     .map((l) => l.trim())
     .filter(Boolean);
 
+  // `--no-renames -z` ensures both old and new paths of a rename/copy are
+  // reported verbatim (no C-escaping, no hiding a renamed forbidden path).
   const filesOut = assertCommandOk(
     "git",
-    ["diff", "--name-only", `${options.baseSha}..${headSha}`],
-    await runner("git", ["diff", "--name-only", `${options.baseSha}..${headSha}`], { cwd }),
+    ["diff", "--no-renames", "-z", "--name-only", `${options.baseSha}..${headSha}`],
+    await runner("git", ["diff", "--no-renames", "-z", "--name-only", `${options.baseSha}..${headSha}`], {
+      cwd,
+    }),
   );
   const changedFiles = filesOut
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean);
+    .split("\0")
+    .filter((entry) => entry.length > 0);
 
   const statOut = assertCommandOk(
     "git",
@@ -492,6 +524,11 @@ export async function pushVerifiedBranch(options: {
   remoteUrl?: string;
   runner?: CommandRunner;
 }): Promise<{ pushedSha: string; branchName: string }> {
+  if (!options.branchName.startsWith("prune-deps/") || options.branchName.length <= "prune-deps/".length) {
+    throw new Error(
+      `Refusing to push: destination branch must start with "prune-deps/" (got "${options.branchName}")`,
+    );
+  }
   const runner = options.runner ?? defaultCommandRunner;
   const actualHead = assertCommandOk(
     "git",
@@ -508,11 +545,12 @@ export async function pushVerifiedBranch(options: {
   });
   const remoteUrl = options.remoteUrl ?? (remoteRes.exitCode === 0 ? remoteRes.stdout.trim() : undefined);
   const net = buildGitNetworkConfig(remoteUrl);
+  const pushTarget = options.remoteUrl ?? "origin";
   const pushArgs = [
     ...net.argsPrefix,
     "push",
-    "-u",
-    "origin",
+    ...(options.remoteUrl ? [] : ["-u"]),
+    pushTarget,
     `${actualHead}:refs/heads/${options.branchName}`,
   ];
   assertCommandOk("git", pushArgs, await runner("git", pushArgs, { cwd: options.worktreeDir, env: net.env }));
@@ -542,6 +580,14 @@ export async function cleanupWorktree(options: {
 
   const runner = options.runner ?? defaultCommandRunner;
   const mirrorDir = mirrorPath(options.cacheRoot, options.repo);
+  let branchToDelete = options.branchName;
+  if (!branchToDelete && existsSync(options.worktreeDir)) {
+    const sym = await runner("git", ["symbolic-ref", "--short", "HEAD"], {
+      cwd: options.worktreeDir,
+    });
+    const current = sym.exitCode === 0 ? sym.stdout.trim() : "";
+    if (current.startsWith("prune-deps/")) branchToDelete = current;
+  }
   let removed = false;
   await withMirrorLock(mirrorDir, async () => {
     if (existsSync(mirrorDir) && existsSync(options.worktreeDir)) {
@@ -561,8 +607,8 @@ export async function cleanupWorktree(options: {
     }
     if (existsSync(mirrorDir)) {
       await runner("git", ["--git-dir", mirrorDir, "worktree", "prune"]);
-      if (options.branchName) {
-        await runner("git", ["--git-dir", mirrorDir, "branch", "-D", options.branchName]);
+      if (branchToDelete) {
+        await runner("git", ["--git-dir", mirrorDir, "branch", "-D", branchToDelete]);
       }
     }
   });

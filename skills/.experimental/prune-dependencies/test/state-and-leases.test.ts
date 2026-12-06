@@ -7,15 +7,20 @@ import { finalizeRunState } from "../scripts/lib/finalize.ts";
 import { assertRepoLease, claimRepoLease } from "../scripts/lib/leases.ts";
 import {
   appendEvent,
+  candidateSlug,
+  finishRun,
   initRun,
   listCandidateStates,
   loadAuditCandidates,
+  pruneOldRuns,
   readEvents,
   readVerifierRecord,
+  runDirPath,
   upsertCandidateState,
   upsertRepoState,
   writeVerifierRecord,
 } from "../scripts/lib/state.ts";
+import { existsSync } from "node:fs";
 
 const SHA = "b".repeat(40);
 
@@ -140,6 +145,47 @@ describe("prune-dependencies state, --from-audit, and leases", () => {
         mode: "draft-pr",
       });
       assert.equal(c2After.ok, true);
+    } finally {
+      rmSync(stateRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("pruneOldRuns keeps unfinished active runs, and guards slug & auditRunId", () => {
+    const stateRoot = mkdtempSync(join(tmpdir(), "prune-ret-"));
+    try {
+      const rActive = initRun({
+        stateRoot,
+        mode: "draft-pr",
+        repos: ["acme/app"],
+        configSources: [],
+        keepRuns: 50,
+        now: new Date("2026-12-01T00:00:00Z"),
+      });
+      const rFinished = initRun({
+        stateRoot,
+        mode: "audit-only",
+        repos: ["acme/app"],
+        configSources: [],
+        keepRuns: 50,
+        now: new Date("2026-12-02T00:00:00Z"),
+      });
+      finishRun(rFinished.runDir);
+      initRun({
+        stateRoot,
+        mode: "audit-only",
+        repos: ["acme/app"],
+        configSources: [],
+        keepRuns: 50,
+        now: new Date("2026-12-03T00:00:00Z"),
+      });
+
+      const removed = pruneOldRuns(stateRoot, 1);
+      assert.deepEqual(removed, [rFinished.meta.runId]);
+      assert.equal(existsSync(runDirPath(stateRoot, rActive.meta.runId)), true);
+      assert.equal(existsSync(runDirPath(stateRoot, rFinished.meta.runId)), false);
+
+      assert.throws(() => candidateSlug("!!!"), /Invalid candidate slug/);
+      assert.throws(() => loadAuditCandidates(stateRoot, "../etc"), /Invalid audit run id/);
     } finally {
       rmSync(stateRoot, { recursive: true, force: true });
     }

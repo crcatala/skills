@@ -94,16 +94,17 @@ read lockfiles by hand (`references/ecosystems.md`). Never install system packag
 
    ```bash
    node {baseDir}/scripts/cli.ts init-run [--audit-only | --dry-run | --mode draft-pr] \
-     [--repo <o/r> | --repos <a,b> | --owner <owner> | --here] \
+     [--repo <o/r> | --repos <a,b> | --owner <owner> | --all | --here] \
      [--from-audit <auditRunId>] [--worker <spec>] [--verifier <spec>] \
      [--parallel N] [--max-candidates N] [--ledger-dir PATH] [--set k=v ...]
    ```
 
    Show `showUser` from the output immediately. If `ok: false`, report the
    preflight errors and stop.
-2. Unless `--from-audit` already supplied the target repos/shortlist, discover
-   target repositories, check per-repo leases (`repo-busy`), and list existing
-   open/closed `prune-deps/*` PRs:
+2. Discover target repositories, check per-repo leases (`repo-busy`), and list
+   existing open/closed `prune-deps/*` PRs (when `--from-audit` was used, pass
+   `--repos <loadedRepos>` to refresh exclusions, leases, default branches, and
+   existing `prune-deps/*` PRs while reusing the saved audit shortlist):
 
    ```bash
    node {baseDir}/scripts/cli.ts discover --run-dir <runDir> \

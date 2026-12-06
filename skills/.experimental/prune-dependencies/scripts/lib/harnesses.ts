@@ -596,6 +596,10 @@ export async function invokeHarness(options: SpawnHarnessOptions): Promise<Spawn
   const sessionId = randomUUID();
   const codexOutPath =
     spec.harness === "codex" ? (options.outputFile ?? `${options.logFile}.last.md`) : undefined;
+  if (codexOutPath && existsSync(codexOutPath)) {
+    // Never reuse a previous round's output file if Codex exits without writing a new one.
+    rmSync(codexOutPath, { force: true });
+  }
 
   let args: string[];
   let stdinPrompt: string | null = null;

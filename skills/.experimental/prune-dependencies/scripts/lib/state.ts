@@ -171,12 +171,16 @@ export function repoKey(repo: string): string {
 }
 
 export function candidateSlug(raw: string): string {
-  return raw
+  const slug = raw
     .trim()
     .toLowerCase()
     .replace(/^@/, "at-")
     .replace(/[^a-z0-9.-]+/g, "-")
     .replace(/^-+|-+$/g, "");
+  if (!slug || slug === "." || slug === "..") {
+    throw new Error(`Invalid candidate slug: "${raw}"`);
+  }
+  return slug;
 }
 
 export function candidateKey(repo: string, slug: string): string {
@@ -246,8 +250,12 @@ export function pruneOldRuns(stateRoot: string, keepRuns: number): string[] {
     .reverse();
   const removed: string[] = [];
   for (const name of entries.slice(keepRuns)) {
+    const dir = join(root, name);
+    // Never delete an active/unfinished run so concurrent leases and proofs stay intact.
+    const meta = readRunMeta(dir);
+    if (meta && !meta.finishedAt) continue;
     try {
-      rmSync(join(root, name), { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
       removed.push(name);
     } catch {
       // Best-effort cleanup.
@@ -527,6 +535,8 @@ export function readVerifierRecord(
  * Loads shortlisted candidates from a prior audit run (`--from-audit <runId>`)
  * so Phase B can execute selected candidates without re-running Phase A.
  */
+const SAFE_RUN_ID = /^[A-Za-z0-9_.-]+$/;
+
 export function loadAuditCandidates(
   stateRoot: string,
   auditRunId: string,
@@ -535,6 +545,9 @@ export function loadAuditCandidates(
   auditMeta: RunMeta;
   candidates: Array<{ repo: string; candidate: AuditCandidateSummary }>;
 } {
+  if (!SAFE_RUN_ID.test(auditRunId) || auditRunId === "." || auditRunId === "..") {
+    throw new Error(`Invalid audit run id: "${auditRunId}"`);
+  }
   const auditRunDir = runDirPath(stateRoot, auditRunId);
   const auditMeta = readRunMeta(auditRunDir);
   if (!auditMeta) {
