@@ -1,6 +1,6 @@
 # Design Plan: `prune-dependencies`
 
-> **Status:** Phases 0, 1, 2a, and 2b done (scaffold, audit dogfooded on three repos, `lockweight.py` + `remove`/`replace-native` dogfooded to draft PRs in PR #29, and thin Node 22.18+ TypeScript CLI core with fleet discovery, durable state, push gate, and guarded verifiers). Phase 3 next: live monitor, offline `report.html`, and fleet audit dogfooding. December 2026.
+> **Status:** Phases 0, 1, 2a, 2b, and 3a done (scaffold, audit dogfooded on three repos, `lockweight.py` + `remove`/`replace-native` dogfooded to draft PRs in PR #29, thin Node 22.18+ TypeScript CLI core, and decoupled observability/live monitor/offline `report.html`). Phase 3b next: fleet audit dogfooding. December 2026.
 > **Target skill path:** `skills/.experimental/prune-dependencies/`
 > **Lifecycle note:** Temporary design plan to guide build-out and dogfooding.
 > When the skill is promoted to `skills/prune-dependencies/`, remove this file
@@ -236,7 +236,7 @@ Strict acyclic DAG enforced by `test/architecture.test.ts`:
 
 | Layer | Module | Responsibility |
 |---|---|---|
-| Entry | `cli.ts` | Root command router (`config`, `init-run`, `discover`, `workspace`, `spawn`, `emit`, `finalize`, `version`; Phase 3 adds `report`, `monitor`) |
+| Entry | `cli.ts` | Root command router (`config`, `init-run`, `discover`, `workspace`, `spawn`, `emit`, `report`, `monitor`, `finalize`, `version`) |
 | Commands | `commands/summary.ts` | Read-only `config summary` preview of mode, scope, agents, and settings |
 | | `commands/discover.ts` | Resolve single repo or owner fleet via git/`gh`, apply `exclude_repos`, check leases, list open/recent `prune-deps/*` PRs |
 | | `commands/workspace.ts` | `audit-prepare`, `prepare`, `verify-prepare`, `diff-scope`, state-backed `push`, `cleanup` |
@@ -386,12 +386,18 @@ See `references/worker-playbook.md`, `references/verifier-playbook.md`, and
   (`usage.md`, `config-schema.md`, updated `agents.md` / playbooks) to use the
   CLI while keeping `scripts/lockweight.py`.
 
-### Phase 3 — Live Monitor, Offline `report.html`, and Fleet Audit Dogfooding
-- Build `lib/run-view.ts`, `lib/session-stats.ts`, `lib/demo-fixture.ts`,
-  `lib/monitor/{data,tui,web}.ts`, `scripts/assets/dashboard.html`,
-  `commands/monitor.ts`, and `commands/report.ts` (rendering `report.md` and
-  self-contained offline `report.html`, including cross-repo shortlist views,
-  proof/terminal/screenshot galleries, verifier findings, and usage stats).
+### Phase 3a — Live Monitor, Usage Attribution & Offline `report.html` *(done)*
+- Implemented `lib/session-stats.ts`, `lib/run-view.ts`, lazily loaded
+  `lib/demo-fixture.ts`, `lib/monitor/{data,tui,web}.ts`,
+  `scripts/assets/dashboard.html`, `commands/monitor.ts`, and
+  `commands/report.ts` (rendering inverted-pyramid `report.md` and
+  self-contained offline `report.html` with cross-repo duplicate detection,
+  filterable fleet shortlist, Phase B detail cards with proofs/verifier rounds,
+  OSV upgrade handoffs, ledger re-checks, leftover processes, and usage stats).
+- Added unit tests for `session-stats`, `report`, and `monitor` plus strict
+  layering/lazy-demo checks in `architecture.test.ts`.
+
+### Phase 3b — Fleet Audit Dogfooding *(next)*
 - Dogfood a real monthly `--audit-only --owner <owner>` fleet run across
   multiple repos (including a Go repo and a repo in a stack with no listed
   accelerators) and iterate on the web UI / HTML report using `monitor --demo`.

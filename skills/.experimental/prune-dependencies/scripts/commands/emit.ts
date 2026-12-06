@@ -22,6 +22,10 @@ import {
 } from "../lib/state.ts";
 import type {
   AuditCandidateSummary,
+  KeptDependencyItem,
+  LedgerRecheckItem,
+  OsvUpgradeAlert,
+  PreviouslyDecidedItem,
   ProofPath,
   PruneVerdict,
   VerifierRecord,
@@ -102,6 +106,13 @@ export async function cliEmit(argv: string[]): Promise<void> {
       throw new UsageError(`Invalid --repo-phase "${repoPhase}"`);
     }
     let shortlist: AuditCandidateSummary[] | undefined;
+    let osvUpgrades: OsvUpgradeAlert[] | undefined;
+    let ledgerRechecks: LedgerRecheckItem[] | undefined;
+    let previouslyDecided: PreviouslyDecidedItem[] | undefined;
+    let keptDeps: KeptDependencyItem[] | undefined;
+    let suggestedGuardrails: string[] | undefined;
+    let stacks: string[] | undefined;
+    let methodNotes: string | undefined;
     const auditJsonPath = getStringFlag(flags, "audit-json");
     if (auditJsonPath) {
       if (!existsSync(auditJsonPath)) {
@@ -111,7 +122,24 @@ export async function cliEmit(argv: string[]): Promise<void> {
       if (Array.isArray(parsed)) {
         shortlist = parsed as AuditCandidateSummary[];
       } else if (parsed && typeof parsed === "object" && Array.isArray((parsed as { shortlist?: unknown }).shortlist)) {
-        shortlist = (parsed as { shortlist: AuditCandidateSummary[] }).shortlist;
+        const obj = parsed as {
+          shortlist: AuditCandidateSummary[];
+          osvUpgrades?: OsvUpgradeAlert[];
+          ledgerRechecks?: LedgerRecheckItem[];
+          previouslyDecided?: PreviouslyDecidedItem[];
+          keptDeps?: KeptDependencyItem[];
+          suggestedGuardrails?: string[];
+          stacks?: string[];
+          methodNotes?: string;
+        };
+        shortlist = obj.shortlist;
+        if (Array.isArray(obj.osvUpgrades)) osvUpgrades = obj.osvUpgrades;
+        if (Array.isArray(obj.ledgerRechecks)) ledgerRechecks = obj.ledgerRechecks;
+        if (Array.isArray(obj.previouslyDecided)) previouslyDecided = obj.previouslyDecided;
+        if (Array.isArray(obj.keptDeps)) keptDeps = obj.keptDeps;
+        if (Array.isArray(obj.suggestedGuardrails)) suggestedGuardrails = obj.suggestedGuardrails;
+        if (Array.isArray(obj.stacks)) stacks = obj.stacks;
+        if (typeof obj.methodNotes === "string") methodNotes = obj.methodNotes;
       } else {
         throw new UsageError("--audit-json must be an array of candidates or { shortlist: [...] }");
       }
@@ -119,8 +147,8 @@ export async function cliEmit(argv: string[]): Promise<void> {
 
     const directDepsCount = getNumberFlag(flags, "direct-deps");
     const candidatesCount = getNumberFlag(flags, "candidates") ?? shortlist?.length;
-    const osvUpgradeAlerts = getNumberFlag(flags, "osv-alerts");
-    const ledgerRecheckHits = getNumberFlag(flags, "ledger-hits");
+    const osvUpgradeAlerts = getNumberFlag(flags, "osv-alerts") ?? osvUpgrades?.length;
+    const ledgerRecheckHits = getNumberFlag(flags, "ledger-hits") ?? ledgerRechecks?.length;
     const reason = getStringFlag(flags, "reason");
 
     const updated = upsertRepoState(runDir, repo, {
@@ -129,7 +157,14 @@ export async function cliEmit(argv: string[]): Promise<void> {
       ...(candidatesCount !== undefined ? { candidatesCount } : {}),
       ...(shortlist ? { shortlist } : {}),
       ...(osvUpgradeAlerts !== undefined ? { osvUpgradeAlerts } : {}),
+      ...(osvUpgrades ? { osvUpgrades } : {}),
       ...(ledgerRecheckHits !== undefined ? { ledgerRecheckHits } : {}),
+      ...(ledgerRechecks ? { ledgerRechecks } : {}),
+      ...(previouslyDecided ? { previouslyDecided } : {}),
+      ...(keptDeps ? { keptDeps } : {}),
+      ...(suggestedGuardrails ? { suggestedGuardrails } : {}),
+      ...(stacks ? { stacks } : {}),
+      ...(methodNotes ? { methodNotes } : {}),
       ...(reason && repoPhase === "failed" ? { error: reason } : {}),
     });
 

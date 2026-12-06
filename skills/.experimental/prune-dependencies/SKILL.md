@@ -99,8 +99,9 @@ read lockfiles by hand (`references/ecosystems.md`). Never install system packag
      [--parallel N] [--max-candidates N] [--ledger-dir PATH] [--set k=v ...]
    ```
 
-   Show `showUser` from the output immediately. If `ok: false`, report the
-   preflight errors and stop.
+   Show `showUser` from the output immediately (including the optional live
+   `monitor` / `monitor --web` commands). If `ok: false`, report the preflight
+   errors and stop.
 2. Discover target repositories, check per-repo leases (`repo-busy`), and list
    existing open/closed `prune-deps/*` PRs (when `--from-audit` was used, pass
    `--repos <loadedRepos>` to refresh exclusions, leases, default branches, and
@@ -150,10 +151,16 @@ For each non-busy repo (up to `max_parallel_repos` in parallel for fleet runs):
    node {baseDir}/scripts/cli.ts workspace cleanup --repo <repo> --worktree <auditWorktree>
    ```
 
-5. **Write report:** write `report.md` (`references/report-and-ledger.md`) to
-   `<runDir>/report.md` and present the ranked shortlist (grouped/sorted across
-   repos for fleet runs). If `mode === "audit-only"`, jump to **Wrap-up** and
-   tell the user the `runId` so they can resume later with `--from-audit <runId>`.
+5. **Render report:** generate `<runDir>/report.md` and offline `<runDir>/report.html`:
+
+   ```bash
+   node {baseDir}/scripts/cli.ts report --run-dir <runDir> [--finalize]
+   ```
+
+   Present the ranked shortlist (including cross-repo duplicate opportunities
+   for fleet runs). If `mode === "audit-only"`, pass `--finalize` above, skip
+   to **Wrap-up**, and tell the user the `runId` so they can resume later with
+   `--from-audit <runId>`.
 
 ## Gate: User Selection
 
@@ -244,16 +251,20 @@ If the user opted into a ledger PR at the gate, prepare a worktree on
 ledger files, run `workspace diff-scope`, push via `workspace push --ledger-only`,
 open the draft PR, and clean up the worktree.
 
-Finalize the run (releases repo leases and sweeps leftover worktree processes):
+Finalize the run (sweeps leftover worktree processes, releases repo leases,
+records usage totals, and renders executive `report.md` + offline `report.html`):
 
 ```bash
-node {baseDir}/scripts/cli.ts finalize --run-dir <runDir>
+node {baseDir}/scripts/cli.ts report --run-dir <runDir> --finalize
 ```
 
-Write `summary.md` to `<runDir>` and report: draft PR links with headline metric
-deltas, agents actually used, candidates not pursued or unverified, ledger
-re-check hits, suggested guardrails (not applied), leftover processes if any,
-and the run directory path (plus the `runId` for `--from-audit`).
+(Standalone `cli.ts finalize --run-dir <runDir>` remains available when you
+want lifecycle cleanup without regenerating reports.)
+
+Report to the user: draft PR links with headline metric deltas, agents actually
+used, candidates not pursued or unverified, ledger re-check hits, suggested
+guardrails (not applied), leftover processes if any, and the paths to
+`report.md`, `report.html`, and `<runDir>` (plus `runId` for `--from-audit`).
 
 Any additional text supplied when this skill was invoked (a trailing
 `ARGUMENTS:` line, or a user message following these instructions) is extra

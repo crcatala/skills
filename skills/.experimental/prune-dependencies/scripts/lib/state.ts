@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import {
   VALID_CANDIDATE_PHASES,
   VALID_REPO_PHASES,
+  type AgentUsageRecord,
   type AuditCandidateSummary,
   type CandidatePhase,
   type CandidateStateRecord,
@@ -28,6 +29,7 @@ import {
   type RunEvent,
   type RunLeftoversRecord,
   type RunMeta,
+  type RunUsageRecord,
   type SkillBuild,
   type SpawnRole,
   type VerifierRecord,
@@ -277,10 +279,11 @@ export function initRun(options: {
   configSnapshot?: Record<string, unknown>;
   configOverrides?: Record<string, string>;
   skill?: SkillBuild;
+  runId?: string;
   now?: Date;
 }): { runDir: string; meta: RunMeta } {
   const now = options.now ?? new Date();
-  const runId = generateRunId(now);
+  const runId = options.runId ?? generateRunId(now);
   const runDir = runDirPath(options.stateRoot, runId);
   mkdirSync(join(runDir, "repos"), { recursive: true });
   mkdirSync(join(runDir, "candidates"), { recursive: true });
@@ -367,6 +370,13 @@ export function setRunLeftovers(
   return updateRunMeta(runDir, (meta) => ({ ...meta, leftovers }));
 }
 
+export function setRunUsage(
+  runDir: string,
+  usage: RunUsageRecord,
+): RunMeta | null {
+  return updateRunMeta(runDir, (meta) => ({ ...meta, usage }));
+}
+
 export function appendEvent(runDir: string, event: RunEvent): void {
   const file = join(runDir, "events.ndjson");
   mkdirSync(dirname(file), { recursive: true });
@@ -418,6 +428,7 @@ export function upsertRepoState(
   runDir: string,
   repo: string,
   patch: Partial<RepoStateRecord>,
+  now: Date = new Date(),
 ): RepoStateRecord {
   const p = join(repoDirPath(runDir, repo), "state.json");
   return withFileLock(`${p}.lock`, () => {
@@ -427,7 +438,7 @@ export function upsertRepoState(
       phase: "discovered",
       ...existing,
       ...patch,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now.toISOString(),
     };
     writeJsonAtomic(p, next);
     return next;
@@ -470,6 +481,7 @@ export function upsertCandidateState(
   repo: string,
   slug: string,
   patch: Partial<CandidateStateRecord>,
+  now: Date = new Date(),
 ): CandidateStateRecord {
   const normSlug = candidateSlug(slug);
   const p = join(candidateDirPath(runDir, repo, normSlug), "state.json");
@@ -481,7 +493,36 @@ export function upsertCandidateState(
       phase: "shortlisted",
       ...existing,
       ...patch,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now.toISOString(),
+    };
+    writeJsonAtomic(p, next);
+    return next;
+  });
+}
+
+export function recordCandidateUsage(
+  runDir: string,
+  repo: string,
+  slug: string,
+  role: SpawnRole,
+  updater: (prev: AgentUsageRecord | undefined) => AgentUsageRecord,
+  extra?: Partial<Pick<CandidateStateRecord, "harness" | "model" | "effort">>,
+  now: Date = new Date(),
+): CandidateStateRecord {
+  const normSlug = candidateSlug(slug);
+  const p = join(candidateDirPath(runDir, repo, normSlug), "state.json");
+  return withFileLock(`${p}.lock`, () => {
+    const existing = readCandidateState(runDir, repo, normSlug);
+    const prevUsage = existing?.usage ?? {};
+    const nextRoleUsage = updater(prevUsage[role]);
+    const next: CandidateStateRecord = {
+      repo,
+      slug: normSlug,
+      phase: "working",
+      ...existing,
+      ...(extra ?? {}),
+      usage: { ...prevUsage, [role]: nextRoleUsage },
+      updatedAt: now.toISOString(),
     };
     writeJsonAtomic(p, next);
     return next;

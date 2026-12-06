@@ -9,12 +9,19 @@ import { getCacheRoot } from "./config.ts";
 import { worktreesRoot } from "./git.ts";
 import { releaseRunLeases, stateRootForRunDir } from "./leases.ts";
 import { stopProcessesUnder } from "./processes.ts";
-import { finishRun, readRunMeta, setRunLeftovers } from "./state.ts";
-import type { RunMeta } from "./types.ts";
+import { computeRunUsage } from "./run-view.ts";
+import {
+  finishRun,
+  listCandidateStates,
+  readRunMeta,
+  setRunLeftovers,
+  setRunUsage,
+} from "./state.ts";
+import type { CandidateStateRecord, RunMeta } from "./types.ts";
 
 export function finalizeRunState(
   runDir: string,
-  options: { now?: Date } = {},
+  options: { now?: Date; candidates?: CandidateStateRecord[] } = {},
 ): { meta: RunMeta; releasedLeases: string[] } {
   const now = options.now ?? new Date();
   let meta = readRunMeta(runDir);
@@ -22,6 +29,13 @@ export function finalizeRunState(
   meta = finishRun(runDir, now) ?? meta;
   const leaseRoot = stateRootForRunDir(runDir);
   const releasedLeases = leaseRoot ? releaseRunLeases(leaseRoot, meta.runId) : [];
+  try {
+    const candidates = options.candidates ?? listCandidateStates(runDir);
+    const usage = computeRunUsage(meta, candidates, now);
+    meta = setRunUsage(runDir, usage) ?? { ...meta, usage };
+  } catch {
+    // Session usage attribution is best-effort and must never fail finalization.
+  }
   return { meta, releasedLeases };
 }
 

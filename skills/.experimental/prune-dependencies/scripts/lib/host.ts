@@ -44,7 +44,7 @@ function readWindow(file: string, where: "head" | "tail", bytes: number): string
   }
 }
 
-function parseJsonLines(text: string): Entry[] {
+export function parseJsonLines(text: string): Entry[] {
   const out: Entry[] = [];
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
@@ -66,34 +66,83 @@ function listDir(dir: string): string[] {
   }
 }
 
+export function claudeConfigDir(env: NodeJS.ProcessEnv, home: string): string {
+  return str(env.CLAUDE_CONFIG_DIR) ?? join(home, ".claude");
+}
+
+export function findClaudeTranscript(
+  sessionId: string,
+  env: NodeJS.ProcessEnv,
+  home: string,
+): string | undefined {
+  if (!/^[A-Za-z0-9-]+$/.test(sessionId)) return undefined;
+  const projects = join(claudeConfigDir(env, home), "projects");
+  for (const slug of listDir(projects)) {
+    const file = join(projects, slug, `${sessionId}.jsonl`);
+    if (existsSync(file)) return file;
+  }
+  return undefined;
+}
+
+export function codexHome(env: NodeJS.ProcessEnv, home: string): string {
+  return str(env.CODEX_HOME) ?? join(home, ".codex");
+}
+
+export function findCodexRollout(
+  threadId: string,
+  env: NodeJS.ProcessEnv,
+  home: string,
+  maxDays = 45,
+): string | undefined {
+  if (!/^[A-Za-z0-9-]+$/.test(threadId)) return undefined;
+  const suffix = `-${threadId}.jsonl`;
+  const root = codexHome(env, home);
+  const sessions = join(root, "sessions");
+  const desc = (dir: string) =>
+    listDir(dir)
+      .filter((n) => /^\d+$/.test(n))
+      .sort()
+      .reverse();
+  let days = 0;
+  scan: for (const y of desc(sessions)) {
+    for (const mo of desc(join(sessions, y))) {
+      for (const d of desc(join(sessions, y, mo))) {
+        if (++days > maxDays) break scan;
+        const dir = join(sessions, y, mo, d);
+        const hit = listDir(dir).find((n) => n.startsWith("rollout-") && n.endsWith(suffix));
+        if (hit) return join(dir, hit);
+      }
+    }
+  }
+  const archived = join(root, "archived_sessions");
+  const hit = listDir(archived).find((n) => n.startsWith("rollout-") && n.endsWith(suffix));
+  return hit ? join(archived, hit) : undefined;
+}
+
 function detectClaudeCode(env: NodeJS.ProcessEnv, home: string): RunHostRecord {
   const info: RunHostRecord = { name: "claude-code" };
   const agent = str(env.AI_AGENT);
   const m = agent?.match(/^claude-code_(\d+(?:-\d+)+)/);
   if (m) info.version = m[1].replace(/-/g, ".");
   const effort = str(env.CLAUDE_EFFORT);
-  if (effort) info.effort = effort;
+  if (effort) Object.assign(info, { effort, effortSource: "env" });
   const sessionId = str(env.CLAUDE_CODE_SESSION_ID);
   if (sessionId && /^[A-Za-z0-9-]+$/.test(sessionId)) {
     info.sessionId = sessionId;
-    const cfgDir = str(env.CLAUDE_CONFIG_DIR) ?? join(home, ".claude");
-    const projects = join(cfgDir, "projects");
-    for (const slug of listDir(projects)) {
-      const file = join(projects, slug, `${sessionId}.jsonl`);
-      if (!existsSync(file)) continue;
+    const file = findClaudeTranscript(sessionId, env, home);
+    if (file) {
       info.sessionFile = file;
       const entries = parseJsonLines(readWindow(file, "tail", TAIL_BYTES));
       for (let i = entries.length - 1; i >= 0; i--) {
         const e = entries[i];
         const eEffort = str(e.perTurnEffort) ?? str(e.effort);
-        if (eEffort) info.effort = eEffort;
+        if (eEffort) Object.assign(info, { effort: eEffort, effortSource: "session" });
         const model = str(obj(e.message)?.model);
         if (e.type === "assistant" && model && model !== "<synthetic>") {
-          info.model = model;
+          Object.assign(info, { model, modelSource: "session" });
           break;
         }
       }
-      break;
     }
   }
   return info;
@@ -104,17 +153,24 @@ function detectCodex(env: NodeJS.ProcessEnv, home: string): RunHostRecord {
   const threadId = str(env.CODEX_THREAD_ID);
   if (!threadId || !/^[A-Za-z0-9-]+$/.test(threadId)) return info;
   info.sessionId = threadId;
-  const root = str(env.CODEX_HOME) ?? join(home, ".codex");
-  const suffix = `-${threadId}.jsonl`;
-  const archived = join(root, "archived_sessions");
-  const hit = listDir(archived).find((n) => n.startsWith("rollout-") && n.endsWith(suffix));
-  if (hit) {
-    const file = join(archived, hit);
+  const file = findCodexRollout(threadId, env, home);
+  if (file) {
     info.sessionFile = file;
     for (const e of parseJsonLines(readWindow(file, "head", HEAD_BYTES))) {
       if (e.type === "session_meta") {
         const v = str(obj(e.payload)?.cli_version);
         if (v) info.version = v;
+        break;
+      }
+    }
+    for (const e of parseJsonLines(readWindow(file, "tail", TAIL_BYTES)).reverse()) {
+      const p = obj(e.payload);
+      if (e.type !== "turn_context" || !p) continue;
+      const model = str(p.model);
+      const effort = str(p.effort) ?? str(p.reasoning_effort);
+      if (model) {
+        Object.assign(info, { model, modelSource: "session" });
+        if (effort) Object.assign(info, { effort, effortSource: "session" });
         break;
       }
     }
@@ -157,9 +213,11 @@ export function detectHostAgent(options: DetectHostOptions = {}): RunHostRecord 
 
   if (!info.model && options.declared?.model?.trim()) {
     info.model = options.declared.model.trim();
+    info.modelSource = "declared";
   }
   if (!info.effort && options.declared?.effort?.trim()) {
     info.effort = options.declared.effort.trim();
+    info.effortSource = "declared";
   }
   return info;
 }

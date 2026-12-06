@@ -1,0 +1,218 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import {
+  generateReport,
+  readEmbeddedReportData,
+  safeHttpUrl,
+  safeProofHref,
+  serializeForScriptTag,
+} from "../scripts/commands/report.ts";
+import { seedDemoState } from "../scripts/lib/demo-fixture.ts";
+import { claimRepoLease } from "../scripts/lib/leases.ts";
+import {
+  candidateDirPath,
+  candidateProofDir,
+  initRun,
+  readRunMeta,
+  upsertCandidateState,
+  upsertRepoState,
+} from "../scripts/lib/state.ts";
+
+describe("prune-dependencies executive reports (report.md & offline report.html)", () => {
+  test("safeProofHref, safeHttpUrl, and serializeForScriptTag block XSS vectors", () => {
+    assert.equal(safeHttpUrl("https://github.com/acme/web/pull/1"), "https://github.com/acme/web/pull/1");
+    assert.equal(safeHttpUrl("http://127.0.0.1:8080/a"), "http://127.0.0.1:8080/a");
+    assert.equal(safeHttpUrl("javascript:alert(1)"), null);
+    assert.equal(safeHttpUrl("data:text/html,<script>alert(1)</script>"), null);
+    assert.equal(safeHttpUrl("vbscript:msgbox(1)"), null);
+
+    assert.equal(safeProofHref("candidates/a/proof/shot.png"), "candidates/a/proof/shot.png");
+    assert.equal(safeProofHref("https://example.com/p.png"), "https://example.com/p.png");
+    assert.equal(safeProofHref("javascript:alert(1)"), null);
+    assert.equal(safeProofHref("JAVASCRIPT:alert(1)"), null);
+    assert.equal(safeProofHref("data:image/svg+xml,<svg onload=alert(1)>"), null);
+    assert.equal(safeProofHref("//evil.example/a.png"), null);
+
+    const serialized = serializeForScriptTag({
+      evil: "</script><img src=x onerror=alert(1)>&\u2028\u2029",
+    });
+    assert.ok(!serialized.includes("</script>"));
+    assert.ok(!serialized.includes("<img"));
+    assert.ok(serialized.includes("\\u003c/script\\u003e"));
+    assert.ok(serialized.includes("\\u0026"));
+    assert.ok(serialized.includes("\\u2028"));
+    assert.ok(serialized.includes("\\u2029"));
+    assert.deepEqual(JSON.parse(serialized), {
+      evil: "</script><img src=x onerror=alert(1)>&\u2028\u2029",
+    });
+  });
+
+  test("renders complete multi-repo fleet report.md and offline report.html with embedded proofs", () => {
+    const dir = mkdtempSync(join(tmpdir(), "prune-report-fleet-"));
+    try {
+      const { activeRunDir } = seedDemoState(dir);
+      const res = generateReport({ runDir: activeRunDir });
+
+      const md = readFileSync(res.mdPath, "utf8");
+      const html = readFileSync(res.htmlPath, "utf8");
+
+      // Inverted-pyramid report.md sections
+      assert.match(md, /# Dependency Prune Report/);
+      assert.match(md, /\*\*Scoreboard:\*\*/);
+      assert.match(md, /\*\*Skill:\*\* build demo3a9f10c2/);
+      assert.match(md, /## Phase B Execution Outcomes/);
+      assert.match(md, /### Draft PRs Opened/);
+      assert.match(md, /### Dry-Run Verified \(Local Only\)/);
+      assert.match(md, /### Not Pursued, Unverified & Failed/);
+      assert.match(md, /## Cross-Repo Duplicate Opportunities/);
+      assert.match(md, /`node-fetch`/);
+      assert.match(md, /`lodash`/);
+      assert.match(md, /## Recommended Shortlist/);
+      assert.match(md, /## Out of scope: upgrades/);
+      assert.match(md, /GHSA-demo-vite-fs-deny/);
+      assert.match(md, /## Ledger re-checks/);
+      assert.match(md, /GHSA-demo-ms-redos/);
+      assert.match(md, /## Leftover Processes & Run Health/);
+      assert.match(md, /pnpm vite --port 4173/);
+      assert.match(md, /## Agent Usage/);
+
+      // Offline HTML CSP & embedded data integrity
+      assert.match(html, /Content-Security-Policy/);
+      assert.match(html, /default-src 'none'/);
+      assert.match(html, /connect-src 'none'/);
+      assert.doesNotMatch(html, /https?:\/\/fonts\.googleapis|cdn\.jsdelivr|unpkg\.com/);
+
+      const embedded = readEmbeddedReportData(html);
+      assert.ok(embedded);
+      assert.equal(embedded.kind, "prune-run-report");
+      assert.equal(embedded.detail.crossRepoOpportunities.length, 2);
+      assert.ok(embedded.detail.shortlist.length >= 10);
+      assert.ok(embedded.detail.osvUpgrades.length >= 4);
+      assert.ok(embedded.detail.ledgerRechecks.length >= 2);
+
+      // Verify image thumbnail inlining (data URI) and verifier rounds
+      const nf = embedded.detail.candidates.find(
+        (c) => c.state.repo === "acme/web-app" && c.state.slug === "node-fetch",
+      );
+      assert.ok(nf);
+      assert.equal(nf.verifier?.rounds.length, 2);
+      assert.equal(nf.verifier?.rounds[0].verdict, "REQUEST_CHANGES");
+      assert.equal(nf.verifier?.rounds[1].verdict, "APPROVE");
+      const svgProof = nf.proofs.find((p) => p.file === "web-fetch-smoke.svg");
+      assert.ok(svgProof?.isImage);
+      assert.ok(svgProof?.url.startsWith("data:image/svg+xml;base64,"));
+      const txtProof = nf.proofs.find((p) => p.file === "clean-reinstall.txt");
+      assert.ok(txtProof?.text?.includes("196 passed"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("--finalize releases leases, redacts secrets, sanitizes malicious URLs, and blocks symlink proof escapes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "prune-report-sec-"));
+    try {
+      const stateRoot = join(dir, "state");
+      const { runDir, meta } = initRun({
+        stateRoot,
+        mode: "draft-pr",
+        repos: ["acme/sec-app"],
+        configSources: [],
+        keepRuns: 10,
+      });
+
+      const lease = claimRepoLease({
+        stateRoot,
+        repo: "acme/sec-app",
+        runId: meta.runId,
+        mode: "draft-pr",
+      });
+      assert.equal(lease.ok, true);
+
+      upsertRepoState(runDir, "acme/sec-app", {
+        phase: "audited",
+        directDepsCount: 5,
+        shortlist: [
+          {
+            slug: "evil-pkg",
+            packageName: "evil-pkg</script><script>alert(1)</script>",
+            ecosystem: "npm",
+            role: "runtime",
+            verdict: "remove",
+            payoff: "high",
+            effort: "low",
+            risk: "low",
+            confidence: "high",
+            reason: "Unused <img src=x onerror=alert(1)>",
+          },
+        ],
+      });
+
+      upsertCandidateState(runDir, "acme/sec-app", "evil-pkg", {
+        packageName: "evil-pkg</script><script>alert(1)</script>",
+        ecosystem: "npm",
+        verdict: "remove",
+        phase: "draft-pr-opened",
+        prUrl: "javascript:alert(1)",
+        proofPaths: ["javascript:alert(2)", "../../outside.txt", "proof/leak.txt"],
+      });
+
+      const candDir = candidateDirPath(runDir, "acme/sec-app", "evil-pkg");
+      const proofDir = candidateProofDir(runDir, "acme/sec-app", "evil-pkg");
+      mkdirSync(proofDir, { recursive: true });
+
+      // Outside secret file referenced via symlink inside proof/
+      const outsideSecret = join(dir, "outside.png");
+      writeFileSync(outsideSecret, "SECRET-OUTSIDE-IMAGE", "utf8");
+      symlinkSync(outsideSecret, join(proofDir, "escape.png"));
+
+      // Log & proof containing tokens that must be redacted
+      const fakeGhToken = "ghp_1234567890abcdefghijklmnop";
+      const fakeOpenAiKey = "sk-proj-1234567890abcdefghij";
+      writeFileSync(
+        join(candDir, "worker.log"),
+        `Authorization: Bearer supersecretbearertoken123456\ntoken=${fakeGhToken}\n`,
+        "utf8",
+      );
+      writeFileSync(
+        join(proofDir, "leak.txt"),
+        `API_KEY=${fakeOpenAiKey}\nnormal output line\n`,
+        "utf8",
+      );
+
+      const res = generateReport({ runDir, finalize: true });
+
+      // Lease released (a second run can now claim it) and finishedAt stamped
+      const nextLease = claimRepoLease({
+        stateRoot,
+        repo: "acme/sec-app",
+        runId: "20261205-999999-next01",
+        mode: "draft-pr",
+      });
+      assert.equal(nextLease.ok, true);
+      assert.ok(readRunMeta(runDir)?.finishedAt);
+
+      const html = readFileSync(res.htmlPath, "utf8");
+      assert.ok(!html.includes("</script><script>alert(1)</script>"));
+      assert.ok(!html.includes(fakeGhToken));
+      assert.ok(!html.includes(fakeOpenAiKey));
+      assert.ok(!html.includes("supersecretbearertoken123456"));
+      assert.ok(!html.includes("SECRET-OUTSIDE-IMAGE"));
+
+      const embedded = readEmbeddedReportData(html);
+      assert.ok(embedded);
+      const cand = embedded.detail.candidates[0];
+      assert.equal(cand.state.prUrl, undefined);
+      assert.ok(!cand.state.proofPaths?.some((p) => p.startsWith("javascript:") || p.includes("..")));
+      assert.ok(cand.embedded.workerLog?.includes("<redacted>"));
+      const leakProof = cand.proofs.find((p) => p.file === "leak.txt");
+      assert.ok(leakProof?.text?.includes("<redacted>"));
+      assert.ok(leakProof?.text?.includes("normal output line"));
+      assert.equal(cand.proofs.find((p) => p.file === "escape.png"), undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

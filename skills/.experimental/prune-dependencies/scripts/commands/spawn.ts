@@ -18,12 +18,14 @@ import {
 } from "../lib/harnesses.ts";
 import { checkAgentSpec, type AgentCheckResult } from "../lib/preflight.ts";
 import { isFullCommitSha, parseVerifierOutput } from "../lib/security.ts";
+import { addSpawnUsage, collectSpawnStats } from "../lib/session-stats.ts";
 import {
   appendEvent,
   candidateDirPath,
   candidateProofDir,
   candidateSlug,
   readVerifierRecord,
+  recordCandidateUsage,
   upsertCandidateState,
   verifierMdPath,
   writeVerifierRecord,
@@ -248,6 +250,30 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
     env,
     checkTimeoutMs: options.checkTimeoutMs,
   });
+
+  if (res.launched && options.runDir && options.repo && options.slug) {
+    try {
+      const statsOutcome = collectSpawnStats(res.harness, res.sessionId, res.stdout, { env });
+      const workerMeta =
+        options.role === "worker"
+          ? {
+              harness: res.harness,
+              ...(res.model ? { model: res.model } : {}),
+              ...(res.effort ? { effort: res.effort } : {}),
+            }
+          : undefined;
+      recordCandidateUsage(
+        options.runDir,
+        options.repo,
+        options.slug,
+        options.role,
+        (prev) => addSpawnUsage(prev, statsOutcome, res.harness),
+        workerMeta,
+      );
+    } catch {
+      // Usage stats are best-effort and must never fail a spawn.
+    }
+  }
 
   let tampered: string | undefined;
   if (options.role === "verifier" && beforeSnapshot) {

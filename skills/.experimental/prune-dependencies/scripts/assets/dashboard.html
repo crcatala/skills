@@ -1,0 +1,1395 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Prune Dependencies — Monitor</title>
+  <!--@prune-run-data-->
+  <style>
+    /*
+     * Unified self-contained page: served live over SSE by `cli.ts monitor --web`,
+     * or rendered offline from embedded JSON as `report.html`. Zero external
+     * fonts, scripts, or network assets.
+     */
+    :root {
+      --bg: #f3f1ec; --col: #ebe8e1; --card: #fffefb; --card-2: #f8f6f1; --line: #e2ded5; --line-2: #d3cec3;
+      --text: #23211c; --muted: #6f6a5f; --faint: #a7a197;
+      --ok: #2f7d4f; --ok-bg: #e3f0e6;
+      --run: #3758d6; --run-bg: #e6eafb;
+      --warn: #b5620e; --warn-bg: #f8ead8;
+      --fail: #c03a2b; --fail-bg: #f8e1dd;
+      --accent: #7448c8; --accent-bg: #ece5f8;
+      --teal: #1d7a85; --teal-bg: #e1f1f3;
+      --skip: #7a7469; --skip-bg: #ecebe6;
+      --shadow: 0 1px 0 rgba(35,33,28,.04), 0 1px 3px rgba(35,33,28,.08);
+      --shadow-up: 0 8px 24px rgba(35,33,28,.14), 0 1px 3px rgba(35,33,28,.08);
+      --sans: "Geist", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --mono: "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color-scheme: light;
+    }
+    :root[data-theme="dark"] {
+      --bg: #161513; --col: #1d1c19; --card: #25231f; --card-2: #2b2925; --line: #33302b; --line-2: #3f3b35;
+      --text: #efece5; --muted: #a39d91; --faint: #6c675e;
+      --ok: #6fcf97; --ok-bg: rgba(111,207,151,.14);
+      --run: #8ea2ff; --run-bg: rgba(142,162,255,.15);
+      --warn: #f0a656; --warn-bg: rgba(240,166,86,.15);
+      --fail: #f28b7d; --fail-bg: rgba(242,139,125,.15);
+      --accent: #c3a6ff; --accent-bg: rgba(195,166,255,.15);
+      --teal: #5bc6d2; --teal-bg: rgba(91,198,210,.14);
+      --skip: #9c968b; --skip-bg: rgba(156,150,139,.15);
+      --shadow: 0 1px 0 rgba(0,0,0,.2), 0 0 0 1px rgba(255,255,255,.03);
+      --shadow-up: 0 12px 30px rgba(0,0,0,.5);
+      color-scheme: dark;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #161513; --col: #1d1c19; --card: #25231f; --card-2: #2b2925; --line: #33302b; --line-2: #3f3b35;
+        --text: #efece5; --muted: #a39d91; --faint: #6c675e;
+        --ok: #6fcf97; --ok-bg: rgba(111,207,151,.14);
+        --run: #8ea2ff; --run-bg: rgba(142,162,255,.15);
+        --warn: #f0a656; --warn-bg: rgba(240,166,86,.15);
+        --fail: #f28b7d; --fail-bg: rgba(242,139,125,.15);
+        --accent: #c3a6ff; --accent-bg: rgba(195,166,255,.15);
+        --teal: #5bc6d2; --teal-bg: rgba(91,198,210,.14);
+        --skip: #9c968b; --skip-bg: rgba(156,150,139,.15);
+        --shadow: 0 1px 0 rgba(0,0,0,.2), 0 0 0 1px rgba(255,255,255,.03);
+        --shadow-up: 0 12px 30px rgba(0,0,0,.5);
+        color-scheme: dark;
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--bg); color: var(--text); }
+    body { font: 13px/1.45 var(--sans); -webkit-font-smoothing: antialiased; min-height: 100vh; }
+    a { color: inherit; }
+    code { font-family: var(--mono); font-size: 11.5px; }
+    button, input, select { font: inherit; }
+    .hidden { display: none !important; }
+
+    /* Sticky Header */
+    header.top {
+      position: sticky; top: 0; z-index: 30;
+      padding: 14px 22px 10px; display: grid; gap: 10px;
+      background: color-mix(in srgb, var(--bg) 90%, transparent);
+      backdrop-filter: blur(14px) saturate(1.2);
+      border-bottom: 1px solid var(--line);
+    }
+    .hrow { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
+    .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand .mark {
+      width: 30px; height: 30px; border-radius: 9px; background: var(--text); color: var(--bg);
+      display: grid; place-items: center; font-weight: 700; font-size: 13px; flex: none;
+    }
+    .brand h1 { margin: 0; font-size: 15px; font-weight: 650; line-height: 1.2; }
+    .brand .sub { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; flex-wrap: wrap; }
+    .mono { font-family: var(--mono); font-size: 11.5px; }
+    .run-select {
+      border: 1px solid var(--line-2); border-radius: 7px; background: var(--card); color: var(--text);
+      font: 11.5px var(--mono); padding: 2px 8px; cursor: pointer; max-width: 240px;
+    }
+    .clock {
+      display: flex; align-items: center; gap: 9px; padding: 0 12px; height: 32px;
+      border-radius: 10px; background: var(--card); box-shadow: var(--shadow);
+    }
+    .clock .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
+    .clock.live .dot { background: var(--ok); animation: pulse 1.6s infinite; }
+    .clock.connecting .dot { background: var(--warn); }
+    .clock.error .dot { background: var(--fail); }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 55%, transparent); }
+      70% { box-shadow: 0 0 0 7px transparent; }
+      100% { box-shadow: 0 0 0 0 transparent; }
+    }
+    .clock .lbl { display: grid; line-height: 1.1; }
+    .clock .lbl small { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .07em; font-weight: 600; }
+    .clock .lbl span { font-size: 10.5px; color: var(--faint); }
+    .clock .v { font-family: var(--mono); font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; }
+    .hmeta { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .pill-btn {
+      display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px;
+      border-radius: 999px; background: var(--card); box-shadow: var(--shadow);
+      font-size: 12px; color: var(--muted); border: 0; cursor: pointer;
+    }
+    .pill-btn:hover { color: var(--text); box-shadow: var(--shadow-up); }
+    .pill-btn b { color: var(--text); font-weight: 600; }
+    .theme-seg { display: inline-grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 2px; border-radius: 9px; background: var(--col); }
+    .theme-seg button {
+      border: 0; background: transparent; cursor: pointer; padding: 3px 8px;
+      border-radius: 7px; font-size: 11.5px; color: var(--muted);
+    }
+    .theme-seg button.on { background: var(--card); color: var(--text); box-shadow: var(--shadow); font-weight: 500; }
+
+    /* Scoreboard & Repo chips */
+    .summary-line { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
+    .summary-line .big { color: var(--text); font-size: 14px; font-weight: 650; }
+    .summary-line .n { font-weight: 650; font-variant-numeric: tabular-nums; }
+    .n-ok { color: var(--ok); } .n-run { color: var(--run); } .n-warn { color: var(--warn); } .n-fail { color: var(--fail); } .n-accent { color: var(--accent); }
+    .repo-chips { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+    .chip {
+      border: 0; cursor: pointer; display: inline-flex; gap: 5px; align-items: center;
+      height: 25px; padding: 0 10px; border-radius: 999px; font-size: 11.5px;
+      color: var(--muted); background: transparent; box-shadow: inset 0 0 0 1px var(--line-2);
+    }
+    .chip:hover { color: var(--text); }
+    .chip.on { background: var(--text); color: var(--bg); box-shadow: none; }
+    .chip i { font-style: normal; font-family: var(--mono); font-size: 10.5px; opacity: .75; }
+
+    /* Layout */
+    main { max-width: 1440px; margin: 0 auto; padding: 16px 22px 64px; display: grid; gap: 20px; }
+    .panel { background: var(--card); border-radius: 14px; box-shadow: var(--shadow); padding: 14px 16px; }
+    .sec-head { display: flex; align-items: baseline; gap: 10px; margin: 0 0 10px; flex-wrap: wrap; }
+    .sec-head h2 { margin: 0; font-size: 14px; font-weight: 650; }
+    .sec-head .cnt { font-family: var(--mono); font-size: 11.5px; color: var(--muted); background: var(--col); padding: 1px 7px; border-radius: 999px; }
+    .sec-head .sub { color: var(--muted); font-size: 12px; margin-left: auto; }
+    .empty-box { color: var(--faint); font-size: 12.5px; padding: 14px; border: 1.5px dashed var(--line-2); border-radius: 10px; text-align: center; }
+
+    /* Alerts */
+    .alerts { display: grid; gap: 6px; }
+    .alert { display: flex; gap: 10px; align-items: flex-start; padding: 9px 12px; border-radius: 10px; background: var(--warn-bg); font-size: 12.5px; color: var(--text); }
+    .alert.err { background: var(--fail-bg); }
+    .alert .tag-a { font-weight: 650; color: var(--warn); flex: none; }
+    .alert.err .tag-a { color: var(--fail); }
+
+    /* Badges */
+    .badge {
+      display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600;
+      padding: 2px 7px; border-radius: 999px; white-space: nowrap;
+    }
+    .b-ok { background: var(--ok-bg); color: var(--ok); }
+    .b-run { background: var(--run-bg); color: var(--run); }
+    .b-warn { background: var(--warn-bg); color: var(--warn); }
+    .b-fail { background: var(--fail-bg); color: var(--fail); }
+    .b-accent { background: var(--accent-bg); color: var(--accent); }
+    .b-teal { background: var(--teal-bg); color: var(--teal); }
+    .b-skip { background: var(--skip-bg); color: var(--skip); }
+
+    /* Repo progress grid */
+    .repo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+    .repo-card {
+      background: var(--card-2); border-radius: 11px; padding: 10px 12px;
+      box-shadow: inset 0 0 0 1px var(--line); display: grid; gap: 5px;
+    }
+    .repo-card .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .repo-card .nm { font-weight: 600; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .repo-card .meta { color: var(--muted); font-size: 11.5px; display: flex; gap: 8px; flex-wrap: wrap; }
+    .repo-card .inv-link {
+      border: 0; background: var(--col); color: var(--text); font-size: 11px; padding: 2px 7px;
+      border-radius: 6px; cursor: pointer; justify-self: start;
+    }
+    .repo-card .inv-link:hover { background: var(--line-2); }
+
+    /* Cross-repo duplicate callout */
+    .dup-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+    .dup-card {
+      border: 0; text-align: left; cursor: pointer; background: var(--accent-bg);
+      border-radius: 11px; padding: 10px 12px; display: grid; gap: 5px; color: var(--text);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+    }
+    .dup-card:hover { box-shadow: inset 0 0 0 1.5px var(--accent); }
+    .dup-card .top { display: flex; align-items: center; gap: 7px; }
+    .dup-card .pkg { font-weight: 650; font-size: 13px; }
+    .dup-card .repos { font-size: 11.5px; color: var(--muted); }
+
+    /* Phase B execution cards */
+    .filter-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+    .cand-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 10px; }
+    .cand-card {
+      border: 0; text-align: left; cursor: pointer; background: var(--card-2);
+      border-radius: 12px; padding: 12px 13px; display: grid; gap: 7px;
+      box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow .15s, transform .12s;
+      color: var(--text); align-content: start;
+    }
+    .cand-card:hover { box-shadow: var(--shadow-up); transform: translateY(-1px); }
+    .cand-card .l1 { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .cand-card .pkg { font-weight: 650; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cand-card .eco { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+    .cand-card .l2 { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); flex-wrap: wrap; }
+    .cand-card .delta { font-family: var(--mono); font-size: 11.5px; color: var(--ok); }
+    .cand-card .msg { font-size: 12px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .cand-card .foot { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 7px; margin-top: 2px; }
+    .cand-card .foot .r { margin-left: auto; font-family: var(--mono); }
+
+    /* Shortlist table */
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+    .controls input[type="search"], .controls select {
+      height: 30px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--line-2);
+      background: var(--card-2); color: var(--text); font-size: 12px;
+    }
+    .controls input[type="search"] { min-width: 220px; flex: 1; max-width: 340px; }
+    .tbl-wrap { overflow-x: auto; }
+    table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    table.tbl th {
+      text-align: left; font-size: 11px; font-weight: 600; text-transform: uppercase;
+      letter-spacing: .05em; color: var(--faint); padding: 7px 9px; border-bottom: 1px solid var(--line);
+      white-space: nowrap;
+    }
+    table.tbl td { padding: 8px 9px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    table.tbl tr.clickable { cursor: pointer; }
+    table.tbl tr.clickable:hover { background: var(--card-2); }
+    .rubric { font-family: var(--mono); font-size: 11px; font-weight: 600; }
+    .r-good { color: var(--ok); } .r-mid { color: var(--warn); } .r-bad { color: var(--fail); }
+
+    /* Two-column secondary sections */
+    .twocol { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    @media (max-width: 960px) { .twocol { grid-template-columns: 1fr; } }
+    .item-list { display: grid; gap: 8px; }
+    .item-row {
+      background: var(--card-2); border-radius: 10px; padding: 9px 11px;
+      box-shadow: inset 0 0 0 1px var(--line); display: grid; gap: 3px;
+    }
+    .item-row .top { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
+    .item-row .note { font-size: 12px; color: var(--muted); }
+    details.fold summary { cursor: pointer; font-weight: 600; font-size: 13px; color: var(--text); }
+    details.fold[open] summary { margin-bottom: 10px; }
+
+    /* Modal Drawer */
+    .modal {
+      position: fixed; inset: 0; z-index: 50; display: none; place-items: center;
+      padding: 20px; background: rgba(24,22,18,.48); backdrop-filter: blur(3px);
+    }
+    .modal.open { display: grid; }
+    .sheet {
+      width: min(1120px, 100%); max-height: min(88vh, 900px); background: var(--card);
+      border-radius: 16px; box-shadow: 0 30px 80px rgba(0,0,0,.35);
+      display: grid; grid-template-rows: auto 1fr; overflow: hidden;
+    }
+    .sh-head {
+      padding: 16px 20px 12px; display: grid; grid-template-columns: 1fr auto; gap: 4px 12px;
+      border-bottom: 1px solid var(--line);
+    }
+    .sh-head h2 { margin: 0; font-size: 18px; font-weight: 650; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .sh-head .sub { font-size: 12px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .sh-head .sub a { color: var(--run); text-decoration: none; font-weight: 500; }
+    .sh-head .sub a:hover { text-decoration: underline; }
+    .close-btn {
+      border: 0; background: var(--col); color: var(--text); cursor: pointer;
+      width: 30px; height: 30px; border-radius: 8px; font-weight: 600; font-size: 14px;
+    }
+    .close-btn:hover { background: var(--line-2); }
+    .sh-body { display: grid; grid-template-columns: 360px minmax(0, 1fr); min-height: 0; }
+    .sh-body.single { grid-template-columns: 1fr; }
+    @media (max-width: 860px) { .sh-body { grid-template-columns: 1fr; overflow: auto; } }
+    .sh-left { border-right: 1px solid var(--line); overflow: auto; padding: 14px 16px; background: var(--card-2); display: grid; gap: 14px; align-content: start; }
+    .sh-right { overflow: auto; padding: 14px 20px 24px; display: grid; gap: 16px; align-content: start; }
+    .sh-sec h3 { margin: 0 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); font-weight: 650; }
+    .timeline { display: grid; gap: 6px; }
+    .tl-row { display: grid; grid-template-columns: 64px 1fr; gap: 8px; font-size: 11.5px; border-left: 2px solid var(--line-2); padding-left: 8px; }
+    .tl-row .tm { font-family: var(--mono); color: var(--faint); font-size: 11px; }
+    .facts { display: grid; grid-template-columns: 92px 1fr; gap: 4px 10px; margin: 0; font-size: 12px; }
+    .facts dt { color: var(--muted); } .facts dd { margin: 0; overflow-wrap: anywhere; }
+
+    /* Verifier rounds */
+    .v-round { background: var(--card-2); border-radius: 10px; padding: 10px 12px; box-shadow: inset 0 0 0 1px var(--line); display: grid; gap: 5px; }
+    .v-round .top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .findings { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 4px; font-size: 12px; }
+    .findings li { padding: 4px 7px; border-radius: 6px; background: var(--card); }
+    .sev-blocking { border-left: 3px solid var(--fail); }
+    .sev-warning { border-left: 3px solid var(--warn); }
+    .sev-note { border-left: 3px solid var(--line-2); }
+
+    /* Proof gallery & Logs */
+    .proof-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+    .proof-thumb {
+      border: 0; padding: 0; cursor: zoom-in; display: grid; border-radius: 10px; overflow: hidden;
+      background: var(--card-2); box-shadow: inset 0 0 0 1px var(--line); text-align: left;
+    }
+    .proof-thumb img { width: 100%; aspect-ratio: 16/10; object-fit: cover; display: block; background: #0f172a; }
+    .proof-cap { font: 11px var(--mono); color: var(--muted); padding: 5px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .proof-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .proof-pill {
+      border: 0; cursor: pointer; display: inline-flex; gap: 5px; align-items: center;
+      height: 26px; padding: 0 10px; border-radius: 999px; background: var(--col);
+      font: 11.5px var(--mono); color: var(--text); text-decoration: none;
+    }
+    .proof-pill:hover { background: var(--line-2); }
+    .tabs { display: inline-flex; gap: 3px; padding: 3px; border-radius: 9px; background: var(--col); margin-bottom: 8px; flex-wrap: wrap; }
+    .tabs button { border: 0; background: transparent; cursor: pointer; padding: 4px 10px; font-size: 12px; color: var(--muted); border-radius: 7px; }
+    .tabs button.on { background: var(--card); color: var(--text); box-shadow: var(--shadow); font-weight: 500; }
+    .log-box {
+      margin: 0; font: 11.5px/1.55 var(--mono); background: #171512; color: #e2ddd2;
+      border-radius: 10px; padding: 12px 14px; max-height: 360px; overflow: auto;
+      white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+
+    /* Lightbox */
+    .lightbox { position: fixed; inset: 0; z-index: 70; display: none; place-items: center; background: rgba(8,8,12,.84); padding: 28px; }
+    .lightbox.open { display: grid; }
+    .lightbox figure { margin: 0; max-width: min(1100px, 94vw); display: grid; gap: 10px; }
+    .lightbox img { max-width: 100%; max-height: 78vh; border-radius: 10px; background: #111; }
+    .lightbox pre { margin: 0; max-height: 74vh; overflow: auto; min-width: min(720px, 90vw); background: #171512; color: #e2ddd2; padding: 16px 18px; border-radius: 10px; font: 12px/1.6 var(--mono); white-space: pre-wrap; }
+    .lightbox figcaption { color: #e4e4e7; font-size: 13px; display: flex; justify-content: space-between; gap: 16px; }
+    .lightbox .lb-close { border: 0; background: transparent; cursor: pointer; position: fixed; top: 16px; right: 20px; color: #fff; font-size: 13px; font-weight: 600; }
+
+    footer.foot-bar { max-width: 1440px; margin: 0 auto; padding: 0 22px 28px; color: var(--faint); font-size: 11.5px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <div class="hrow">
+      <div class="brand">
+        <div class="mark" aria-hidden="true">P</div>
+        <div>
+          <h1>Prune Dependencies</h1>
+          <div class="sub" id="brand-sub"></div>
+        </div>
+      </div>
+      <div class="clock" id="clock" role="status">
+        <i class="dot"></i>
+        <div class="lbl"><small id="clock-k">Elapsed</small><span id="clock-s">connecting…</span></div>
+        <span class="v" id="clock-v">—</span>
+      </div>
+      <div class="hmeta">
+        <button class="pill-btn hidden" id="usage-pill" type="button"></button>
+        <div class="theme-seg" id="theme-seg" role="radiogroup" aria-label="Theme"></div>
+      </div>
+    </div>
+    <div class="hrow">
+      <div class="summary-line" id="sumline"></div>
+      <div class="repo-chips" id="repo-chips" role="group" aria-label="Filter by repository"></div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="alerts" id="alerts"></div>
+    <section class="panel" id="sec-repos"></section>
+    <section class="panel hidden" id="sec-dups"></section>
+    <section class="panel" id="sec-phaseb"></section>
+    <section class="panel" id="sec-shortlist"></section>
+    <div class="twocol">
+      <section class="panel" id="sec-osv"></section>
+      <section class="panel" id="sec-ledger"></section>
+    </div>
+    <div class="twocol">
+      <section class="panel" id="sec-kept"></section>
+      <section class="panel" id="sec-guardrails"></section>
+    </div>
+  </main>
+
+  <footer class="foot-bar" id="foot-bar"></footer>
+
+  <div class="modal" id="modal">
+    <div class="sheet" role="dialog" aria-modal="true" id="sheet"></div>
+  </div>
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" tabindex="-1"></div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      function el(tag, props, ...children) {
+        const node = document.createElement(tag);
+        if (props) {
+          for (const [k, v] of Object.entries(props)) {
+            if (v === undefined || v === null || v === false) continue;
+            if (k === "class") node.className = v;
+            else if (k === "text") node.textContent = String(v);
+            else if (k === "style" && typeof v === "object") Object.assign(node.style, v);
+            else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2).toLowerCase(), v);
+            else node.setAttribute(k, v === true ? "" : String(v));
+          }
+        }
+        for (const child of children.flat(Infinity)) {
+          if (child === null || child === undefined || child === false) continue;
+          node.appendChild(typeof child === "string" || typeof child === "number" ? document.createTextNode(String(child)) : child);
+        }
+        return node;
+      }
+
+      function clear(node) {
+        while (node.firstChild) node.removeChild(node.firstChild);
+        return node;
+      }
+
+      function put(node, ...children) {
+        clear(node);
+        for (const c of children.flat(Infinity)) {
+          if (c === null || c === undefined || c === false) continue;
+          node.appendChild(typeof c === "string" || typeof c === "number" ? document.createTextNode(String(c)) : c);
+        }
+        return node;
+      }
+
+      const $ = (id) => document.getElementById(id);
+
+      function safeHttpUrl(raw) {
+        if (!raw || typeof raw !== "string") return null;
+        try {
+          const u = new URL(raw);
+          if (u.protocol === "https:" || u.protocol === "http:") return u.toString();
+        } catch {
+          return null;
+        }
+        return null;
+      }
+
+      function safeAssetUrl(raw, forImage) {
+        if (!raw || typeof raw !== "string") return null;
+        if (/^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(raw)) return raw;
+        if (raw.startsWith("/api/runs/")) return raw;
+        if (forImage) return null;
+        if (raw.startsWith("//") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) return null;
+        return raw;
+      }
+
+      function fmtDur(sec) {
+        sec = Math.max(0, Math.round(sec || 0));
+        if (sec < 60) return sec + "s";
+        const h = Math.floor(sec / 3600);
+        const m = Math.floor((sec % 3600) / 60);
+        const s = sec % 60;
+        if (h) return `${h}h ${String(m).padStart(2, "0")}m`;
+        return s ? `${m}m ${String(s).padStart(2, "0")}s` : `${m}m`;
+      }
+
+      function fmtTokens(n) {
+        if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M`;
+        if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k`;
+        return String(n || 0);
+      }
+
+      function fmtTimeShort(iso) {
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return "--:--:--";
+        return d.toISOString().slice(11, 19) + "Z";
+      }
+
+      function fmtBytes(n) {
+        if (!n) return "0 B";
+        if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
+        if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+        return `${n} B`;
+      }
+
+      const STATIC_DATA = (() => {
+        const node = document.getElementById("prune-run-data");
+        if (!node) return null;
+        try { return JSON.parse(node.textContent || "null"); } catch { return null; }
+      })();
+
+      const store = {
+        get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+        set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+      };
+
+      const state = {
+        isStatic: Boolean(STATIC_DATA),
+        runs: [],
+        runId: null,
+        detail: null,
+        events: [],
+        connection: "connecting",
+        theme: store.get("prune-monitor.theme") || "system",
+        repo: null,
+        phaseBFilter: "all",
+        shortlistFilters: { verdict: "", payoff: "", risk: "", search: "" },
+        openModal: null, // { kind: "candidate", candId } | { kind: "usage" } | { kind: "inventory", repoId, repo }
+        activeTab: "verifierMd",
+        artifactCache: new Map(),
+        eventSource: null,
+        logSource: null,
+      };
+
+      function applyTheme() {
+        if (state.theme === "system") delete document.documentElement.dataset.theme;
+        else document.documentElement.dataset.theme = state.theme;
+        renderThemeSeg();
+      }
+
+      function renderThemeSeg() {
+        const seg = $("theme-seg");
+        if (!seg) return;
+        put(seg, [["system", "Auto"], ["light", "Light"], ["dark", "Dark"]].map(([id, label]) =>
+          el("button", {
+            type: "button",
+            class: state.theme === id ? "on" : "",
+            "aria-checked": String(state.theme === id),
+            text: label,
+            onclick: () => { state.theme = id; store.set("prune-monitor.theme", id); applyTheme(); },
+          }),
+        ));
+      }
+      applyTheme();
+
+      function verdictTone(v) {
+        if (v === "remove" || v === "replace-native") return "b-ok";
+        if (v === "trim" || v === "regroup" || v === "swap") return "b-teal";
+        if (v === "inline" || v === "vendor") return "b-warn";
+        return "b-skip";
+      }
+
+      function phaseTone(p) {
+        if (p === "draft-pr-opened" || p === "dry-run-verified" || p === "verified") return "b-ok";
+        if (p === "working" || p === "preparing" || p === "verifying") return "b-run";
+        if (p === "not-pursued" || p === "unverified") return "b-warn";
+        if (p === "failed") return "b-fail";
+        return "b-skip";
+      }
+
+      function repoPhaseTone(p) {
+        if (p === "audited") return "b-ok";
+        if (p === "auditing") return "b-run";
+        if (p === "repo-busy") return "b-warn";
+        if (p === "failed") return "b-fail";
+        return "b-skip";
+      }
+
+      function rubricClass(level, higherIsBetter) {
+        if (higherIsBetter) return level === "high" ? "r-good" : level === "medium" ? "r-mid" : "r-bad";
+        return level === "low" ? "r-good" : level === "medium" ? "r-mid" : "r-bad";
+      }
+
+      function renderHeader() {
+        const d = state.detail;
+        const meta = (d && d.meta) || {};
+        const runId = (d && d.runId) || state.runId;
+        document.title = runId ? `Prune Dependencies · ${runId}${state.isStatic ? " — report" : ""}` : "Prune Dependencies — Monitor";
+
+        const sub = $("brand-sub");
+        const subItems = [];
+        if (!state.isStatic && state.runs.length > 1) {
+          const sel = el("select", { class: "run-select", "aria-label": "Select run", onchange: (e) => selectRun(e.target.value) },
+            state.runs.map((r) => {
+              const o = el("option", { value: r.runId, text: `${r.runId} (${r.mode})${r.active ? " · live" : ""}` });
+              if (r.runId === runId) o.selected = true;
+              return o;
+            }),
+          );
+          subItems.push(sel);
+        } else if (runId) {
+          subItems.push(el("span", { class: "mono", text: runId }));
+        }
+        if (meta.mode) subItems.push(el("span", { class: "badge " + (meta.mode === "draft-pr" ? "b-accent" : meta.mode === "dry-run" ? "b-teal" : "b-skip"), text: meta.mode }));
+        if (meta.fromAuditRunId) subItems.push(el("span", { class: "mono", text: `from-audit ${meta.fromAuditRunId}` }));
+        if (d && d.view && d.view.agents) subItems.push(el("span", { text: d.view.agents }));
+        put(sub, subItems);
+
+        const clock = $("clock");
+        const conn = state.isStatic ? "static" : !d ? state.connection : d.active ? state.connection : "finished";
+        clock.className = "clock " + conn;
+        $("clock-k").textContent = d && d.active ? (state.isStatic ? "Snapshot" : "Elapsed") : "Duration";
+        $("clock-s").textContent = !d ? (state.connection === "error" ? "monitor unreachable" : "connecting…")
+          : state.isStatic ? "offline report"
+          : d.active ? (state.connection === "live" ? "live SSE" : "reconnecting…")
+          : "finished";
+        const startMs = Date.parse(meta.startedAt || "");
+        const endMs = meta.finishedAt ? Date.parse(meta.finishedAt) : Date.now();
+        $("clock-v").textContent = Number.isFinite(startMs) ? fmtDur((endMs - startMs) / 1000) : "—";
+
+        const pill = $("usage-pill");
+        if (d) {
+          const rows = (d.view && d.view.usageRows) || [];
+          const tokens = rows.reduce((a, r) => a + (r.tokens || 0), 0);
+          const cost = rows.reduce((a, r) => a + (r.costUsd || 0), 0);
+          pill.classList.remove("hidden");
+          put(pill, tokens ? [el("b", { text: fmtTokens(tokens) }), " tokens"] : "Agents & usage", cost ? [" · ", el("b", { text: "$" + cost.toFixed(2) })] : null);
+          pill.onclick = () => openUsageModal();
+        } else {
+          pill.classList.add("hidden");
+        }
+
+        const sl = $("sumline");
+        if (!d) {
+          put(sl, el("span", { class: "big", text: state.connection === "error" ? "Monitor unreachable" : "Waiting for run data…" }));
+        } else {
+          const c = d.counts || {};
+          const bits = [];
+          const add = (n, cls, label) => { if (n) bits.push(el("span", null, el("span", { class: "n " + cls, text: n }), " " + label)); };
+          add(c.shortlistTotal, "n-accent", "shortlisted");
+          if (c.removableExclusivePackages) bits.push(el("span", null, el("span", { class: "n n-ok", text: `-${c.removableExclusivePackages}` }), " excl pkgs"));
+          add(c.draftPrsOpened, "n-ok", "draft PR" + (c.draftPrsOpened === 1 ? "" : "s"));
+          add(c.dryRunVerified, "n-ok", "dry-run verified");
+          add(c.inProgress, "n-run", "active");
+          add(c.notPursued, "n-warn", "not pursued");
+          add(c.unverified, "n-warn", "unverified");
+          add(c.failed, "n-fail", "failed");
+          add(c.osvUpgradeAlerts, "n-warn", "OSV upgrades");
+          add(c.ledgerRecheckHits, "n-warn", "ledger re-checks");
+          const big = `${c.reposAudited || 0}/${c.reposTotal || 0} repos audited` + (c.reposBusy ? ` (${c.reposBusy} busy)` : "");
+          put(sl, el("span", { class: "big", text: big }), bits);
+        }
+
+        const rc = $("repo-chips");
+        const repoNames = d ? Array.from(new Set([
+          ...((d.meta && d.meta.repos) || []),
+          ...(d.repos || []).map((r) => r.state.repo),
+          ...(d.candidates || []).map((c) => c.state.repo),
+        ])).sort() : [];
+        if (state.repo && !repoNames.includes(state.repo)) state.repo = null;
+        if (repoNames.length < 2) {
+          put(rc);
+        } else {
+          put(rc,
+            el("button", { type: "button", class: "chip" + (state.repo ? "" : " on"), text: "All repos", onclick: () => { state.repo = null; renderBody(); renderHeader(); } }),
+            repoNames.map((r) => el("button", {
+              type: "button",
+              class: "chip" + (state.repo === r ? " on" : ""),
+              title: r,
+              onclick: () => { state.repo = state.repo === r ? null : r; renderBody(); renderHeader(); },
+            }, r.split("/")[1] || r, el("i", { text: (d.shortlist || []).filter((s) => s.repo === r).length }))),
+          );
+        }
+      }
+
+      function renderBody() {
+        const d = state.detail;
+        if (!d) return;
+        const repoFilter = (r) => !state.repo || r === state.repo;
+
+        // 1. Alerts & Leftover Processes
+        const alertsRoot = $("alerts");
+        const alertNodes = [];
+        for (const w of (d.view && d.view.warnings) || []) {
+          const isErr = /failed|still running/i.test(w);
+          alertNodes.push(el("div", { class: "alert" + (isErr ? " err" : "") }, el("span", { class: "tag-a", text: isErr ? "Alert" : "Note" }), el("span", { text: w })));
+        }
+        put(alertsRoot, alertNodes);
+
+        // 2. Repo Audit Progress
+        const reposRoot = $("sec-repos");
+        const repos = (d.repos || []).filter((r) => repoFilter(r.state.repo));
+        put(reposRoot,
+          el("div", { class: "sec-head" },
+            el("h2", { text: "Repository Audit Progress" }),
+            el("span", { class: "cnt", text: repos.length }),
+            el("span", { class: "sub", text: `${d.counts.directDepsTotal || 0} direct deps inventoried` }),
+          ),
+          repos.length === 0
+            ? el("div", { class: "empty-box", text: "No repositories audited yet." })
+            : el("div", { class: "repo-grid" }, repos.map((r) => {
+                const s = r.state;
+                const metaParts = [];
+                if (s.stacks && s.stacks.length) metaParts.push(s.stacks.join(", "));
+                if (s.directDepsCount !== undefined) metaParts.push(`${s.directDepsCount} direct deps`);
+                if (s.shortlist) metaParts.push(`${s.shortlist.length} shortlisted`);
+                if (s.existingPrunePrs && s.existingPrunePrs.length) metaParts.push(`${s.existingPrunePrs.length} existing prune PR`);
+                return el("div", { class: "repo-card" },
+                  el("div", { class: "top" },
+                    el("span", { class: "nm", text: s.repo, title: s.repo }),
+                    el("span", { class: "badge " + repoPhaseTone(s.phase), text: s.phase }),
+                  ),
+                  el("div", { class: "meta", text: metaParts.join(" · ") || (s.busyReason || s.error || "—") }),
+                  r.hasInventory ? el("button", { type: "button", class: "inv-link", text: "View inventory.md", onclick: () => openInventoryModal(r.repoId, s.repo) }) : null,
+                );
+              })),
+        );
+
+        // 3. Cross-Repo Duplicate Opportunities
+        const dupsRoot = $("sec-dups");
+        const dups = (d.crossRepoOpportunities || []).filter((g) => !state.repo || g.repos.includes(state.repo));
+        dupsRoot.classList.toggle("hidden", dups.length === 0);
+        if (dups.length > 0) {
+          put(dupsRoot,
+            el("div", { class: "sec-head" },
+              el("h2", { text: "Cross-Repo Duplicate Opportunities" }),
+              el("span", { class: "cnt", text: dups.length }),
+              el("span", { class: "sub", text: "Same dependency flagged across multiple repositories — click to filter shortlist" }),
+            ),
+            el("div", { class: "dup-grid" }, dups.map((g) => el("button", {
+              type: "button",
+              class: "dup-card",
+              onclick: () => {
+                state.shortlistFilters.search = g.packageName;
+                renderShortlist();
+                $("sec-shortlist").scrollIntoView({ behavior: "smooth", block: "start" });
+              },
+            },
+              el("div", { class: "top" },
+                el("span", { class: "pkg", text: g.packageName }),
+                el("span", { class: "badge b-accent", text: `${g.repos.length} repos` }),
+                g.totalExclusivePackages ? el("span", { class: "badge b-ok", text: `-${g.totalExclusivePackages} excl` }) : null,
+              ),
+              el("div", { class: "repos", text: `${g.ecosystem} · ${g.verdicts.join(" / ")} · ${g.repos.join(", ")}` }),
+            ))),
+          );
+        }
+
+        // 4. Phase B Execution Cards
+        const phaseBRoot = $("sec-phaseb");
+        const allPhaseB = (d.candidates || []).filter((c) => c.state.phase !== "shortlisted" && repoFilter(c.state.repo));
+        const filterDefs = [
+          ["all", "All", allPhaseB.length],
+          ["active", "Active", allPhaseB.filter((c) => ["queued", "preparing", "working", "verifying", "verified"].includes(c.state.phase)).length],
+          ["draft-pr-opened", "Draft PRs", allPhaseB.filter((c) => c.state.phase === "draft-pr-opened").length],
+          ["dry-run-verified", "Dry-Run", allPhaseB.filter((c) => c.state.phase === "dry-run-verified").length],
+          ["not-pursued", "Not Pursued", allPhaseB.filter((c) => c.state.phase === "not-pursued").length],
+          ["unverified", "Unverified", allPhaseB.filter((c) => c.state.phase === "unverified").length],
+          ["failed", "Failed", allPhaseB.filter((c) => c.state.phase === "failed").length],
+        ];
+        const visiblePhaseB = allPhaseB.filter((c) => {
+          if (state.phaseBFilter === "all") return true;
+          if (state.phaseBFilter === "active") return ["queued", "preparing", "working", "verifying", "verified"].includes(c.state.phase);
+          return c.state.phase === state.phaseBFilter;
+        });
+
+        put(phaseBRoot,
+          el("div", { class: "sec-head" },
+            el("h2", { text: "Phase B Execution" }),
+            el("span", { class: "cnt", text: allPhaseB.length }),
+            el("span", { class: "sub", text: "Click any card for step timeline, proofs, verifier rounds, and logs" }),
+          ),
+          allPhaseB.length === 0
+            ? el("div", { class: "empty-box", text: d.meta && d.meta.mode === "audit-only" ? "Audit-only run — resume with --from-audit to execute selected candidates." : "No Phase B candidates started yet." })
+            : [
+                el("div", { class: "filter-row" }, filterDefs.filter((f) => f[0] === "all" || f[2] > 0).map(([id, label, count]) =>
+                  el("button", {
+                    type: "button",
+                    class: "chip" + (state.phaseBFilter === id ? " on" : ""),
+                    onclick: () => { state.phaseBFilter = id; renderBody(); },
+                  }, label, el("i", { text: count })),
+                )),
+                el("div", { class: "cand-grid" }, visiblePhaseB.map((entry) => {
+                  const s = entry.state;
+                  const v = entry.verifier;
+                  const warnBadge = entry.view.warningCount > 0 ? el("span", { class: "badge b-warn", text: `${entry.view.warningCount} warn` }) : null;
+                  const blkBadge = entry.view.blockingCount > 0 ? el("span", { class: "badge b-fail", text: `${entry.view.blockingCount} blocking` }) : null;
+                  return el("button", {
+                    type: "button",
+                    class: "cand-card",
+                    onclick: () => openCandidateModal(entry.candId),
+                  },
+                    el("div", { class: "l1" },
+                      el("span", { class: "pkg", text: s.packageName || s.slug }),
+                      s.ecosystem ? el("span", { class: "eco", text: s.ecosystem }) : null,
+                      el("span", { class: "badge " + phaseTone(s.phase), style: { marginLeft: "auto" }, text: s.phase }),
+                    ),
+                    el("div", { class: "l2" },
+                      el("span", { text: s.repo }),
+                      s.verdict ? el("span", { class: "badge " + verdictTone(s.verdict), text: s.verdict }) : null,
+                      s.proofPath ? el("span", { class: "badge b-skip", text: s.proofPath }) : null,
+                      s.prNumber ? el("span", { class: "badge b-accent", text: `Draft PR #${s.prNumber}` }) : null,
+                    ),
+                    s.metricDelta ? el("div", { class: "delta", text: s.metricDelta }) : null,
+                    el("div", { class: "msg", text: s.message || s.reason || "—" }),
+                    el("div", { class: "foot" },
+                      el("span", { text: v ? `Verifier: ${v.verdict} (r${v.round})` : `Verifier: ${entry.view.verifierLabel}` }),
+                      warnBadge,
+                      blkBadge,
+                      entry.proofs.length ? el("span", { class: "r", text: `${entry.proofs.length} proof${entry.proofs.length === 1 ? "" : "s"}` }) : null,
+                    ),
+                  );
+                })),
+              ],
+        );
+
+        // 5. Recommended Shortlist
+        renderShortlist();
+
+        // 6. Out of Scope: OSV Upgrades
+        const osvRoot = $("sec-osv");
+        const osvItems = (d.osvUpgrades || []).filter((x) => repoFilter(x.repo));
+        put(osvRoot,
+          el("div", { class: "sec-head" },
+            el("h2", { text: "Out of Scope: Upgrades (OSV Handoffs)" }),
+            el("span", { class: "cnt", text: osvItems.length }),
+          ),
+          osvItems.length === 0
+            ? el("div", { class: "empty-box", text: "No OSV upgrade handoffs reported." })
+            : el("div", { class: "item-list" }, osvItems.map((o) => el("div", { class: "item-row" },
+                el("div", { class: "top" },
+                  el("b", { text: o.version ? `${o.packageName}@${o.version}` : o.packageName }),
+                  el("span", { class: "badge b-skip", text: o.repo }),
+                  o.fixedVersion ? el("span", { class: "badge b-ok", text: `fix >= ${o.fixedVersion}` }) : null,
+                  ...(o.advisories || []).map((id) => el("span", { class: "badge b-warn", text: id })),
+                ),
+                el("div", { class: "note", text: [o.summary, o.handoffTo ? `Handoff: ${o.handoffTo}` : ""].filter(Boolean).join(" · ") }),
+              ))),
+        );
+
+        // 7. Ledger Re-checks & Previously Decided
+        const ledRoot = $("sec-ledger");
+        const ledItems = (d.ledgerRechecks || []).filter((x) => repoFilter(x.repo));
+        const prevItems = (d.previouslyDecided || []).filter((x) => repoFilter(x.repo));
+        put(ledRoot,
+          el("div", { class: "sec-head" },
+            el("h2", { text: "Ledger Re-checks & Prior Decisions" }),
+            el("span", { class: "cnt", text: ledItems.length + prevItems.length }),
+          ),
+          ledItems.length === 0 && prevItems.length === 0
+            ? el("div", { class: "empty-box", text: "No ledger re-check hits or prior decisions." })
+            : el("div", { class: "item-list" },
+                ledItems.map((l) => el("div", { class: "item-row" },
+                  el("div", { class: "top" },
+                    el("b", { text: l.sourceVersion ? `${l.packageName}@${l.sourceVersion}` : l.packageName }),
+                    el("span", { class: "badge b-skip", text: l.repo }),
+                    l.verdict ? el("span", { class: "badge " + verdictTone(l.verdict), text: l.verdict }) : null,
+                    ...(l.advisories || []).map((id) => el("span", { class: "badge b-fail", text: id })),
+                  ),
+                  el("div", { class: "note", text: l.note }),
+                )),
+                prevItems.map((p) => el("div", { class: "item-row" },
+                  el("div", { class: "top" },
+                    el("b", { text: p.packageName }),
+                    el("span", { class: "badge b-skip", text: p.repo }),
+                    el("span", { class: "badge b-skip", text: `${p.verdict}${p.decidedAt ? ` (${p.decidedAt})` : ""}` }),
+                  ),
+                  el("div", { class: "note", text: p.note || (p.revisitTriggered ? "Revisit trigger met." : "Revisit trigger not met.") }),
+                )),
+              ),
+        );
+
+        // 8. Kept Dependencies (collapsed) & Suggested Guardrails
+        const keptRoot = $("sec-kept");
+        const keptItems = (d.keptDeps || []).filter((x) => repoFilter(x.repo));
+        put(keptRoot,
+          el("details", { class: "fold" },
+            el("summary", { text: `Kept Dependencies (${keptItems.length})` }),
+            keptItems.length === 0
+              ? el("div", { class: "empty-box", text: "No explicit kept dependencies recorded in state." })
+              : el("div", { class: "item-list" }, keptItems.map((k) => el("div", { class: "item-row" },
+                  el("div", { class: "top" },
+                    el("b", { text: k.packageName }),
+                    el("span", { class: "badge b-skip", text: k.repo }),
+                    el("span", { class: "badge " + (k.verdict === "keep-core" ? "b-accent" : "b-skip"), text: k.verdict }),
+                  ),
+                  el("div", { class: "note", text: k.reason }),
+                ))),
+          ),
+        );
+
+        const guardRoot = $("sec-guardrails");
+        const guardItems = (d.suggestedGuardrails || []).filter((x) => repoFilter(x.repo));
+        put(guardRoot,
+          el("div", { class: "sec-head" },
+            el("h2", { text: "Suggested Guardrails (Not Applied)" }),
+            el("span", { class: "cnt", text: guardItems.length }),
+          ),
+          guardItems.length === 0
+            ? el("div", { class: "empty-box", text: "No guardrails suggested." })
+            : el("div", { class: "item-list" }, guardItems.map((g) => el("div", { class: "item-row" },
+                el("div", { class: "top" }, el("span", { class: "badge b-skip", text: g.repo })),
+                el("div", { class: "note", text: g.guardrail }),
+              ))),
+        );
+
+        // Footer
+        const foot = $("foot-bar");
+        put(foot,
+          el("span", { text: d.view && d.view.skillBuild ? `prune-dependencies · ${d.view.skillBuild}` : "prune-dependencies" }),
+          el("span", { text: state.isStatic && STATIC_DATA ? `Generated ${fmtTimeShort(STATIC_DATA.generatedAt)} · Offline report (draft PRs only, never auto-merges)` : "Draft PRs only · never auto-merges" }),
+        );
+      }
+
+      function renderShortlist() {
+        const d = state.detail;
+        if (!d) return;
+        const root = $("sec-shortlist");
+        const f = state.shortlistFilters;
+        const all = (d.shortlist || []).filter((item) => !state.repo || item.repo === state.repo);
+        const filtered = all.filter((item) => {
+          if (f.verdict && item.verdict !== f.verdict) return false;
+          if (f.payoff && item.payoff !== f.payoff) return false;
+          if (f.risk && item.risk !== f.risk) return false;
+          if (f.search) {
+            const q = f.search.toLowerCase();
+            const hay = `${item.packageName} ${item.repo} ${item.ecosystem} ${item.verdict} ${item.reason}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        const candSet = new Set((d.candidates || []).map((c) => c.candId));
+        const verdicts = Array.from(new Set(all.map((i) => i.verdict))).sort();
+
+        const searchInput = el("input", {
+          type: "search",
+          placeholder: "Search package, repo, ecosystem, reason…",
+          value: f.search,
+          oninput: (e) => {
+            state.shortlistFilters.search = e.target.value;
+            renderShortlistTable(filteredRoot, all, candSet);
+          },
+        });
+
+        const makeSelect = (label, key, opts) => {
+          const s = el("select", {
+            "aria-label": label,
+            onchange: (e) => { state.shortlistFilters[key] = e.target.value; renderShortlist(); },
+          },
+            el("option", { value: "", text: `${label}: All` }),
+            opts.map((v) => {
+              const o = el("option", { value: v, text: v });
+              if (f[key] === v) o.selected = true;
+              return o;
+            }),
+          );
+          return s;
+        };
+
+        const filteredRoot = el("div", { class: "tbl-wrap" });
+        renderShortlistTable(filteredRoot, all, candSet);
+
+        put(root,
+          el("div", { class: "sec-head" },
+            el("h2", { text: "Recommended Shortlist" }),
+            el("span", { class: "cnt", text: `${filtered.length}/${all.length}` }),
+            el("span", { class: "sub", text: "Sorted by payoff vs effort + risk" }),
+          ),
+          el("div", { class: "controls" },
+            searchInput,
+            makeSelect("Verdict", "verdict", verdicts),
+            makeSelect("Payoff", "payoff", ["high", "medium", "low"]),
+            makeSelect("Risk", "risk", ["low", "medium", "high"]),
+            (f.verdict || f.payoff || f.risk || f.search)
+              ? el("button", { type: "button", class: "chip", text: "Reset filters", onclick: () => { state.shortlistFilters = { verdict: "", payoff: "", risk: "", search: "" }; renderShortlist(); } })
+              : null,
+          ),
+          filteredRoot,
+        );
+      }
+
+      function renderShortlistTable(container, all, candSet) {
+        const f = state.shortlistFilters;
+        const rows = all.filter((item) => {
+          if (f.verdict && item.verdict !== f.verdict) return false;
+          if (f.payoff && item.payoff !== f.payoff) return false;
+          if (f.risk && item.risk !== f.risk) return false;
+          if (f.search) {
+            const q = f.search.toLowerCase();
+            const hay = `${item.packageName} ${item.repo} ${item.ecosystem} ${item.verdict} ${item.reason}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        if (rows.length === 0) {
+          put(container, el("div", { class: "empty-box", text: all.length === 0 ? "No shortlisted candidates." : "No candidates match current filters." }));
+          return;
+        }
+
+        const tbody = el("tbody", null, rows.map((item) => {
+          const clickable = candSet.has(item.candId);
+          return el("tr", {
+            class: clickable ? "clickable" : "",
+            onclick: clickable ? () => openCandidateModal(item.candId) : undefined,
+          },
+            el("td", null,
+              el("b", { text: item.packageName }),
+              " ",
+              el("span", { class: "mono", style: { color: "var(--muted)" }, text: item.ecosystem }),
+              item.crossRepoCount > 1 ? [" ", el("span", { class: "badge b-accent", text: `×${item.crossRepoCount} repos` })] : null,
+            ),
+            el("td", { class: "mono", text: item.repo }),
+            el("td", { text: item.role }),
+            el("td", null, el("span", { class: "badge " + verdictTone(item.verdict), text: item.verdict })),
+            el("td", null, el("span", { class: "rubric " + rubricClass(item.payoff, true), text: item.payoff })),
+            el("td", null, el("span", { class: "rubric " + rubricClass(item.effort, false), text: item.effort })),
+            el("td", null, el("span", { class: "rubric " + rubricClass(item.risk, false), text: item.risk })),
+            el("td", { class: "mono", text: item.exclusivePackages !== undefined ? `-${item.exclusivePackages}` : "—" }),
+            el("td", null, item.candidatePhase ? el("span", { class: "badge " + phaseTone(item.candidatePhase), text: item.candidatePhase }) : el("span", { style: { color: "var(--faint)" }, text: "shortlisted" })),
+            el("td", { text: item.reason }),
+          );
+        }));
+
+        put(container,
+          el("table", { class: "tbl" },
+            el("thead", null, el("tr", null,
+              ["Package", "Repo", "Role", "Verdict", "Payoff", "Effort", "Risk", "Excl", "Status", "Why"].map((h) => el("th", { text: h })),
+            )),
+            tbody,
+          ),
+        );
+      }
+
+      // ── Modals ──────────────────────────────────────────────────────────────
+      function closeModal() {
+        if (state.logSource) { state.logSource.close(); state.logSource = null; }
+        state.openModal = null;
+        $("modal").classList.remove("open");
+      }
+
+      function openCandidateModal(candId) {
+        if (state.logSource) { state.logSource.close(); state.logSource = null; }
+        state.openModal = { kind: "candidate", candId };
+        renderModal();
+        $("modal").classList.add("open");
+      }
+
+      function openUsageModal() {
+        if (state.logSource) { state.logSource.close(); state.logSource = null; }
+        state.openModal = { kind: "usage" };
+        renderModal();
+        $("modal").classList.add("open");
+      }
+
+      function openInventoryModal(repoId, repo) {
+        if (state.logSource) { state.logSource.close(); state.logSource = null; }
+        state.openModal = { kind: "inventory", repoId, repo };
+        renderModal();
+        $("modal").classList.add("open");
+      }
+
+      function renderModal() {
+        const sheet = $("sheet");
+        const d = state.detail;
+        if (!state.openModal || !d) return;
+
+        if (state.openModal.kind === "usage") {
+          const rows = (d.view && d.view.usageRows) || [];
+          put(sheet,
+            el("div", { class: "sh-head" },
+              el("div", null,
+                el("h2", { text: "Agents & Usage Attribution" }),
+                el("div", { class: "sub", text: (d.view && d.view.agents) || "No agent configuration recorded" }),
+              ),
+              el("button", { type: "button", class: "close-btn", text: "✕", "aria-label": "Close", onclick: closeModal }),
+            ),
+            el("div", { class: "sh-body single" },
+              el("div", { class: "sh-right" },
+                rows.length === 0
+                  ? el("div", { class: "empty-box", text: "No token/session usage recorded yet (populated on spawn and run finalization)." })
+                  : el("div", { class: "tbl-wrap" }, el("table", { class: "tbl" },
+                      el("thead", null, el("tr", null, ["Agent", "Sessions", "Responses", "Tool Calls", "Tokens", "Models", "Cost", "Note"].map((h) => el("th", { text: h })))),
+                      el("tbody", null, rows.map((r) => el("tr", null,
+                        el("td", { text: r.agent }),
+                        el("td", { class: "mono", text: r.sessions }),
+                        el("td", { class: "mono", text: r.responses !== undefined ? r.responses : "—" }),
+                        el("td", { class: "mono", text: r.toolCalls !== undefined ? r.toolCalls : "—" }),
+                        el("td", { class: "mono", text: r.tokens !== undefined ? fmtTokens(r.tokens) : "—" }),
+                        el("td", { class: "mono", text: (r.models || []).join(", ") || "—" }),
+                        el("td", { class: "mono", text: r.costUsd !== undefined ? "$" + r.costUsd.toFixed(2) : "—" }),
+                        el("td", { text: r.note }),
+                      ))),
+                    )),
+                d.view && d.view.usageNote ? el("div", { style: { color: "var(--muted)", fontSize: "12px" }, text: d.view.usageNote }) : null,
+                d.view && d.view.skillBuild ? el("div", { class: "mono", style: { color: "var(--faint)" }, text: `Skill ${d.view.skillBuild}` }) : null,
+              ),
+            ),
+          );
+          return;
+        }
+
+        if (state.openModal.kind === "inventory") {
+          const { repoId, repo } = state.openModal;
+          const pre = el("pre", { class: "log-box", text: "Loading inventory.md…" });
+          put(sheet,
+            el("div", { class: "sh-head" },
+              el("div", null, el("h2", { text: `Inventory · ${repo}` }), el("div", { class: "sub", text: "Phase A dependency inventory" })),
+              el("button", { type: "button", class: "close-btn", text: "✕", "aria-label": "Close", onclick: closeModal }),
+            ),
+            el("div", { class: "sh-body single" }, el("div", { class: "sh-right" }, pre)),
+          );
+          const repoEntry = (d.repos || []).find((r) => r.repoId === repoId);
+          if (state.isStatic && repoEntry && repoEntry.embeddedInventory) {
+            pre.textContent = repoEntry.embeddedInventory;
+          } else if (!state.isStatic) {
+            fetch(`/api/runs/${encodeURIComponent(d.runId)}/repos/${encodeURIComponent(repoId)}/inventory`)
+              .then((r) => (r.ok ? r.text() : `Unavailable (${r.status})`))
+              .then((txt) => { pre.textContent = txt; })
+              .catch(() => { pre.textContent = "Failed to load inventory.md"; });
+          } else {
+            pre.textContent = "Inventory file not embedded in offline report.";
+          }
+          return;
+        }
+
+        // Candidate Detail Modal
+        const entry = (d.candidates || []).find((c) => c.candId === state.openModal.candId);
+        if (!entry) return;
+        const s = entry.state;
+        const v = entry.verifier;
+        const prHref = safeHttpUrl(s.prUrl);
+
+        // Candidate events timeline
+        const candEvents = (state.events.length ? state.events : d.recentEvents || []).filter(
+          (ev) => ev && ev.repo === s.repo && ev.slug === s.slug,
+        );
+
+        // Left pane: Timeline + Diff Scope + Usage
+        const leftChildren = [];
+        leftChildren.push(el("div", { class: "sh-sec" },
+          el("h3", { text: `Step Timeline (${candEvents.length})` }),
+          candEvents.length === 0
+            ? el("div", { class: "empty-box", text: "No candidate events recorded." })
+            : el("div", { class: "timeline" }, candEvents.map((ev) => el("div", { class: "tl-row" },
+                el("span", { class: "tm", text: fmtTimeShort(ev.ts) }),
+                el("div", null,
+                  el("b", { text: ev.phase || ev.type }),
+                  ev.message ? [" — ", el("span", { style: { color: "var(--muted)" }, text: ev.message })] : null,
+                ),
+              ))),
+        ));
+
+        if (s.diffScope) {
+          const ds = s.diffScope;
+          leftChildren.push(el("div", { class: "sh-sec" },
+            el("h3", { text: "Diff Scope" }),
+            el("dl", { class: "facts" },
+              el("dt", { text: "Stats" }), el("dd", { class: "mono", text: ds.statsSummary || "—" }),
+              el("dt", { text: "Base → Head" }), el("dd", { class: "mono", text: `${(ds.baseSha || "").slice(0, 8)} → ${(ds.headSha || "").slice(0, 8)}` }),
+              el("dt", { text: "Files" }), el("dd", { class: "mono", text: `${(ds.changedFiles || []).length} changed` }),
+              el("dt", { text: "Forbidden" }), el("dd", { text: (ds.forbiddenTouches || []).length ? ds.forbiddenTouches.join(", ") : "None" }),
+              el("dt", { text: "Lifecycle" }), el("dd", { text: (ds.lifecycleScriptAdditions || []).length ? `${ds.lifecycleScriptAdditions.length} added!` : "None added" }),
+            ),
+            ds.commits && ds.commits.length
+              ? el("ul", { style: { margin: "8px 0 0", paddingLeft: "16px", fontSize: "11.5px", color: "var(--muted)" } },
+                  ds.commits.map((c) => el("li", { class: "mono", text: c })),
+                )
+              : null,
+          ));
+        }
+
+        if (entry.view.usage.worker || entry.view.usage.verifier) {
+          leftChildren.push(el("div", { class: "sh-sec" },
+            el("h3", { text: "Usage Attribution" }),
+            el("dl", { class: "facts" },
+              entry.view.usage.worker ? [el("dt", { text: "Worker" }), el("dd", { text: entry.view.usage.worker })] : null,
+              entry.view.usage.verifier ? [el("dt", { text: "Verifier" }), el("dd", { text: entry.view.usage.verifier })] : null,
+            ),
+          ));
+        }
+
+        // Right pane: Summary, Verifier Rounds, Proof Gallery, Artifacts & Logs
+        const rightChildren = [];
+        rightChildren.push(el("div", { class: "sh-sec" },
+          el("h3", { text: "Summary & Metric Delta" }),
+          s.metricDelta ? el("div", { style: { fontFamily: "var(--mono)", fontSize: "13px", fontWeight: 600, color: "var(--ok)", marginBottom: "6px" }, text: s.metricDelta }) : null,
+          el("div", { style: { fontSize: "13px" }, text: s.reason || s.message || "—" }),
+        ));
+
+        // Blind Verifier & all rounds
+        const vRounds = v && Array.isArray(v.rounds) && v.rounds.length ? v.rounds : v ? [v] : [];
+        rightChildren.push(el("div", { class: "sh-sec" },
+          el("h3", { text: `Blind Verifier (${entry.view.verifierLabel})` }),
+          vRounds.length === 0
+            ? el("div", { class: "empty-box", text: s.phase === "unverified" ? "No fresh-context verifier ran; branch kept local (never pushed)." : "No verifier rounds recorded yet." })
+            : el("div", { class: "item-list" }, vRounds.map((r, idx) => el("div", { class: "v-round" },
+                el("div", { class: "top" },
+                  el("span", { class: "badge " + (r.verdict === "APPROVE" ? "b-ok" : r.verdict === "REQUEST_CHANGES" ? "b-warn" : "b-fail"), text: `Round ${r.round || idx + 1}: ${r.verdict}` }),
+                  el("span", { class: "mono", style: { color: "var(--muted)" }, text: [r.harness, r.model, r.effort, r.isolation].filter(Boolean).join(" · ") }),
+                  r.headSha ? el("span", { class: "mono", style: { marginLeft: "auto", color: "var(--faint)" }, text: r.headSha.slice(0, 10) }) : null,
+                ),
+                r.summary ? el("div", { style: { fontSize: "12.5px" }, text: r.summary }) : null,
+                r.findings && r.findings.length
+                  ? el("ul", { class: "findings" }, r.findings.map((f) => el("li", { class: "sev-" + (f.severity || "note") },
+                      el("b", { style: { textTransform: "uppercase", fontSize: "10.5px", marginRight: "6px" }, text: f.severity || "note" }),
+                      f.file ? el("code", { text: `${f.file}${f.line ? `:${f.line}` : ""} ` }) : null,
+                      el("span", { text: f.message }),
+                    )))
+                  : el("div", { style: { fontSize: "11.5px", color: "var(--faint)" }, text: "No blocking findings or warnings." }),
+              ))),
+        ));
+
+        // Proof gallery
+        const imgProofs = (entry.proofs || []).filter((p) => p.isImage && safeAssetUrl(p.url, true));
+        const txtProofs = (entry.proofs || []).filter((p) => !p.isImage);
+        rightChildren.push(el("div", { class: "sh-sec" },
+          el("h3", { text: `Proof Artifacts (${(entry.proofs || []).length})` }),
+          (entry.proofs || []).length === 0
+            ? el("div", { class: "empty-box", text: "No proof files captured yet." })
+            : [
+                imgProofs.length ? el("div", { class: "proof-thumbs" }, imgProofs.map((p) => {
+                  const src = safeAssetUrl(p.url, true);
+                  return el("button", {
+                    type: "button",
+                    class: "proof-thumb",
+                    onclick: () => openLightbox({ type: "image", src, label: p.file, meta: fmtBytes(p.sizeBytes) }),
+                  },
+                    el("img", { src, alt: p.file, loading: "lazy" }),
+                    el("div", { class: "proof-cap", text: p.file }),
+                  );
+                })) : null,
+                txtProofs.length ? el("div", { class: "proof-files" }, txtProofs.map((p) =>
+                  el("button", {
+                    type: "button",
+                    class: "proof-pill",
+                    text: `${p.file} (${fmtBytes(p.sizeBytes)})`,
+                    onclick: () => openTextProof(p),
+                  }),
+                )) : null,
+              ],
+        ));
+
+        // Artifacts & Logs viewer
+        const tabDefs = [
+          ["usedSurface", "used-surface.md", entry.artifacts.usedSurface],
+          ["verifierMd", "verifier.md", entry.artifacts.verifierMd],
+          ["workerLog", "worker.log", entry.artifacts.workerLog],
+          ["verifierLog", "verifier.log", entry.artifacts.verifierLog],
+        ].filter((t) => t[2]);
+
+        if (tabDefs.length > 0) {
+          if (!tabDefs.some((t) => t[0] === state.activeTab)) state.activeTab = tabDefs[0][0];
+          const logPre = el("pre", { class: "log-box", text: "Loading…" });
+          const tabBar = el("div", { class: "tabs" }, tabDefs.map(([key, label]) =>
+            el("button", {
+              type: "button",
+              class: state.activeTab === key ? "on" : "",
+              text: label,
+              onclick: () => { state.activeTab = key; renderModal(); },
+            }),
+          ));
+          rightChildren.push(el("div", { class: "sh-sec" }, el("h3", { text: "Artifacts & Logs" }), tabBar, logPre));
+          loadCandidateTab(d.runId, entry, state.activeTab, logPre);
+        }
+
+        put(sheet,
+          el("div", { class: "sh-head" },
+            el("div", null,
+              el("h2", null,
+                el("span", { text: s.packageName || s.slug }),
+                s.verdict ? el("span", { class: "badge " + verdictTone(s.verdict), text: s.verdict }) : null,
+                el("span", { class: "badge " + phaseTone(s.phase), text: s.phase }),
+              ),
+              el("div", { class: "sub" },
+                el("span", { class: "mono", text: s.repo }),
+                s.branchName ? el("span", { class: "mono", text: s.branchName }) : null,
+                s.proofPath ? el("span", { text: `proof: ${s.proofPath}` }) : null,
+                prHref ? el("a", { href: prHref, target: "_blank", rel: "noopener noreferrer", text: `Draft PR #${s.prNumber || ""} ↗` }) : null,
+              ),
+            ),
+            el("button", { type: "button", class: "close-btn", text: "✕", "aria-label": "Close", onclick: closeModal }),
+          ),
+          el("div", { class: "sh-body" },
+            el("div", { class: "sh-left" }, leftChildren),
+            el("div", { class: "sh-right" }, rightChildren),
+          ),
+        );
+      }
+
+      function loadCandidateTab(runId, entry, tab, preEl) {
+        if (state.logSource) { state.logSource.close(); state.logSource = null; }
+        if (state.isStatic) {
+          preEl.textContent = (entry.embedded && entry.embedded[tab]) || "Not embedded in offline report.";
+          return;
+        }
+        const encRun = encodeURIComponent(runId);
+        const encCand = encodeURIComponent(entry.candId);
+        if (tab === "usedSurface" || tab === "verifierMd") {
+          const name = tab === "usedSurface" ? "used-surface.md" : "verifier.md";
+          fetch(`/api/runs/${encRun}/candidates/${encCand}/artifact/${name}`)
+            .then((r) => (r.ok ? r.text() : `Unavailable (${r.status})`))
+            .then((txt) => { preEl.textContent = txt || "(empty)"; })
+            .catch(() => { preEl.textContent = `Failed to load ${name}`; });
+          return;
+        }
+        const kind = tab === "verifierLog" ? "verifier" : "worker";
+        if (state.detail && state.detail.active && typeof EventSource !== "undefined") {
+          preEl.textContent = "";
+          const es = new EventSource(`/api/runs/${encRun}/candidates/${encCand}/log?kind=${kind}&stream=1`);
+          state.logSource = es;
+          es.addEventListener("reset", () => { preEl.textContent = ""; });
+          es.addEventListener("log", (ev) => {
+            try {
+              const payload = JSON.parse(ev.data);
+              preEl.textContent += payload.chunk || "";
+              preEl.scrollTop = preEl.scrollHeight;
+            } catch {}
+          });
+          es.onerror = () => {
+            es.close();
+            if (!preEl.textContent) {
+              fetch(`/api/runs/${encRun}/candidates/${encCand}/log?kind=${kind}&tail=500`)
+                .then((r) => (r.ok ? r.text() : `Unavailable (${r.status})`))
+                .then((txt) => { preEl.textContent = txt || "(empty)"; })
+                .catch(() => {});
+            }
+          };
+        } else {
+          fetch(`/api/runs/${encRun}/candidates/${encCand}/log?kind=${kind}&tail=500`)
+            .then((r) => (r.ok ? r.text() : `Unavailable (${r.status})`))
+            .then((txt) => { preEl.textContent = txt || "(empty)"; })
+            .catch(() => { preEl.textContent = `Failed to load ${kind}.log`; });
+        }
+      }
+
+      // ── Lightbox ────────────────────────────────────────────────────────────
+      function openLightbox(item) {
+        const lb = $("lightbox");
+        const content = item.type === "image"
+          ? el("img", { src: item.src, alt: item.label })
+          : el("pre", { text: item.text || "(empty)" });
+        put(lb,
+          el("button", { type: "button", class: "lb-close", text: "Close (Esc)", onclick: closeLightbox }),
+          el("figure", null, content, el("figcaption", null, el("span", { text: item.label }), el("span", { text: item.meta || "" }))),
+        );
+        lb.classList.add("open");
+        lb.focus();
+      }
+      function closeLightbox() { $("lightbox").classList.remove("open"); }
+
+      function openTextProof(p) {
+        if (typeof p.text === "string") {
+          openLightbox({ type: "text", text: p.text, label: p.file, meta: fmtBytes(p.sizeBytes) });
+          return;
+        }
+        const url = safeAssetUrl(p.url, false);
+        if (!url || state.isStatic) {
+          openLightbox({ type: "text", text: "Preview unavailable offline.", label: p.file, meta: fmtBytes(p.sizeBytes) });
+          return;
+        }
+        fetch(url)
+          .then((r) => (r.ok ? r.text() : `Unavailable (${r.status})`))
+          .then((text) => openLightbox({ type: "text", text, label: p.file, meta: fmtBytes(p.sizeBytes) }))
+          .catch(() => openLightbox({ type: "text", text: "Failed to fetch proof file.", label: p.file, meta: fmtBytes(p.sizeBytes) }));
+      }
+
+      $("modal").addEventListener("click", (e) => { if (e.target === $("modal")) closeModal(); });
+      $("lightbox").addEventListener("click", (e) => { if (e.target === $("lightbox")) closeLightbox(); });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          if ($("lightbox").classList.contains("open")) closeLightbox();
+          else if ($("modal").classList.contains("open")) closeModal();
+        }
+      });
+
+      // ── Live SSE + Run Switching ────────────────────────────────────────────
+      function selectRun(runId) {
+        if (!runId) return;
+        state.runId = runId;
+        state.events = [];
+        if (state.eventSource) { state.eventSource.close(); state.eventSource = null; }
+        history.replaceState(null, "", `#run=${encodeURIComponent(runId)}`);
+        state.connection = "connecting";
+        renderHeader();
+
+        const es = new EventSource(`/api/runs/${encodeURIComponent(runId)}/events`);
+        state.eventSource = es;
+        es.onopen = () => { state.connection = "live"; renderHeader(); };
+        es.onerror = () => { state.connection = "connecting"; renderHeader(); };
+        es.addEventListener("snapshot", (ev) => {
+          try {
+            state.detail = JSON.parse(ev.data);
+            state.connection = "live";
+            renderHeader();
+            renderBody();
+            if (state.openModal && state.openModal.kind === "candidate") renderModal();
+          } catch {}
+        });
+        es.addEventListener("run-event", (ev) => {
+          try {
+            const parsed = JSON.parse(ev.data);
+            state.events.push(parsed);
+            if (state.events.length > 5000) state.events = state.events.slice(-5000);
+          } catch {}
+        });
+      }
+
+      async function bootLive() {
+        try {
+          const resp = await fetch("/api/runs");
+          if (!resp.ok) throw new Error(String(resp.status));
+          const data = await resp.json();
+          state.runs = data.runs || [];
+          const hashRun = new URLSearchParams(window.location.hash.replace(/^#/, "")).get("run");
+          const chosen = (hashRun && state.runs.some((r) => r.runId === hashRun)) ? hashRun : data.defaultRunId;
+          if (chosen) selectRun(chosen);
+          else { state.connection = "live"; renderHeader(); }
+        } catch {
+          state.connection = "error";
+          renderHeader();
+        }
+        setInterval(() => { if (state.detail && state.detail.active) renderHeader(); }, 1000);
+      }
+
+      if (state.isStatic && STATIC_DATA && STATIC_DATA.detail) {
+        state.detail = STATIC_DATA.detail;
+        state.runId = STATIC_DATA.detail.runId;
+        state.events = STATIC_DATA.events || [];
+        renderHeader();
+        renderBody();
+      } else {
+        bootLive();
+      }
+    })();
+  </script>
+</body>
+</html>

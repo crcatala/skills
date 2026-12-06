@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type {
   AgentRoleConfig,
   HarnessName,
+  MonitorAutoLaunch,
   PruneConfig,
   PruneMode,
   RepoOverrideConfig,
@@ -72,6 +73,7 @@ export function defaultConfig(): PruneConfig {
     monitor: {
       keep_runs: 50,
       web_port: 0,
+      auto_launch: "none",
     },
     repos: {},
     config_sources: [],
@@ -109,6 +111,7 @@ const SETTABLE_KEYS = [
   "agents.roles.verifier",
   "monitor.keep_runs",
   "monitor.web_port",
+  "monitor.auto_launch",
 ] as const;
 
 export function settableConfigKeys(): string[] {
@@ -318,6 +321,13 @@ function applyGlobalObject(cfg: PruneConfig, obj: Record<string, unknown>): void
     if (m.web_port !== undefined) {
       cfg.monitor.web_port = asNonNegativeInt(m.web_port, "monitor.web_port");
     }
+    if (m.auto_launch !== undefined) {
+      const v = String(m.auto_launch).trim() as MonitorAutoLaunch;
+      if (v !== "none" && v !== "web") {
+        throw new Error(`Invalid monitor.auto_launch: "${v}" (expected none or web)`);
+      }
+      cfg.monitor.auto_launch = v;
+    }
   }
 
   if (obj.repos && typeof obj.repos === "object" && !Array.isArray(obj.repos)) {
@@ -449,6 +459,13 @@ function applySetOverrides(cfg: PruneConfig, overrides: Record<string, string>):
       case "monitor.web_port":
         cfg.monitor.web_port = asNonNegativeInt(value, key);
         break;
+      case "monitor.auto_launch": {
+        if (value !== "none" && value !== "web") {
+          throw new Error(`Invalid monitor.auto_launch: "${value}" (expected none or web)`);
+        }
+        cfg.monitor.auto_launch = value;
+        break;
+      }
       default:
         throw new Error(`Unknown --set key: ${key}`);
     }
