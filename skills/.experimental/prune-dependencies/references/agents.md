@@ -1,73 +1,68 @@
-# Choosing Worker and Verifier Agents
+# Choosing and Spawning Worker and Verifier Agents
 
-`--worker` and `--verifier` pick the harness, model and reasoning effort for
-Phase B. The audit (Phase A) always runs in the invoking session, so the
-session's own model and effort apply to it.
+`--worker` and `--verifier` (or `agents.roles.{worker,verifier}` in
+`config.json`) pick the harness, model, and reasoning effort for Phase B.
+Phase A runs in the invoking session (or parallel audit subagents for fleet runs).
 
 ## Spec format
 
 ```text
-<harness>[:<model>][@<effort>]
+<harness>[:<model>][@<effort>]       # also accepts <harness>[:<model>[:<effort>]]
 ```
 
 | Part | Values |
 |---|---|
-| `harness` | `native` (the host's own subagent tool), `self` (worker only: the orchestrating session does the work itself), or an agent CLI name such as `claude`, `codex` or `pi` |
-| `model` | Passed through as the harness spells it (a model alias, an ID, or `provider/id` for pi). Omit to use the harness default |
-| `effort` | Passed through as the harness spells it (`low` … `max`, `xhigh`). Omit to use the harness default |
+| `harness` | `native` (host subagent tool), `self` (worker only: invoking session), or an external CLI: `codex`, `claude`, `pi`, `antigravity` |
+| `model` | Passed through to the harness (omit for harness default) |
+| `effort` | Passed through (`low` … `max`, `xhigh`; omit for harness default) |
 
-Examples: `--verifier codex:<model>@high`, `--verifier claude:fable@xhigh`,
-`--verifier native`, `--worker self`.
+Examples: `codex:gpt-6.2-sol@high`, `claude:opus@xhigh`,
+`pi:anthropic/claude-sonnet-5-5@medium`, `antigravity:gemini-4-neon@high`,
+`native`, `self`.
 
-## Defaults
+`verifier` can never be `self`: a session never verifies its own work.
 
-- `--worker`: `native` when running more than one candidate in parallel,
-  otherwise `self`.
-- `--verifier`: `native`, on a different model from the worker if the host
-  can choose one; otherwise the host's default model in a fresh context.
+## Preflight & Spawning via `cli.ts spawn`
 
-## Resolving a spec
+Always check external harnesses before Phase B (and `init-run` runs preflight
+automatically outside `audit-only`):
 
-1. If `harness` names the host itself (for example `claude` inside Claude
-   Code) or is `native`, use the host's subagent tool and pass the model and
-   effort if that tool accepts them.
-2. Otherwise, or if the host's tool cannot set what was asked, run the named
-   CLI non-interactively (below). Check it is installed (`command -v`) first.
-3. If neither works (CLI missing, model unknown, effort not supported), say
-   so and ask the user which spec to use instead. Never substitute silently,
-   and never let the worker's own session verify its work.
+```bash
+node {baseDir}/scripts/cli.ts spawn --check [--probe] [--role worker|verifier] [--spec <spec>]
+```
 
-Show the resolved specs at the gate (for example "worker: self; verifier:
-codex <model>, effort high") so the user can change them for this run.
+- **Native (`native`) or `self`:** dispatch with the host harness's subagent tool
+  (or run in-session for `self`). For a native Blind Verifier, write its reply to
+  `<runDir>/candidates/<candKey>/verifier.md` (it must include both `VERDICT:`
+  and the exact 40-char `HEAD_SHA:` line) and persist it via:
 
-## Running an agent CLI
+  ```bash
+  node {baseDir}/scripts/cli.ts emit --run-dir <runDir> --repo <repo> --slug <slug> \
+    --phase verifying --head-sha <40-hex> --verifier-file <verifier.md>
+  ```
 
-Write the prompt to `<run-dir>/agents/<role>-<slug>-prompt.md` (`role` is
-`worker` or `verifier`), pass it as the argument, and save the full output to
-`<run-dir>/agents/<role>-<slug>-output.md`. Run a worker from its worktree
-and a verifier from its own verify worktree. For a verifier, read the
-`VERDICT:` and `HEAD_SHA:` lines from the output; a missing or unparseable
-verdict counts as `REJECT`. For a worker, read its report-back block
-(`worker-playbook.md`).
+  Native verification trusts the orchestrator (recorded as `isolation: "none"`),
+  whereas external CLI verifiers get `isolation: "guarded"` via `cli.ts spawn`.
+  On `APPROVE`, `emit` promotes the candidate phase to `verified`.
 
-The agent must be able to install dependencies and run tests without
-prompting, so it needs write access to its worktree and the run dir, and
-network access for installs. Use the CLI's narrowest setting that allows
-this. Ask the user before using any mode that skips permission checks
-entirely.
+- **External CLI (`codex`, `claude`, `pi`, `antigravity`):** write the prompt to
+  a file and invoke `cli.ts spawn` (which scrubs secrets and strips GitHub write
+  credentials for both workers and verifiers, tamper-checks the worker worktree +
+  git metadata + `proof/` before/after verification, and persists `verifier.json`):
 
-| CLI | Model and effort | Non-interactive access (checked against claude 2.1, codex 0.173, pi 1.4) |
-|---|---|---|
-| `claude -p "$(cat <prompt>)"` (prompt first: `--add-dir` and `--allowedTools` take several values and would swallow a prompt after them) | `--model <model> --effort <low\|medium\|high\|xhigh\|max>` | `--add-dir <run-dir>`, plus `--allowedTools` for the install and test commands, or a `--permission-mode` the user approves |
-| `codex exec "$(cat <prompt>)"` | `-m <model> -c model_reasoning_effort=<effort>` | `-s workspace-write -C <worktree> -c 'sandbox_workspace_write.writable_roots=["<run-dir>"]' -c sandbox_workspace_write.network_access=true` |
-| `pi -p "$(cat <prompt>)"` | `--model <provider/id>` (or `<provider/id>:<thinking>`), `--thinking <off\|minimal\|low\|medium\|high\|xhigh\|max>` | runs tools without prompts; use `--tools` to restrict them if needed |
+  ```bash
+  # Worker
+  node {baseDir}/scripts/cli.ts spawn --role worker \
+    --worktree <workerWorktree> --prompt-file <promptPath> \
+    --run-dir <runDir> --repo <repo> --slug <slug>
 
-These forms were smoke-tested with a trivial prompt (codex with the sandbox
-flags above, claude with `--effort` and `--add-dir`, pi with `--thinking`).
-Flags change between releases; if one is rejected, check `<cli> --help`
-rather than guessing.
+  # Blind Verifier (executes in its own detached verifyWorktree while guarding workerWorktree)
+  node {baseDir}/scripts/cli.ts spawn --role verifier \
+    --worktree <workerWorktree> --verify-worktree <verifyWorktree> \
+    --prompt-file <verifierPromptPath> --head-sha <40-hex> \
+    --run-dir <runDir> --repo <repo> --slug <slug>
+  ```
 
-## Recording
-
-Write the resolved specs (harness, model, effort) to `summary.md` and into the
-PR footer: `Verifier: APPROVE (codex <model>, effort high) at <sha>`.
+If the configured verifier cannot start, report the problem and ask the user
+for another spec; never substitute silently and never let the worker verify its
+own work. Record the resolved agents in the draft PR footer and run summary.
