@@ -1,9 +1,9 @@
 ---
 name: prune-dependencies
 description: "Periodic dependency-reduction audit for any language or stack: inventories a repository's direct dependencies, measures how much of each is actually used, classifies each as remove, replace with a native API, swap, inline, vendor, trim unused framework parts, move to a narrower group, keep, or never-home-roll, researches ambiguous candidates, and, for the ones the user picks, produces one behavior-preserving draft PR per dependency with characterization tests, a blind verifier and proof. Asks whether a dependency should exist at all; not for upgrading dependencies or handling Renovate/Dependabot PRs."
-compatibility: "Requires git. Draft PRs need the gh CLI (authenticated) and network access. Ecosystem tools (Knip, deptry, go mod, bundler, …) are used when present and never required."
+compatibility: "Requires git. The bundled lockfile helper needs python3 3.11+ (standard library only). Draft PRs need the gh CLI (authenticated) and network access. Ecosystem tools (Knip, deptry, go mod, bundler, …) are used when present and never required."
 disable-model-invocation: true
-argument-hint: "[--audit-only] [--here] [--max-candidates N] [--parallel N] [--ledger-dir PATH] [notes]"
+argument-hint: "[--audit-only] [--here] [--max-candidates N] [--parallel N] [--worker SPEC] [--verifier SPEC] [--ledger-dir PATH] [notes]"
 ---
 
 # Prune Dependencies
@@ -27,12 +27,13 @@ Reference playbooks (read the one for a step before doing it):
 ## Requirements
 
 ```bash
-git --version && gh auth status
+git --version && gh auth status && python3 -c 'import sys; assert sys.version_info >= (3, 11)'
 ```
 
 `git` is required. `gh` (authenticated) is required only to open draft PRs; if
 it is missing, run the audit and stop at the gate with a note. Never install
-system packages. Ecosystem tools are optional accelerators: use them if they are
+system packages. Without python3 3.11+, compute weights by reading lockfiles by
+hand (slower; say so in the report). Ecosystem tools are optional accelerators: use them if they are
 already available or runnable without changing the repo, and fall back to the
 generic method otherwise.
 
@@ -44,6 +45,8 @@ generic method otherwise.
 | `--here` | Audit the current checkout as it is (uncommitted changes included) instead of a fresh worktree at `origin/<default-branch>`. |
 | `--max-candidates N` | Cap on candidates that get web/registry research (default 15). |
 | `--parallel N` | Max workers at once in Phase B (default 3; the user confirms at the gate). |
+| `--worker SPEC` | Who does each candidate's work: `self`, `native` (subagent) or an agent CLI, as `harness[:model][@effort]` (`references/agents.md`). Default: `self`, or `native` when running in parallel. |
+| `--verifier SPEC` | Who verifies, same format, for example `codex:<model>@high` or `claude:fable@xhigh`. Default: a native subagent, on a different model from the worker if the host allows. |
 | `--ledger-dir PATH` | Ledger location in the repo (default `docs/dependency-decisions/`). |
 | notes | Free text: scope (a workspace or subdirectory), packages to focus on or skip, a per-package never-home-roll override. |
 
@@ -110,21 +113,37 @@ Follow `references/ecosystems.md`:
    and say so in the report.
 2. List direct dependencies grouped by role: runtime, dev/test, build/tooling,
    optional/peer.
-3. For each, record: used surface (symbols/APIs used, call-site count, files),
-   implicit usage (config, scripts, CI, autoload, plugins, binaries),
-   transitive and exclusive counts, the published runtime closure if the
-   project is published to a registry, install scripts/native code, the
-   source (registry, git, path/URL) and the version in use.
-4. **Why is it here?** For every dependency with no usage found, or an unclear
+3. **Weight, source and version** come from the bundled lockfile helper,
+   which reads lockfiles only (never runs project code). Run it once per
+   lockfile and save the output to the run dir:
+
+   ```bash
+   python3 -I {baseDir}/scripts/lockweight.py <run-dir>/audit/<lockfile> [--workspace DIR] > <run-dir>/weight-<lockfile>.md
+   ```
+
+   It supports `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`,
+   `uv.lock`, `poetry.lock`, `Gemfile.lock` and `go.mod` (Go also needs
+   `go mod graph > <run-dir>/go-graph.txt` and `--go-graph <run-dir>/go-graph.txt`).
+   For each direct dependency it reports role, version, source (registry,
+   git with branch, path, url), closure, exclusive count and install-script
+   packages where the lockfile records them, plus the runtime closure
+   (production install, or what users of a published package install).
+   For other lockfiles, or if python3 3.11+ is missing, read the lockfile by
+   hand as described in `references/ecosystems.md`.
+4. For each direct dependency, record with that: used surface (symbols/APIs
+   used, call-site count, files), implicit usage (config, scripts, CI,
+   autoload, plugins, binaries), and install scripts/native code the helper
+   cannot see.
+5. **Why is it here?** For every dependency with no usage found, or an unclear
    reason to exist, read comments next to it in the manifest and find the
    commit that added it: `git log --format='%h %ad %s' -S'<name>' -- <manifest>`.
    A stated reason (a security pin, a deliberately declared transitive import)
    changes the verdict; record it.
-5. **Framework components.** Where a meta-package loads optional parts (Rails
+6. **Framework components.** Where a meta-package loads optional parts (Rails
    frameworks in `config/application.rb`, Django `INSTALLED_APPS`, Spring
    starters, Nest/Next modules), list which parts are loaded and whether the
    app uses each (`references/ecosystems.md`).
-6. Run optional accelerators that are audit-safe (`references/ecosystems.md`,
+7. Run optional accelerators that are audit-safe (`references/ecosystems.md`,
    "Audit safety") and record their output as evidence. Ask before running one
    that executes project code; run it only in the audit worktree with
    lifecycle scripts disabled. Disagreement between a tool and the usage
@@ -174,14 +193,19 @@ risk, one-line reason) and ask:
 3. Whether to record researched `keep` decisions and any `not-pursued`
    results in the ledger, as one small separate draft PR at the end.
 
-Use the harness's question tool if it has one; otherwise ask in plain text and
-end the turn. Do not start Phase B without an answer. Note any never-home-roll
+Say in the question which worker and verifier will run, resolved from
+`--worker` and `--verifier` (`{baseDir}/references/agents.md`), for example
+"worker: self; verifier: codex <model>, effort high", and let the user change
+them for this run. Choosing candidates is also the go-ahead for those agents;
+some users only allow subagents when asked. Use the harness's question tool
+if it has one; otherwise ask in plain text and end the turn. Do not start Phase B without an answer. Note any never-home-roll
 override the user gives here, per package.
 
 ## Phase B: Execute (per chosen dependency)
 
-Run up to N workers at once. Use the harness's native subagent tool if it has
-one; otherwise process candidates one at a time yourself. Two candidates that
+Run up to N workers at once, as chosen by `--worker`
+(`{baseDir}/references/agents.md`). If the host has no subagent tool and no
+agent CLI was chosen, process candidates one at a time yourself. Two candidates that
 touch the same files or the same manifest section run one after the other, not
 in parallel.
 
@@ -197,10 +221,19 @@ for that candidate and ask the user whether to reuse, rename or delete it.
 
 Record the base SHA. Install dependencies inside the worktree with the
 frozen, script-free command for the stack, keeping environments and caches in
-the run dir (`references/ecosystems.md`, "Installing in a worktree"). Run the
-existing test suite once and save the output as the baseline. If the baseline
-fails, record which tests fail, and compare against that later rather than
-treating them as new failures.
+the run dir (`references/ecosystems.md`, "Installing in a worktree"). If the
+repo pins a runtime version you do not have, install it in user space with a
+version manager (`mise install ruby@<v>`, `uv python install`) rather than
+using a different version or a system package.
+
+Run the project's checks once (tests, typecheck, lint, format check, build)
+and save the output as the baseline. Use the check variants: a script named
+`format` or `lint` may rewrite files, so confirm `git status` is clean
+afterwards. If a test fails only because of this machine (terminal width,
+locale, timezone, temp path length), pin that variable for both the baseline
+and the after-run (for example `COLUMNS=200`) and say so in the proof. If the
+baseline still fails, record which tests fail, and compare against that later
+rather than treating them as new failures.
 
 ### B2. Worker
 
@@ -232,18 +265,20 @@ remove`); keep the branch locally for inspection.
 
 ### B3. Blind verifier
 
-Start a fresh-context reviewer (a different model if the harness allows) with
+Start the reviewer chosen by `--verifier` (`{baseDir}/references/agents.md`;
+by default a native subagent on a different model from the worker) with
 the inputs in `{baseDir}/references/verifier-playbook.md`: the diff, the
 used-surface inventory, the proof outputs, the base SHA and the HEAD SHA under
-review, but not the worker's narrative. The verifier works in its own detached
+review, but not the worker's narrative or the PR body (`<run-dir>/pr/`).
+The verifier works in its own detached
 worktree so it can install the old dependency without touching the worker's.
 It returns `VERDICT: APPROVE`, `REQUEST_CHANGES` or `REJECT`, with the
 `HEAD_SHA` it reviewed.
 
-If the harness has no way to start a fresh-context reviewer, use another
-agent CLI the user has installed in non-interactive mode (for example
-`claude -p`, `codex exec`, `pi -p`) if the user agrees. If neither is
-possible, do not review the work yourself and do not open a PR: record the
+If the chosen verifier cannot be started (no subagent tool, CLI missing,
+model or effort not supported), say so and ask the user for another spec,
+such as an installed agent CLI (`claude -p`, `codex exec`, `pi -p`); never
+fall back silently. If nothing is possible, do not review the work yourself and do not open a PR: record the
 candidate as `unverified`, leave the branch local, and tell the user it needs
 review.
 
@@ -262,13 +297,19 @@ test "$(git -C <worktree> rev-parse HEAD)" = "<HEAD_SHA from the verdict>"
 git -C <worktree> push -u origin "<HEAD_SHA>:refs/heads/prune-deps/<slug>"
 gh pr create --draft --head prune-deps/<slug> --base <default-branch> \
   --title "<type>(deps): <verdict summary, e.g. replace node-fetch with native fetch>" \
-  --body-file <run-dir>/proof/<slug>/pr-body.md
-gh pr view prune-deps/<slug> --json headRefOid --jq .headRefOid   # must equal HEAD_SHA
+  --body-file <run-dir>/pr/<slug>.md
+gh pr view prune-deps/<slug> --json url,headRefOid   # headRefOid must equal HEAD_SHA
 ```
+
+Take the PR URL from `gh pr view`, not from the last line of `gh pr create`
+(gh can print notices after the URL). Before retrying a create that seemed to
+fail, check `gh pr view prune-deps/<slug>`; `gh pr list --search` can lag
+behind a PR that was just opened.
 
 If the SHAs differ at any point, do not open (or un-draft) the PR; run the
 verifier again on the new HEAD. Any commit added after approval needs a new
-verdict.
+verdict. Non-blocking verifier notes can be folded into the PR body, which
+does not move the branch.
 
 Use the PR body template from `{baseDir}/references/worker-playbook.md`.
 Attach screenshots or recordings with the harness's screenshot/attachment
@@ -288,6 +329,7 @@ Remove the audit worktree (`git worktree remove <run-dir>/audit`) unless
 `--here` was used. Write `summary.md` to the run dir and report to the user:
 
 - Draft PRs opened (links), each with its verdict and headline metric delta.
+- The worker and verifier actually used (harness, model, effort).
 - Candidates not pursued or unverified, with reasons and local branch names.
 - Ledger re-check hits that need attention.
 - Suggested guardrails from the report (not applied): for example an unused-

@@ -1,6 +1,6 @@
 # Design Plan: `prune-dependencies`
 
-> **Status:** Phases 0 and 1 done (scaffold; audit dogfooded on three repos and tuned). Phase 2 next. December 2026.
+> **Status:** Phases 0 and 1 done (scaffold; audit dogfooded on three repos and tuned). Phase 2 in progress: lockfile helper done; `remove` and `replace-native` lanes run end to end on three repos. December 2026.
 > **Target skill path:** `skills/.experimental/prune-dependencies/`
 > **Lifecycle note:** Temporary design plan to guide build-out and dogfooding.
 > When the skill is promoted to `skills/prune-dependencies/`, remove this file
@@ -136,13 +136,14 @@ We want a **manually invoked, roughly quarterly** skill that:
 | 12 | **Blind verifier on every PR** | A fresh-context reviewer gets the diff, the used-surface inventory and the proof, but not the worker's rationale; it must return `VERDICT: APPROVE` for the exact HEAD SHA being pushed before a draft PR is opened; without a fresh-context reviewer the branch stays local as `unverified` | Every Phase B PR rewrites code by definition. A persuasive worker write-up is the main source of confirmation bias, and an agent reviewing its own work is the extreme case. Pinning the SHA stops a stale approval from covering later commits. |
 | 13 | **Draft PRs only, one per dependency** | Never merge; one PR per dependency (or one per tightly coupled group, such as a plugin family) | Keeps blast radius, review and `git revert` small. Nothing merges without a human, so the heavy merge-gate machinery from the Renovate skill is unnecessary here. |
 | 14 | **Decision ledger in the target repo** | One Markdown file per dependency under `docs/dependency-decisions/` (path overridable), plus a provenance header on inlined/vendored code | The skill runs quarterly; without memory it re-litigates last quarter's "keep" decisions. One file per dependency avoids merge conflicts between parallel PRs. Provenance (source package, version, license, date) is what lets the next run re-check upstream advisories and keeps license notices intact. Committing it makes the reasoning reviewable by the team, not just the agent. |
-| 15 | **No helper scripts in v1** | Prose skill plus reference playbooks; the agent runs ecosystem commands directly | Unlike the Renovate skill, nothing here merges, so there are no merge-time invariants that scripts must enforce. Inventory logic varies by stack and is better left to the agent while the rubric is still being tuned. **Revisited after Phase 1:** computing per-dependency closure meant hand-writing a parser per lockfile format (pnpm v9 multi-document, package-lock v3, uv.lock, Gemfile.lock), the slowest and most error-prone part of each audit. A zero-dependency lockfile-weight helper is now planned for Phase 2. |
+| 15 | **Prose first; one helper where dogfooding proved it** | Prose skill plus reference playbooks; the agent runs ecosystem commands directly | Unlike the Renovate skill, nothing here merges, so there are no merge-time invariants that scripts must enforce. Inventory logic varies by stack and is better left to the agent while the rubric is still being tuned. **Revisited after Phase 1:** computing per-dependency closure meant hand-writing a parser per lockfile format (pnpm v9 multi-document, package-lock v3, uv.lock, Gemfile.lock), the slowest and most error-prone part of each audit. A zero-dependency lockfile-weight helper is now planned for Phase 2. |
 | 16 | **Isolation & supply-chain hygiene** | Each worker uses its own `git worktree` off the default branch; installs are frozen, run with lifecycle scripts disabled where the package manager supports it, keep virtualenvs and gem paths in the run dir, and are redone from scratch before the final test run; vendored code is copied from the registry artifact at the *locked* version (checksum checked against the lockfile where possible), never from a repo's default branch | Workers must not dirty the user's checkout or run untrusted install scripts. Copying from the locked artifact ensures the vendored code is what was already running, not newer unreviewed code. |
 | 17 | **License guardrails** | Inline/vendor only permissive licenses and keep the notice; copyleft (GPL/LGPL/AGPL/MPL/EPL) or unknown licenses force `keep` or `swap`, never inline/vendor or "clean-room" rewrite | The `chardet` dispute shows that agent rewrites of copyleft code are contested; the skill should not create that question for the user. |
 | 18 | **Portability** | No Claude-only syntax, `SKILL.md` < 500 lines, detail in `references/`; harness-native subagents when available, otherwise sequential in-session execution | Required by `docs/authoring.md`; the skill must run in Claude Code, pi and other harnesses. |
 | 19 | **Audit a fresh worktree by default** | Phase A reads a detached worktree at `origin/<default>` in the run dir; `--here` audits the current checkout | Phase 1 audits ran on fresh copies because local checkouts were behind; it is also the only way to guarantee the audit never touches the user's working tree, and it gives config-loading tools (Knip) a throwaway place to run. Full history is required to explain why a dependency was added (a shallow clone hid it). |
 | 20 | **Payoff counts the tree that ships** | Published runtime closure for packages on a registry; production install for apps | In a published CLI a runtime dependency (`ora`) looked free in the repo ("exclusive 0", because dev tools shared its packages) yet added 16 of ~47 packages for users. |
 | 21 | **Advisory scan, upgrades handed off** | One OSV `querybatch` over every lockfile package; advisories in unused components raise removal payoff; advisories that need an upgrade go in an "Out of scope: upgrades" section | Cheap (hundreds of packages per request) and it surfaced an urgent framework security release in Phase 1. Upgrading stays with Renovate / `renovate-update-dependencies` to keep the two skills' scopes apart. |
+| 22 | **Configurable worker and verifier agents** | `--worker` and `--verifier` take `harness[:model][@effort]` (`native`, `self`, or an agent CLI such as `claude`, `codex`, `pi`), shown at the gate and recorded in the PR footer; defaults unchanged; an unavailable choice is reported, never silently replaced | Cross-model review is the point of a blind verifier, and which model is strongest at review changes faster than the skill. Mapping to CLI flags lives in `references/agents.md` so `SKILL.md` stays harness-neutral. |
 
 ### Explicitly deferred
 
@@ -152,9 +153,9 @@ We want a **manually invoked, roughly quarterly** skill that:
   "justify new dependencies" rule, `min-release-age`). v1 only suggests them in
   the report.
 - Language-server-based precise usage analysis (v1 uses search + tooling).
-- External-harness workers (Codex/pi/Antigravity) for cross-model review; v1
-  uses the host harness's own subagents, or another agent CLI only as the
-  verifier fallback with the user's agreement.
+- Tested runs with external-harness workers or verifiers. `--worker` and
+  `--verifier` accept agent CLIs (decision 22), but only the native subagent
+  verifier has been dogfooded so far.
 - Recognizing open or closed-unmerged `prune-deps/*` PRs from earlier runs, so
   they are not re-proposed (Phase 3, with the second-run ledger work).
 - Reusing or cleaning up branches left by earlier runs; v1 stops and asks
@@ -372,9 +373,58 @@ packages). Go and a stack without accelerators were not covered.
 - Zero-dependency lockfile-weight helper (decision 15): per direct dependency,
   closure, exclusive count, published runtime closure, install scripts and
   source, for pnpm, npm, Yarn, Bun, uv, Poetry, Bundler and Go; with tests.
+  *Done:* `scripts/lockweight.py` (Python 3.11+ standard library, reads files
+  only) with `test_lockweight.py`. It reproduces the Phase 1 hand counts on all
+  three repos, and gave the same `ora` closure (16) on real lockfiles generated
+  by npm, pnpm, Yarn classic and Berry, and bun. Known limits: pnpm v9 and Yarn/bun
+  lockfiles do not record install scripts; Python environment markers are not
+  evaluated; the Go closure is module-level.
 - `remove`, `trim`, `regroup` and `replace-native` lanes end to end: worktree
   → proof → verifier → draft PR.
-- Confirm the commit-split proof works across test frameworks.
+  *Done for `remove` and `replace-native`:* three candidates from the Phase 1
+  shortlists, each ending in a draft PR after a blind verifier (a fresh-context
+  agent on a different model) returned APPROVE at the pushed SHA:
+
+  | Repo | Candidate | Lane / proof | Result |
+  |---|---|---|---|
+  | hotella (TS, pnpm) | kleur → `util.styleText` | replace-native / characterization (vitest) | 20 characterization tests pass on base and after; CLI help rendered identically cell by cell; suite also passes on the Node 22.22.2 floor; −1 runtime package |
+  | monarch-cli (Python, uv) | drop `pytest-cov` | remove / removal (pytest) | suite, mypy, ruff and wheel smoke install pass from a fresh venv; −2 locked packages |
+  | a private Rails + Svelte app | drop `image_processing` + `ruby-vips` (+ `libvips` in the image) | remove / removal + boot check (minitest) | 690 runs unchanged; boots in all three environments; routes identical; −3 gems |
+
+  What the runs changed in the skill:
+  - **Lockfile header drift:** the local uv (0.9) rewrote `uv.lock`
+    `revision = 5` to `3`. The worker now checks the lockfile header is
+    unchanged and relocks with a matching tool run in user space.
+  - **Machine-specific baseline failures:** one test failed only at 80
+    columns. Such variables are now pinned for both runs and noted in the
+    proof.
+  - **Check scripts that write:** hotella's `format` script rewrites files.
+    The baseline now uses check variants and confirms `git status` is clean.
+  - **Rendered output, not bytes:** kleur and `styleText` emit equivalent
+    but different bytes (reset order). Characterization now asserts rendered
+    meaning (text plus per-character style) and leaves out incidental
+    old-library behavior that no call site relies on (kleur's global
+    `enabled` flag), listing it in the PR body instead.
+  - **Terminal proof:** pseudo-terminal captures compared per character
+    beat screenshots for CLI output.
+  - **Framework defaults:** removing the Active Storage image gems needs
+    `variant_processor = :disabled` app-wide, or production logs a
+    missing-gem warning on every boot. This was found by the boot check and
+    added to the Ruby notes.
+  - **Verifier blindness:** the PR body had sat in `proof/`, where the
+    verifier reads. It now lives in `<run-dir>/pr/`.
+  - **Gate consent:** the gate question now says it also approves the
+    verifier agents, for users whose rules allow subagents only on request.
+  - **`gh pr create` output:** it can print notices after the URL, and the
+    search index lags, so B4 reads the URL from `gh pr view`.
+  - **Runtimes:** missing runtimes (Ruby 4.0.10, Node 22.22.2) came prebuilt
+    from mise in seconds; no system installs were needed.
+  - **No container runtime:** without one, the Dockerfile change is checked
+    by the repo's PR image-build workflow, and the PR says so.
+- Still to run: the `trim` and `regroup` lanes (candidates exist in the
+  Phase 1 reports: unused Rails frameworks, `kamal` in the default group).
+- Confirm the commit-split proof works across test frameworks. *Partly done:*
+  vitest (characterization), pytest and minitest (removal).
 - Settle leftover-branch handling (the audit now reads the default branch by
   default; decision 19).
 - Audit a Go repo and a repo in a stack with no listed accelerators.
