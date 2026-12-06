@@ -36,9 +36,10 @@ next PR.
 ### PRs Carrying Prior Non-Renovate Commits (`priorCommits > 0`)
 When a PR already has non-Renovate commits (an earlier run's migration or a
 human's commit), `workspace prepare` anchors `diffBaseSha` on Renovate's last
-commit and reports `priorCommits`. Keep that `diffBaseSha` as `rebasedBaseSha`
-so `workspace diff-scope`, forbidden-path checks, and the Blind Verifier inspect
-those prior commits too.
+commit and reports `priorCommits`. If you then run `workspace rebase`, use the
+new `diffBaseSha` that `rebase` returns as `rebasedBaseSha` (or `prepare`'s
+`diffBaseSha` if no rebase was needed), so `workspace diff-scope`,
+forbidden-path checks, and the Blind Verifier inspect those prior commits too.
 
 ### Rebase Conflicts (`status: "conflict"`)
 - Hand the conflict file list to the Worker—**do not hold solely for a

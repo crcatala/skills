@@ -21,7 +21,7 @@ Rapid dogfooding (Runs 1–11 + boat dogfooding) delivered resilience and strong
 ### Goals
 
 1. **Preserve 100% of existing features, safety invariants, and CLI behavior.** This is a boundary and structure refactor, not a feature cut.
-2. **Restore progressive disclosure in `SKILL.md`** (~270–320 lines) so the orchestrator keeps the core loop and invariants sharp in context and loads rare recovery docs on demand.
+2. **Restore progressive disclosure in `SKILL.md`** (comfortably under the 500-line validator cap, ratcheted at `<= 400` lines in `test/architecture.test.ts`) so the orchestrator keeps the core loop and invariants sharp in context and loads rare recovery docs on demand.
 3. **Enforce strict layering and feature deletability:** `lib/` never imports `commands/`; `commands/` never imports another `commands/` module; zero circular imports; optional features (TUI, web monitor, `--demo`, session stats, reporting, a remote executor) can be deleted or swapped without breaking core run execution or cleanup.
 4. **Establish explicit extension seams** so future additions—such as **Dependabot PRs** (or another dependency bot) and **another remote cloud/VM executor** alongside `boat.dev`—slot in as clean adapters rather than invasive edits across 10–20 files.
 
@@ -58,7 +58,7 @@ Work is split into **two focused PRs** so each is straightforward to review and 
 ### PR 1: Progressive Disclosure & Layering / Deletability (Phases 1 & 2)
 
 #### Phase 1 — `SKILL.md` Progressive Disclosure
-- Slim `SKILL.md` from 500 lines to ~270–320 lines while keeping every non-negotiable invariant, scope/mode rule, no-arg wizard, and the happy-path Phases 1–4 commands intact.
+- Slim `SKILL.md` from 500 lines to ~340 lines (ratcheted at `<= 400` lines in `test/architecture.test.ts`) while keeping every non-negotiable invariant, scope/mode rule, no-arg wizard, and the happy-path Phases 1–4 commands intact.
 - Replace the flat reference list at the top of `SKILL.md` with a **"When to read"** reference table so agents know the exact trigger for each playbook.
 - Create `references/orchestrator-recovery.md` for rare mid-run scenarios:
   - Rebase conflicts (`status: "conflict"`), `priorCommits`, `anchorRematched`, `anchorMissing`, and `core.hooksPath=/dev/null`
@@ -67,7 +67,7 @@ Work is split into **two focused PRs** so each is straightforward to review and 
   - External merge/close mid-run (`--phase skipped`), `repo-busy` lease contention, `totals.unrecognizedBodies` fallback reordering
   - Review-round counting (`max_review_rounds` counts fix cycles, not harness/setup failures)
 - Fold detailed config/preflight/host-effort/auto-launch prose into `references/config-schema.md`, and step-log `--message` cadence + `.baseline` process-cleanup details into `references/worker-playbook.md` (which already covers both).
-- Emit concise `hint` pointers to `references/orchestrator-recovery.md` in CLI JSON outputs when recovery states actually occur (`workspace rebase` conflicts/anchor warnings, `workspace refresh` conflicts, `workspace push` moved-branch errors, `discover` `repo-busy` / `unrecognizedBodies`).
+- Emit concise `hint` pointers to `references/orchestrator-recovery.md` in `workspace` recovery outputs when branch/rebase edge cases occur (`workspace rebase` conflicts/anchor warnings, `workspace refresh` conflicts, `workspace push` moved-branch errors).
 
 #### Phase 2 — Strict Layering & Independently Deletable Observability
 Target invariant: **strict DAG `cli.ts` → `commands/*` → `lib/*` → `lib/types.ts`**, with zero `lib/` → `commands/`, zero `commands/` → `commands/`, and zero cycles.
@@ -76,9 +76,9 @@ Target invariant: **strict DAG `cli.ts` → `commands/*` → `lib/*` → `lib/ty
   - Move `WorkflowCoverage` interface into `lib/types.ts` (removing `lib/types.ts` → `lib/workflow-coverage.ts`).
   - Move `mostRestrictiveMode` from `commands/safe-merge.ts` into `lib/config.ts`.
   - Extract shared pure view-model & formatting helpers out of `commands/report.ts` and `commands/discover.ts` into `lib/run-view.ts` (`extractAssessmentHighlights`, `verifierConcerns`, `formatRunAgents`, `formatUnrecognizedBodies`, `describeDependency`, `indexDiscoveredPrs`, `buildPrViewExtras`, `buildRunViewExtras`, `formatDuration`, `formatTokenCount`, `formatStatsLine`, `formatRunUsageSummary`, `computeRunUsage`, `prKeyForWorkerDescription`, `creditNativeWorkers`, `leftoverProcessLines`, `baseRedDuringRun`, `listProofFiles`).
-  - Update `lib/pr-comment.ts`, `commands/monitor*.ts`, `commands/report.ts`, and `commands/discover.ts` to consume `lib/run-view.ts`.
+  - Update `lib/pr-comment.ts`, `lib/monitor/data.ts`, `lib/monitor/tui.ts`, `commands/report.ts`, and `commands/discover.ts` to consume `lib/run-view.ts`.
 - **Decouple run finalization from report rendering:**
-  - Extract `lib/finalize.ts` (`finalizeRunState`, `sweepRunWorktrees`, `sweepRunSandboxes`, `finalizeRun`) so releasing leases, sweeping leftover processes/worktrees, reaping sandboxes, and freezing session stats are lifecycle primitives independent of Markdown/HTML report rendering.
+  - Extract `lib/finalize.ts` (`finalizeRunState`, `sweepRunWorktrees`, `sweepRunSandboxes`, `sweepRunResources`) so releasing leases, sweeping leftover processes/worktrees, reaping sandboxes, and freezing session stats are lifecycle primitives independent of Markdown/HTML report rendering.
   - `commands/report.ts` calls `lib/finalize.ts` when `--finalize` is passed and focuses purely on rendering `report.md` and `report.html`.
 - **Split `commands/monitor.ts` along natural feature boundaries:**
   - `lib/monitor/data.ts`: read-only state/event/artifact readers, path containment, `listRuns`, `buildRunDetail`, `resolveTargetRun`, `RunWatcher`.
@@ -142,7 +142,7 @@ A feature is well-decoupled when removing it touches only its own files plus a t
 | **Demo mode (`--demo`)** | Delete `lib/demo-fixture.ts` + 1 lazy `import()` branch in `commands/monitor.ts`. |
 | **ANSI TUI monitor** | Delete `lib/monitor/tui.ts` + TUI branch in `commands/monitor.ts`. |
 | **Web SSE monitor** | Delete `lib/monitor/web.ts` + web branch in `commands/monitor.ts` + auto-launch helper in `cli.ts`. |
-| **Report rendering** | Delete `commands/report.ts` (run finalization lives in `lib/finalize.ts`; `pr-comment.ts` and `monitor` read `lib/run-view.ts`). |
+| **Report rendering** | Delete `commands/report.ts` and invoke `lib/finalize.ts` from a thin CLI command (`pr-comment.ts` and `monitor` read `lib/run-view.ts`; finalization logic already lives in `lib/finalize.ts`). |
 | **Session/token stats** | Delete `lib/session-stats.ts` + `lib/host.ts` + optional hooks in `lib/finalize.ts`, `commands/spawn.ts`, and `lib/preflight.ts`. |
 | **`boat.dev` executor** *(after PR 2)* | Delete `lib/executors/boat.ts` + `scripts/boat/` + 1 registry entry in `lib/executors/index.ts`. |
 | **Renovate source** *(after PR 2)* | Swap or remove `lib/sources/renovate.ts` in `lib/sources/index.ts`. |

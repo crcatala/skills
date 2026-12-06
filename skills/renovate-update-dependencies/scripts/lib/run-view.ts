@@ -1,7 +1,7 @@
 /**
- * Pure, read-only run/PR view-model and formatting helpers shared across
- * `commands/report.ts`, `lib/monitor-data.ts`, `commands/monitor-tui.ts`,
- * `commands/discover.ts`, and `lib/pr-comment.ts`.
+ * Read-only run/PR view-model, usage aggregation, and formatting helpers shared
+ * across `commands/report.ts`, `lib/monitor/data.ts`, `lib/monitor/tui.ts`,
+ * `commands/discover.ts`, `lib/finalize.ts`, and `lib/pr-comment.ts`.
  */
 import { lstatSync, readdirSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";

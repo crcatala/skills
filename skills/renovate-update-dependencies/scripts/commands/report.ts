@@ -938,23 +938,23 @@ export function generateReport(options: {
   now?: Date;
 }): BuildReportResult {
   const now = options.now ?? new Date();
-  const discovery = readDiscoveryResult(options.runDir);
-  const entries = collectPrEntries(options.runDir);
   let meta: RunMeta;
   if (options.finalize) {
-    meta = finalizeRunState(options.runDir, {
-      now,
-      states: entries.map((e) => e.state),
-    });
+    // Mark finished, release repo leases, and freeze usage BEFORE reading
+    // discovery.json or per-PR artifacts so a corrupt input never strands leases.
+    meta = finalizeRunState(options.runDir, { now });
   } else {
     const existing = readRunMeta(options.runDir);
     if (!existing) {
       throw new Error(`No run.json found in run directory ${options.runDir}`);
     }
-    meta =
-      existing.finishedAt && existing.usage
-        ? existing
-        : { ...existing, usage: computeRunUsage(existing, entries.map((e) => e.state), now) };
+    meta = existing;
+  }
+
+  const discovery = readDiscoveryResult(options.runDir);
+  const entries = collectPrEntries(options.runDir);
+  if (!options.finalize && !(meta.finishedAt && meta.usage)) {
+    meta = { ...meta, usage: computeRunUsage(meta, entries.map((e) => e.state), now) };
   }
   const { counts, scoreboard } = computeCounts(entries, meta, now);
 

@@ -20,12 +20,14 @@ function collectTsFiles(dir: string): string[] {
   return out.sort();
 }
 
-function relativeImports(relFile: string): string[] {
-  const src = readFileSync(join(SCRIPTS_ROOT, relFile), "utf8");
+function extractRelativeImports(relFile: string, src: string): string[] {
   const targets = new Set<string>();
-  const staticRe = /\bfrom\s+["'](\.[^"']+)["']/g;
-  const dynamicRe = /\bimport\(\s*["'](\.[^"']+)["']\s*\)/g;
-  for (const re of [staticRe, dynamicRe]) {
+  const patterns = [
+    /\bfrom\s+["'](\.[^"']+)["']/g,
+    /(?:^|[;\n])\s*import\s+["'](\.[^"']+)["']/g,
+    /\bimport\(\s*["'](\.[^"']+)["']\s*\)/g,
+  ];
+  for (const re of patterns) {
     for (const match of src.matchAll(re)) {
       const target = normalize(join(dirname(relFile), match[1])).replace(/\\/g, "/");
       targets.add(target);
@@ -34,16 +36,36 @@ function relativeImports(relFile: string): string[] {
   return Array.from(targets).sort();
 }
 
+function relativeImports(relFile: string): string[] {
+  return extractRelativeImports(relFile, readFileSync(join(SCRIPTS_ROOT, relFile), "utf8"));
+}
+
 describe("architecture and layering boundaries", () => {
   const files = collectTsFiles(SCRIPTS_ROOT);
   const graph = new Map(files.map((f) => [f, relativeImports(f)]));
 
-  test("lib/ modules never import from commands/", () => {
+  test("import scanner detects static, bare side-effect, and dynamic relative imports", () => {
+    const sample = [
+      'import { foo } from "./a.ts";',
+      'import "./side-effect.ts";',
+      'export { bar } from "../commands/bar.ts";',
+      'const mod = await import("./lazy.ts");',
+      'import { readFileSync } from "node:fs";',
+    ].join("\n");
+    assert.deepEqual(extractRelativeImports("lib/example.ts", sample), [
+      "commands/bar.ts",
+      "lib/a.ts",
+      "lib/lazy.ts",
+      "lib/side-effect.ts",
+    ]);
+  });
+
+  test("lib/ modules never import from commands/ or cli.ts", () => {
     const violations: string[] = [];
     for (const [file, targets] of graph) {
       if (!file.startsWith("lib/")) continue;
       for (const target of targets) {
-        if (target.startsWith("commands/")) {
+        if (target.startsWith("commands/") || target === "cli.ts") {
           violations.push(`${file} -> ${target}`);
         }
       }
@@ -51,12 +73,12 @@ describe("architecture and layering boundaries", () => {
     assert.deepEqual(violations, []);
   });
 
-  test("commands/ modules never import from other commands/ modules", () => {
+  test("commands/ modules never import from other commands/ modules or cli.ts", () => {
     const violations: string[] = [];
     for (const [file, targets] of graph) {
       if (!file.startsWith("commands/")) continue;
       for (const target of targets) {
-        if (target.startsWith("commands/")) {
+        if (target.startsWith("commands/") || target === "cli.ts") {
           violations.push(`${file} -> ${target}`);
         }
       }

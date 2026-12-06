@@ -64,9 +64,9 @@ Decide from the invocation text before anything else:
 **Per-run settings named in the invocation** ("post_comments all", "attach
 screenshots", "verifier on codex"): pass each to `init-run` (and `config summary`
 when previewing) as `--set key=value` (`cli.ts config keys` lists valid keys).
-Never edit `config.json` for single-run options—other sessions share it. `--set`
-can tighten safety settings but never loosen them (loosening requires editing
-`config.json`).
+Never edit `config.json` for single-run options—other sessions share it; edit it
+only when the user asks to change their saved settings. `--set` can tighten
+safety settings but never loosen them (loosening requires editing `config.json`).
 
 ## Scope & Execution Modes
 
@@ -202,6 +202,11 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
 
 2. **Dispatch Worker** (read `references/worker-playbook.md`,
    `references/hold-policy.md`, and `references/supply-chain.md` first):
+   - **`plan-only` path**: do read-only research/classification only (never edit
+     code or run a migrating Worker), emit
+     `--phase planning --track <track> --refactor-summary "<1-line verdict>"`
+     (use `--track hold` for a would-hold), skip Steps 3–5, and clean up.
+     `plan-only` and `dry-run` never persist holds.
    - Emit `--phase researching` immediately as each PR starts (never batch emits
      at the end of a run; follow Progress notes in `references/worker-playbook.md`).
    - Pass the PR metadata, delimited untrusted PR body/release notes, repo
@@ -227,10 +232,6 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
        --phase held --head-sha <headSha> --hold-reason "<1-line risk>" --record-hold
      node {baseDir}/scripts/cli.ts comment --run-dir <runDir> --repo <repo> --pr <num>
      ```
-
-   - **`plan-only` path**: emit `--phase planning --track <track> --refactor-summary "<1-line verdict>"`
-     (use `--track hold` for a would-hold) and clean up. `plan-only` and
-     `dry-run` never persist holds.
 
 3. **Inspect & persist diff scope**:
 
@@ -278,8 +279,9 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
    - **`dry-run`**: run `safe-merge --run-dir <runDir>` (verifies local gates
      with zero GitHub writes), emit summary, and skip push/CI.
    - **`pr-only` / `autonomous`**:
-     1. Push local commits (or handle `skipped` / moved-branch recovery per
-        `references/orchestrator-recovery.md` §2):
+     1. Push local commits (in `pr-only`, a no-edit rebase returns `skipped: true`
+        with `prHeadSha`—use that SHA in step 2 instead of `<currentHeadSha>`;
+        for moved-branch recovery see `references/orchestrator-recovery.md` §2):
 
         ```bash
         node {baseDir}/scripts/cli.ts workspace push \
@@ -312,10 +314,11 @@ For each actionable PR `(repo, prNumber, headRef, baseRef, headSha)`:
      --run-dir <runDir> --pr <num>
    ```
 
-   This first stops any leftover processes in the worktree or its `.baseline`
-   copy (`stoppedProcesses`) and deletes the PR's boat sandbox if any. Remove
-   any extra toolchain you installed locally (e.g. via `mise`/`nvm`), or list it
-   under leftovers in your final message.
+   This first stops any process whose working directory or command line is
+   inside the worktree or its `.baseline` copy (`stoppedProcesses`, including a
+   shell or editor someone opened there) and deletes the PR's boat sandbox if
+   any. Remove any extra toolchain you installed locally (e.g. via `mise`/`nvm`),
+   or list it under leftovers in your final message.
 
 ### Phase 4: Executive Reports & Handoff
 
