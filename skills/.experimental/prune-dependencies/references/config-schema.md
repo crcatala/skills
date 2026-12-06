@@ -5,12 +5,13 @@
 - **Global config:** `${XDG_CONFIG_HOME:-~/.config}/prune-dependencies/config.json`
 - **Repo-local config (tighten-only):** `<repoRoot>/.prune-dependencies.json`
 - **Run state:** `${XDG_STATE_HOME:-~/.local/state}/prune-dependencies/runs/<runId>/`
-  - `run.json` — immutable run metadata (mode, scope, agents, skill build id, leftovers)
+  - `run.json` — run metadata (mode, scope, agents, skill build id, leftovers, usage, `finishedAt`)
   - `config.json` — immutable snapshot of global config at run start
   - `discovery.json` — resolved repos, busy leases, existing `prune-deps/*` PRs
   - `events.ndjson` — append-only structured run log
-  - `repos/<repoKey>/state.json` — per-repo audit state & shortlisted candidates
-  - `candidates/<candKey>/state.json`, `verifier.json`, `verifier.md`, `proof/`
+  - `report.md`, `report.html` — executive markdown report and self-contained offline HTML report
+  - `repos/<repoKey>/state.json`, `inventory.md` — per-repo audit state, shortlisted candidates, OSV upgrades, ledger re-checks
+  - `candidates/<candKey>/state.json`, `used-surface.md`, `verifier.json`, `verifier.md`, `worker.log`, `verifier.log`, `proof/`
   - `pr/<candKey>.md` — draft PR body (kept outside `proof/` so the verifier stays blind)
 - **Mirror & worktree cache:** `${XDG_CACHE_HOME:-~/.cache}/prune-dependencies/`
   - `repos/<owner>/<repo>.git` — full-history bare mirrors (protected by `.lock`)
@@ -64,9 +65,18 @@
       "worker": { "harness": "native" },
       "verifier": { "harness": "codex", "model": "gpt-6.2-sol", "effort": "high" }
     }
+  },
+  "monitor": {
+    "keep_runs": 50,
+    "web_port": 0,
+    "auto_launch": "none"
   }
 }
 ```
+
+`monitor.auto_launch` accepts `"none"` (default; print commands only) or `"web"`
+(auto-start a detached `127.0.0.1` monitor on `init-run`, stopped with
+`cli.ts monitor --stop`). Pass `--no-auto-launch` on `init-run` to skip it for a single run.
 
 ## Guarded Verifier Isolation
 

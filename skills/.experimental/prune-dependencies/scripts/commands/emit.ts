@@ -22,6 +22,10 @@ import {
 } from "../lib/state.ts";
 import type {
   AuditCandidateSummary,
+  KeptDependencyItem,
+  LedgerRecheckItem,
+  OsvUpgradeAlert,
+  PreviouslyDecidedItem,
   ProofPath,
   PruneVerdict,
   VerifierRecord,
@@ -66,8 +70,10 @@ export async function cliEmit(argv: string[]): Promise<void> {
         "Usage:",
         "  Repo audit update:",
         "    cli.ts emit --run-dir <dir> --repo <o/r> --repo-phase <discovered|auditing|audited|skipped|failed>",
-        "                [--audit-json <shortlist.json>] [--direct-deps N] [--candidates N]",
+        "                [--audit-json <audit.json>] [--direct-deps N] [--candidates N]",
         "                [--osv-alerts N] [--ledger-hits N] [--message <text>]",
+        "    Note: --audit-json accepts either a shortlist array or an object:",
+        "          { shortlist, osvUpgrades?, ledgerRechecks?, previouslyDecided?, keptDeps?, suggestedGuardrails?, stacks?, methodNotes? }",
         "",
         "  Candidate execution update:",
         "    cli.ts emit --run-dir <dir> --repo <o/r> --slug <slug> --phase <phase>",
@@ -102,16 +108,143 @@ export async function cliEmit(argv: string[]): Promise<void> {
       throw new UsageError(`Invalid --repo-phase "${repoPhase}"`);
     }
     let shortlist: AuditCandidateSummary[] | undefined;
+    let osvUpgrades: OsvUpgradeAlert[] | undefined;
+    let ledgerRechecks: LedgerRecheckItem[] | undefined;
+    let previouslyDecided: PreviouslyDecidedItem[] | undefined;
+    let keptDeps: KeptDependencyItem[] | undefined;
+    let suggestedGuardrails: string[] | undefined;
+    let stacks: string[] | undefined;
+    let methodNotes: string | undefined;
     const auditJsonPath = getStringFlag(flags, "audit-json");
     if (auditJsonPath) {
       if (!existsSync(auditJsonPath)) {
         throw new UsageError(`--audit-json file not found: ${auditJsonPath}`);
       }
       const parsed = JSON.parse(readFileSync(auditJsonPath, "utf8"));
+      const normalizeShortlist = (raw: unknown[]): AuditCandidateSummary[] => {
+        const out: AuditCandidateSummary[] = [];
+        for (const entry of raw) {
+          if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+          const rec = entry as Record<string, unknown>;
+          const rawPkg =
+            typeof rec.packageName === "string" && rec.packageName.trim()
+              ? rec.packageName.trim()
+              : typeof rec.slug === "string" && rec.slug.trim()
+                ? rec.slug.trim()
+                : "";
+          if (!rawPkg) {
+            throw new UsageError(
+              "--audit-json shortlist item must include a non-empty `packageName` or `slug`",
+            );
+          }
+          const slugVal = candidateSlug(
+            typeof rec.slug === "string" && rec.slug.trim() ? rec.slug : rawPkg,
+          );
+          const asLevel = (v: unknown): "low" | "medium" | "high" =>
+            v === "high" || v === "medium" || v === "low" ? v : "medium";
+          out.push({
+            slug: slugVal,
+            packageName: rawPkg,
+            ecosystem:
+              typeof rec.ecosystem === "string" && rec.ecosystem.trim()
+                ? rec.ecosystem.trim()
+                : "unknown",
+            ...(typeof rec.workspace === "string" && rec.workspace.trim()
+              ? { workspace: rec.workspace.trim() }
+              : {}),
+            role: typeof rec.role === "string" && rec.role.trim() ? rec.role.trim() : "runtime",
+            verdict: (typeof rec.verdict === "string" && rec.verdict.trim()
+              ? rec.verdict.trim()
+              : "keep") as PruneVerdict,
+            payoff: asLevel(rec.payoff),
+            effort: asLevel(rec.effort),
+            risk: asLevel(rec.risk),
+            confidence: asLevel(rec.confidence),
+            reason: typeof rec.reason === "string" ? rec.reason : "",
+            ...(typeof rec.exclusivePackages === "number" && Number.isFinite(rec.exclusivePackages)
+              ? { exclusivePackages: rec.exclusivePackages }
+              : {}),
+            ...(typeof rec.runtimeClosureDelta === "number" &&
+            Number.isFinite(rec.runtimeClosureDelta)
+              ? { runtimeClosureDelta: rec.runtimeClosureDelta }
+              : {}),
+          });
+        }
+        return out;
+      };
+      const normalizeOsv = (raw: unknown[]): OsvUpgradeAlert[] =>
+        raw
+          .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object" && !Array.isArray(x)))
+          .map((rec) => ({
+            packageName:
+              typeof rec.packageName === "string" && rec.packageName.trim()
+                ? rec.packageName.trim()
+                : "unknown",
+            ...(typeof rec.version === "string" ? { version: rec.version } : {}),
+            ...(typeof rec.ecosystem === "string" ? { ecosystem: rec.ecosystem } : {}),
+            advisories: Array.isArray(rec.advisories)
+              ? rec.advisories.filter((a): a is string => typeof a === "string")
+              : [],
+            ...(typeof rec.fixedVersion === "string" ? { fixedVersion: rec.fixedVersion } : {}),
+            ...(typeof rec.handoffTo === "string" ? { handoffTo: rec.handoffTo } : {}),
+            ...(typeof rec.summary === "string" ? { summary: rec.summary } : {}),
+          }));
+      const normalizeLedger = (raw: unknown[]): LedgerRecheckItem[] =>
+        raw
+          .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object" && !Array.isArray(x)))
+          .map((rec) => ({
+            packageName:
+              typeof rec.packageName === "string" && rec.packageName.trim()
+                ? rec.packageName.trim()
+                : "unknown",
+            ...(typeof rec.ecosystem === "string" ? { ecosystem: rec.ecosystem } : {}),
+            ...(typeof rec.verdict === "string" ? { verdict: rec.verdict as PruneVerdict } : {}),
+            ...(typeof rec.sourceVersion === "string" ? { sourceVersion: rec.sourceVersion } : {}),
+            ...(typeof rec.decidedAt === "string" ? { decidedAt: rec.decidedAt } : {}),
+            ...(Array.isArray(rec.advisories)
+              ? { advisories: rec.advisories.filter((a): a is string => typeof a === "string") }
+              : {}),
+            ...(typeof rec.ledgerPath === "string" ? { ledgerPath: rec.ledgerPath } : {}),
+            note: typeof rec.note === "string" ? rec.note : "",
+          }));
+
       if (Array.isArray(parsed)) {
-        shortlist = parsed as AuditCandidateSummary[];
+        shortlist = normalizeShortlist(parsed);
       } else if (parsed && typeof parsed === "object" && Array.isArray((parsed as { shortlist?: unknown }).shortlist)) {
-        shortlist = (parsed as { shortlist: AuditCandidateSummary[] }).shortlist;
+        const obj = parsed as {
+          shortlist: unknown[];
+          osvUpgrades?: unknown[];
+          ledgerRechecks?: unknown[];
+          previouslyDecided?: PreviouslyDecidedItem[];
+          keptDeps?: KeptDependencyItem[];
+          suggestedGuardrails?: unknown[];
+          stacks?: unknown[];
+          methodNotes?: string;
+        };
+        shortlist = normalizeShortlist(obj.shortlist);
+        if (Array.isArray(obj.osvUpgrades)) osvUpgrades = normalizeOsv(obj.osvUpgrades);
+        if (Array.isArray(obj.ledgerRechecks)) ledgerRechecks = normalizeLedger(obj.ledgerRechecks);
+        if (Array.isArray(obj.previouslyDecided)) {
+          previouslyDecided = obj.previouslyDecided.filter(
+            (x): x is PreviouslyDecidedItem =>
+              Boolean(x && typeof x === "object" && typeof x.packageName === "string"),
+          );
+        }
+        if (Array.isArray(obj.keptDeps)) {
+          keptDeps = obj.keptDeps.filter(
+            (x): x is KeptDependencyItem =>
+              Boolean(x && typeof x === "object" && typeof x.packageName === "string"),
+          );
+        }
+        if (Array.isArray(obj.suggestedGuardrails)) {
+          suggestedGuardrails = obj.suggestedGuardrails.filter(
+            (g): g is string => typeof g === "string" && g.trim().length > 0,
+          );
+        }
+        if (Array.isArray(obj.stacks)) {
+          stacks = obj.stacks.filter((s): s is string => typeof s === "string" && s.trim().length > 0);
+        }
+        if (typeof obj.methodNotes === "string") methodNotes = obj.methodNotes;
       } else {
         throw new UsageError("--audit-json must be an array of candidates or { shortlist: [...] }");
       }
@@ -119,8 +252,8 @@ export async function cliEmit(argv: string[]): Promise<void> {
 
     const directDepsCount = getNumberFlag(flags, "direct-deps");
     const candidatesCount = getNumberFlag(flags, "candidates") ?? shortlist?.length;
-    const osvUpgradeAlerts = getNumberFlag(flags, "osv-alerts");
-    const ledgerRecheckHits = getNumberFlag(flags, "ledger-hits");
+    const osvUpgradeAlerts = getNumberFlag(flags, "osv-alerts") ?? osvUpgrades?.length;
+    const ledgerRecheckHits = getNumberFlag(flags, "ledger-hits") ?? ledgerRechecks?.length;
     const reason = getStringFlag(flags, "reason");
 
     const updated = upsertRepoState(runDir, repo, {
@@ -129,7 +262,14 @@ export async function cliEmit(argv: string[]): Promise<void> {
       ...(candidatesCount !== undefined ? { candidatesCount } : {}),
       ...(shortlist ? { shortlist } : {}),
       ...(osvUpgradeAlerts !== undefined ? { osvUpgradeAlerts } : {}),
+      ...(osvUpgrades ? { osvUpgrades } : {}),
       ...(ledgerRecheckHits !== undefined ? { ledgerRecheckHits } : {}),
+      ...(ledgerRechecks ? { ledgerRechecks } : {}),
+      ...(previouslyDecided ? { previouslyDecided } : {}),
+      ...(keptDeps ? { keptDeps } : {}),
+      ...(suggestedGuardrails ? { suggestedGuardrails } : {}),
+      ...(stacks ? { stacks } : {}),
+      ...(methodNotes ? { methodNotes } : {}),
       ...(reason && repoPhase === "failed" ? { error: reason } : {}),
     });
 
