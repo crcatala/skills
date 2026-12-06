@@ -1,0 +1,367 @@
+/**
+ * Shared types and constants for `prune-dependencies`.
+ * Sits at the bottom of the script layering DAG: zero relative imports.
+ */
+
+export type PruneMode = "audit-only" | "dry-run" | "draft-pr";
+
+export type HarnessName = "self" | "native" | "codex" | "claude" | "pi" | "antigravity";
+
+export type SpawnRole = "worker" | "verifier";
+
+export type PruneVerdict =
+  | "remove"
+  | "trim"
+  | "replace-native"
+  | "swap"
+  | "regroup"
+  | "inline"
+  | "vendor"
+  | "keep"
+  | "keep-core";
+
+export type RubricLevel = "low" | "medium" | "high";
+
+export type ProofPath = "characterization" | "removal" | "differential";
+
+export type RepoAuditPhase =
+  | "discovered"
+  | "repo-busy"
+  | "auditing"
+  | "audited"
+  | "skipped"
+  | "failed";
+
+export type CandidatePhase =
+  | "shortlisted"
+  | "queued"
+  | "preparing"
+  | "working"
+  | "verifying"
+  | "verified"
+  | "draft-pr-opened"
+  | "dry-run-verified"
+  | "not-pursued"
+  | "unverified"
+  | "failed";
+
+export const VALID_REPO_PHASES: ReadonlySet<RepoAuditPhase> = new Set([
+  "discovered",
+  "repo-busy",
+  "auditing",
+  "audited",
+  "skipped",
+  "failed",
+]);
+
+export const VALID_CANDIDATE_PHASES: ReadonlySet<CandidatePhase> = new Set([
+  "shortlisted",
+  "queued",
+  "preparing",
+  "working",
+  "verifying",
+  "verified",
+  "draft-pr-opened",
+  "dry-run-verified",
+  "not-pursued",
+  "unverified",
+  "failed",
+]);
+
+export type VerifierVerdict = "APPROVE" | "REQUEST_CHANGES" | "REJECT";
+
+export type VerifierIsolation = "guarded";
+
+export interface CommandOptions {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+}
+
+export interface CommandResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+}
+
+export type CommandRunner = (
+  cmd: string,
+  args: string[],
+  opts?: CommandOptions,
+) => Promise<CommandResult>;
+
+export interface SkillBuild {
+  id: string;
+  path: string;
+  files: number;
+}
+
+export interface AgentRoleConfig {
+  harness: HarnessName;
+  model?: string;
+  effort?: string;
+}
+
+export interface ScopeConfig {
+  default_owner?: string;
+  exclude_repos: string[];
+  include_forks: boolean;
+  include_archived: boolean;
+}
+
+export interface OrchestrationConfig {
+  mode: PruneMode;
+  max_parallel: number;
+  max_parallel_repos: number;
+  max_candidates: number;
+  max_review_rounds: number;
+  worker_timeout_minutes: number;
+  verifier_timeout_minutes: number;
+}
+
+export interface PolicyConfig {
+  ledger_dir: string;
+  forbid_paths: string[];
+  ignore_scripts: boolean;
+}
+
+export interface AgentsConfig {
+  roles: {
+    worker: AgentRoleConfig;
+    verifier: AgentRoleConfig;
+  };
+}
+
+export interface MonitorConfig {
+  keep_runs: number;
+  web_port: number;
+}
+
+export interface RepoOverrideConfig {
+  ledger_dir?: string;
+  forbid_paths?: string[];
+  ignore_scripts?: boolean;
+  max_candidates?: number;
+  max_review_rounds?: number;
+  exclude_packages?: string[];
+}
+
+export interface PruneConfig {
+  scope: ScopeConfig;
+  orchestration: OrchestrationConfig;
+  policy: PolicyConfig;
+  agents: AgentsConfig;
+  monitor: MonitorConfig;
+  repos: Record<string, RepoOverrideConfig>;
+  config_sources: string[];
+}
+
+export interface RunHostRecord {
+  name: string;
+  version?: string;
+  model?: string;
+  effort?: string;
+  sessionId?: string;
+  sessionFile?: string;
+}
+
+export interface RunAgentRecord {
+  harness: HarnessName;
+  model?: string;
+  effort?: string;
+  cliPath?: string;
+  cliVersion?: string;
+  resolvedModels?: string[];
+  host?: RunHostRecord;
+  preflight: "native" | "self" | "offline-only" | "probed" | "cached" | "failed";
+  probedAt?: string;
+  isolation?: VerifierIsolation;
+}
+
+export interface LeftoverProcessBrief {
+  pid: number;
+  args: string;
+  cwd?: string;
+}
+
+export interface RunLeftoversRecord {
+  checkedAt: string;
+  stopped: LeftoverProcessBrief[];
+  survived: LeftoverProcessBrief[];
+}
+
+export interface RunMeta {
+  runId: string;
+  startedAt: string;
+  finishedAt?: string;
+  mode: PruneMode;
+  fromAuditRunId?: string;
+  repos: string[];
+  owner?: string;
+  here?: boolean;
+  configSources: string[];
+  configOverrides?: Record<string, string>;
+  agents?: Partial<Record<SpawnRole, RunAgentRecord>>;
+  skill?: SkillBuild;
+  leftovers?: RunLeftoversRecord;
+}
+
+export interface ExistingPrunePr {
+  number: number;
+  url: string;
+  title: string;
+  headRefName: string;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  isDraft: boolean;
+  updatedAt?: string;
+}
+
+export interface DiscoveredRepo {
+  repo: string;
+  defaultBranch: string;
+  isPrivate?: boolean;
+  isFork?: boolean;
+  isArchived?: boolean;
+  primaryLanguage?: string;
+  busyReason?: string;
+  existingPrunePrs: ExistingPrunePr[];
+}
+
+export interface DiscoverResult {
+  runId: string;
+  discoveredAt: string;
+  scope: {
+    owner?: string;
+    repos?: string[];
+    all?: boolean;
+    here?: boolean;
+  };
+  repos: DiscoveredRepo[];
+  skippedBusy: Array<{ repo: string; reason: string }>;
+  excludedRepos: string[];
+}
+
+export interface AuditCandidateSummary {
+  slug: string;
+  packageName: string;
+  ecosystem: string;
+  workspace?: string;
+  role: string;
+  verdict: PruneVerdict;
+  payoff: RubricLevel;
+  effort: RubricLevel;
+  risk: RubricLevel;
+  confidence: RubricLevel;
+  reason: string;
+  exclusivePackages?: number;
+  runtimeClosureDelta?: number;
+}
+
+export interface RepoStateRecord {
+  repo: string;
+  phase: RepoAuditPhase;
+  defaultBranch?: string;
+  auditHeadSha?: string;
+  auditWorktree?: string;
+  directDepsCount?: number;
+  candidatesCount?: number;
+  shortlist?: AuditCandidateSummary[];
+  osvUpgradeAlerts?: number;
+  ledgerRecheckHits?: number;
+  existingPrunePrs?: ExistingPrunePr[];
+  busyReason?: string;
+  error?: string;
+  updatedAt: string;
+}
+
+export interface DiffScopeRecord {
+  baseSha: string;
+  headSha: string;
+  commits: string[];
+  changedFiles: string[];
+  forbiddenTouches: string[];
+  lifecycleScriptAdditions: Array<{ file: string; script: string; command: string }>;
+  ledgerOnly: boolean;
+  statsSummary: string;
+  recordedAt: string;
+}
+
+export interface VerifierFinding {
+  file?: string;
+  line?: number;
+  endLine?: number;
+  severity?: "blocking" | "warning" | "note";
+  message: string;
+}
+
+export interface VerifierRoundRecord {
+  round: number;
+  verdict: VerifierVerdict | "ERROR";
+  headSha: string;
+  summary?: string;
+  findings: VerifierFinding[];
+  harness: string;
+  model?: string;
+  effort?: string;
+  isolation?: VerifierIsolation;
+  tampered?: string;
+  recordedAt: string;
+}
+
+export interface VerifierRecord {
+  verdict: VerifierVerdict;
+  headSha: string;
+  summary?: string;
+  findings: VerifierFinding[];
+  harness: string;
+  model?: string;
+  effort?: string;
+  isolation?: VerifierIsolation;
+  round: number;
+  rounds: VerifierRoundRecord[];
+  verifierFile?: string;
+  recordedAt: string;
+}
+
+export interface CandidateStateRecord {
+  repo: string;
+  slug: string;
+  packageName?: string;
+  ecosystem?: string;
+  verdict?: PruneVerdict;
+  proofPath?: ProofPath;
+  phase: CandidatePhase;
+  branchName?: string;
+  baseSha?: string;
+  headSha?: string;
+  worktreeDir?: string;
+  verifyWorktreeDir?: string;
+  diffScope?: DiffScopeRecord;
+  verifier?: VerifierRecord;
+  prUrl?: string;
+  prNumber?: number;
+  metricDelta?: string;
+  proofPaths?: string[];
+  reason?: string;
+  reviewFixRounds?: number;
+  updatedAt: string;
+}
+
+export interface RunEvent {
+  ts: string;
+  type:
+    | "run-started"
+    | "run-finished"
+    | "discover"
+    | "repo-phase"
+    | "candidate-phase"
+    | "diff-scope"
+    | "verifier"
+    | "push"
+    | "error";
+  repo?: string;
+  slug?: string;
+  phase?: string;
+  message?: string;
+  data?: Record<string, unknown>;
+}

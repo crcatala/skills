@@ -56,4 +56,10 @@ if [ -d "$renovate_deps/test" ]; then
     (cd "$renovate_deps" && node --test test/*.test.ts)
 fi
 
+prune_deps=skills/.experimental/prune-dependencies
+if [ -d "$prune_deps/test" ]; then
+    echo "• $prune_deps (node --test)"
+    (cd "$prune_deps" && node --test test/*.test.ts)
+fi
+
 echo "all tests passed"
