@@ -23,7 +23,7 @@ import { detectHostAgent } from "./lib/host.ts";
 import { launchDetachedWebMonitor } from "./lib/monitor/web.ts";
 import { preflightRunAgents } from "./lib/preflight.ts";
 import { formatSkillBuild, tryComputeSkillBuild } from "./lib/skill-build.ts";
-import { initRun, loadAuditCandidates } from "./lib/state.ts";
+import { initRun, loadAuditCandidates, upsertCandidateState, upsertRepoState } from "./lib/state.ts";
 import type { PruneMode } from "./lib/types.ts";
 import { cliDiscover } from "./commands/discover.ts";
 import { cliEmit } from "./commands/emit.ts";
@@ -220,6 +220,7 @@ async function cliInitRun(argv: string[]): Promise<void> {
   const stateRoot = explicitStateRoot ?? getStateRoot();
   const fromAuditRunId = getStringFlag(flags, "from-audit");
   let auditCandidates: ReturnType<typeof loadAuditCandidates>["candidates"] | undefined;
+  let auditRepoStates: ReturnType<typeof loadAuditCandidates>["repoStates"] | undefined;
   let excludedFromAudit: string[] = [];
   if (fromAuditRunId) {
     const loaded = loadAuditCandidates(stateRoot, fromAuditRunId);
@@ -228,6 +229,13 @@ async function cliInitRun(argv: string[]): Promise<void> {
     auditCandidates = loaded.candidates.filter((entry) => {
       if (excludeSet.has(entry.repo.toLowerCase())) {
         excludedRepos.add(entry.repo);
+        return false;
+      }
+      return true;
+    });
+    auditRepoStates = loaded.repoStates.filter((rs) => {
+      if (excludeSet.has(rs.repo.toLowerCase())) {
+        excludedRepos.add(rs.repo);
         return false;
       }
       return true;
@@ -303,6 +311,26 @@ async function cliInitRun(argv: string[]): Promise<void> {
     configOverrides,
     skill: tryComputeSkillBuild(),
   });
+
+  if (auditRepoStates && auditRepoStates.length > 0) {
+    for (const rs of auditRepoStates) {
+      upsertRepoState(runDir, rs.repo, rs);
+      for (const item of rs.shortlist ?? []) {
+        if (!item?.slug && !item?.packageName) continue;
+        try {
+          upsertCandidateState(runDir, rs.repo, item.slug || item.packageName, {
+            packageName: item.packageName,
+            ecosystem: item.ecosystem,
+            verdict: item.verdict,
+            phase: "shortlisted",
+            reason: item.reason,
+          });
+        } catch {
+          // Skip invalid slug from legacy audit state.
+        }
+      }
+    }
+  }
 
   const stateRootArg = explicitStateRoot
     ? ` --state-root ${shellQuote(explicitStateRoot)}`

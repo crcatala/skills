@@ -5,7 +5,7 @@
 - **Global config:** `${XDG_CONFIG_HOME:-~/.config}/prune-dependencies/config.json`
 - **Repo-local config (tighten-only):** `<repoRoot>/.prune-dependencies.json`
 - **Run state:** `${XDG_STATE_HOME:-~/.local/state}/prune-dependencies/runs/<runId>/`
-  - `run.json` — immutable run metadata (mode, scope, agents, skill build id, leftovers, usage)
+  - `run.json` — run metadata (mode, scope, agents, skill build id, leftovers, usage, `finishedAt`)
   - `config.json` — immutable snapshot of global config at run start
   - `discovery.json` — resolved repos, busy leases, existing `prune-deps/*` PRs
   - `events.ndjson` — append-only structured run log
@@ -73,6 +73,10 @@
   }
 }
 ```
+
+`monitor.auto_launch` accepts `"none"` (default; print commands only) or `"web"`
+(auto-start a detached `127.0.0.1` monitor on `init-run`, stopped with
+`cli.ts monitor --stop`). Pass `--no-auto-launch` on `init-run` to skip it for a single run.
 
 ## Guarded Verifier Isolation
 

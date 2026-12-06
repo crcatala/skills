@@ -482,8 +482,8 @@
         phaseBFilter: "all",
         shortlistFilters: { verdict: "", payoff: "", risk: "", search: "" },
         openModal: null, // { kind: "candidate", candId } | { kind: "usage" } | { kind: "inventory", repoId, repo }
+        openModalSig: "",
         activeTab: "verifierMd",
-        artifactCache: new Map(),
         eventSource: null,
         logSource: null,
       };
@@ -874,7 +874,16 @@
         const root = $("sec-shortlist");
         const f = state.shortlistFilters;
         const all = (d.shortlist || []).filter((item) => !state.repo || item.repo === state.repo);
-        const filtered = all.filter((item) => {
+        const candSet = new Set((d.candidates || []).map((c) => c.candId));
+        const verdicts = Array.from(new Set(all.map((i) => i.verdict))).sort();
+
+        // Keep existing search input focus across SSE snapshot ticks.
+        const existingSearch = root.querySelector('input[type="search"]');
+        const hadFocus = existingSearch && document.activeElement === existingSearch;
+        const selStart = hadFocus ? existingSearch.selectionStart : null;
+        const selEnd = hadFocus ? existingSearch.selectionEnd : null;
+
+        const filteredCount = all.filter((item) => {
           if (f.verdict && item.verdict !== f.verdict) return false;
           if (f.payoff && item.payoff !== f.payoff) return false;
           if (f.risk && item.risk !== f.risk) return false;
@@ -884,10 +893,7 @@
             if (!hay.includes(q)) return false;
           }
           return true;
-        });
-
-        const candSet = new Set((d.candidates || []).map((c) => c.candId));
-        const verdicts = Array.from(new Set(all.map((i) => i.verdict))).sort();
+        }).length;
 
         const searchInput = el("input", {
           type: "search",
@@ -920,7 +926,7 @@
         put(root,
           el("div", { class: "sec-head" },
             el("h2", { text: "Recommended Shortlist" }),
-            el("span", { class: "cnt", text: `${filtered.length}/${all.length}` }),
+            el("span", { class: "cnt", text: `${filteredCount}/${all.length}` }),
             el("span", { class: "sub", text: "Sorted by payoff vs effort + risk" }),
           ),
           el("div", { class: "controls" },
@@ -934,6 +940,10 @@
           ),
           filteredRoot,
         );
+        if (hadFocus) {
+          searchInput.focus();
+          if (selStart !== null && selEnd !== null) searchInput.setSelectionRange(selStart, selEnd);
+        }
       }
 
       function renderShortlistTable(container, all, candSet) {
@@ -999,6 +1009,8 @@
       function openCandidateModal(candId) {
         if (state.logSource) { state.logSource.close(); state.logSource = null; }
         state.openModal = { kind: "candidate", candId };
+        const cur = state.detail && (state.detail.candidates || []).find((c) => c.candId === candId);
+        state.openModalSig = cur ? JSON.stringify({ state: cur.state, verifier: cur.verifier, proofs: cur.proofs }) : "";
         renderModal();
         $("modal").classList.add("open");
       }
@@ -1351,7 +1363,14 @@
             state.connection = "live";
             renderHeader();
             renderBody();
-            if (state.openModal && state.openModal.kind === "candidate") renderModal();
+            if (state.openModal && state.openModal.kind === "candidate") {
+              const cur = (state.detail.candidates || []).find((c) => c.candId === state.openModal.candId);
+              const sig = cur ? JSON.stringify({ state: cur.state, verifier: cur.verifier, proofs: cur.proofs }) : "";
+              if (sig !== state.openModalSig) {
+                state.openModalSig = sig;
+                renderModal();
+              }
+            }
           } catch {}
         });
         es.addEventListener("run-event", (ev) => {

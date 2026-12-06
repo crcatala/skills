@@ -1,67 +1,80 @@
 # Report, Ledger and Provenance
 
-## Run directory
+## Run directory & `audit.json` schema
 
-`${XDG_STATE_HOME:-$HOME/.local/state}/prune-dependencies/<owner>-<repo>/<UTC timestamp>/`
+Run state lives under `${XDG_STATE_HOME:-$HOME/.local/state}/prune-dependencies/runs/<runId>/`
+(see `references/config-schema.md`). Nothing in the run directory is committed to
+the target repo.
 
-```text
-inventory.md        every direct dependency with evidence
-report.md           the audit report (template below)
-proof/<slug>/       per-candidate proof and differential harness (the verifier reads this)
-pr/<slug>.md        PR body (kept out of proof/ so the verifier stays blind)
-audit/              detached worktree at origin/<default> the audit reads (removed at the end)
-worktrees/<slug>/   worker worktrees (removed after each PR, stop or reject)
-verify/<slug>/      verifier worktrees (removed after each verdict)
-agents/             prompts and full output of agents run through a CLI (--worker/--verifier)
-env/<slug>/         virtualenvs, gem paths and other install state
-summary.md          end-of-run summary: PRs, not-pursued, re-check hits
+In Phase A, write `<runDir>/repos/<repoKey>/audit.json` and pass it to
+`cli.ts emit --repo-phase audited --audit-json <path>`, then run
+`cli.ts report --run-dir <runDir>` to generate `report.md` and self-contained
+offline `report.html`:
+
+```json
+{
+  "shortlist": [
+    {
+      "slug": "node-fetch",
+      "packageName": "node-fetch",
+      "ecosystem": "npm",
+      "role": "runtime",
+      "verdict": "replace-native",
+      "payoff": "high",
+      "effort": "low",
+      "risk": "low",
+      "confidence": "high",
+      "exclusivePackages": 6,
+      "runtimeClosureDelta": -6,
+      "reason": "3 call sites; Node 22 floor has native fetch; drops 6 transitive pkgs"
+    }
+  ],
+  "osvUpgrades": [
+    {
+      "packageName": "vite",
+      "version": "6.2.1",
+      "ecosystem": "npm",
+      "advisories": ["GHSA-xxxx"],
+      "fixedVersion": "6.2.6",
+      "handoffTo": "Renovate / upgrade workflow",
+      "summary": "Keep Vite and upgrade to >= 6.2.6"
+    }
+  ],
+  "ledgerRechecks": [
+    {
+      "packageName": "ms",
+      "ecosystem": "npm",
+      "verdict": "inline",
+      "sourceVersion": "2.1.2",
+      "decidedAt": "2026-08-14",
+      "advisories": ["GHSA-yyyy"],
+      "ledgerPath": "docs/dependency-decisions/npm--ms.md",
+      "note": "Check input-length cap in src/lib/duration.ts"
+    }
+  ],
+  "previouslyDecided": [
+    {
+      "packageName": "date-fns",
+      "ecosystem": "npm",
+      "verdict": "keep",
+      "decidedAt": "2026-09-01",
+      "revisitTriggered": false,
+      "note": "Revisit when Temporal ships in Node LTS"
+    }
+  ],
+  "keptDeps": [
+    { "packageName": "zod", "ecosystem": "npm", "verdict": "keep", "reason": "Used in 38 handlers" }
+  ],
+  "suggestedGuardrails": ["Add knip check in CI", "Keep ignore-scripts=true in .npmrc"],
+  "stacks": ["TypeScript (pnpm)"],
+  "methodNotes": "Optional method/tool notes"
+}
 ```
 
-Nothing in the run directory is committed to the target repo.
-
-## `report.md` template
-
-Inverted pyramid: the first screen should be enough to decide.
-
-```markdown
-# Dependency audit: <repo> (<date>)
-
-<2–4 sentences: direct deps by role (e.g. 42 runtime, 61 dev), candidates by
-verdict, expected reduction if the quick wins land (direct and transitive),
-and anything urgent (ledger re-check hits, deprecated or advisory-laden
-runtime deps, upgrades to hand off). For a published package, give the
-reduction in the published runtime closure too.>
-
-## Recommended shortlist
-
-| # | Package | Role | Verdict | Payoff | Effort | Risk | Confidence | Why |
-|---|---|---|---|---|---|---|---|---|
-| 1 | node-fetch | runtime | replace-native | high | low | low | high | 3 call sites; Node 20 floor has fetch; 5 transitive pkgs |
-
-## Out of scope: upgrades
-<advisories that need an upgrade, from the OSV lockfile scan: package@version, advisory ids, fixed version,
-and which tool should handle it (Renovate, Dependabot, an upgrade skill); or "None.">
-
-## Ledger re-checks
-<inlined/vendored code whose source package has advisories affecting source_version, published since the entry's decided date; or "None.">
-
-## Previously decided
-<package: verdict (date) — revisit trigger met? one line each>
-
-## Other candidates
-<lower-priority candidates, same columns, and what would raise their priority>
-
-## Kept
-<collapsed list: package — keep | keep-core — one-line reason>
-
-## Suggested guardrails (not applied)
-- <e.g. unused-dependency check in CI (Knip / deptry / go mod tidy diff)>
-- <e.g. a line in the repo's agent instructions: prefer platform APIs; justify any new dependency in the PR>
-- <e.g. minimum release age for new package versions; lifecycle scripts off by default>
-
-## Method notes
-<stacks found, tools used or unavailable, research cap, anything that lowered confidence>
-```
+`cli.ts report` renders both an inverted-pyramid `report.md` (Phase B outcomes,
+cross-repo duplicate opportunities, shortlist, OSV upgrade handoffs, ledger
+re-checks, previously decided, leftover processes, kept deps, suggested
+guardrails, and usage) and a self-contained offline `report.html`.
 
 ## Ledger
 

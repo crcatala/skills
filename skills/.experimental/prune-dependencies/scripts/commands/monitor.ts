@@ -12,6 +12,7 @@ import { getStateRoot, loadConfig } from "../lib/config.ts";
 import { isSafeSegment } from "../lib/monitor/data.ts";
 import { runMonitorTui } from "../lib/monitor/tui.ts";
 import {
+  monitorRecordPath,
   startMonitorWebServer,
   stopRecordedWebMonitor,
   writeReadyFile,
@@ -63,14 +64,18 @@ export async function cliMonitor(argv: string[]): Promise<void> {
   const cfg = loadConfig({ configPath: getStringFlag(flags, "config") });
   const demoMode = getBoolFlag(flags, "demo") === true;
   const simEnabled = getBoolFlag(flags, "sim") !== false;
-  const recordStateRoot = getStringFlag(flags, "state-root") ?? getStateRoot();
+  const explicitStateRoot = getStringFlag(flags, "state-root");
+  const recordStateRoot = explicitStateRoot ?? getStateRoot();
   let stateRoot = recordStateRoot;
   let runIdFlag = getStringFlag(flags, "run");
   const runDirFlag = getStringFlag(flags, "run-dir");
   const refreshMs = getNumberFlag(flags, "refresh-ms") ?? 1000;
 
   if (getBoolFlag(flags, "stop")) {
-    const result = await stopRecordedWebMonitor(recordStateRoot);
+    const result = await stopRecordedWebMonitor(recordStateRoot, {
+      demo: demoMode,
+      explicitStateRoot: Boolean(explicitStateRoot),
+    });
     console.log(JSON.stringify(result, null, 2));
     return;
   }
@@ -113,6 +118,7 @@ export async function cliMonitor(argv: string[]): Promise<void> {
         stateRoot,
         port,
         defaultRunId: runIdFlag,
+        demo: demoMode,
         pollIntervalMs: refreshMs,
       });
 
@@ -137,11 +143,16 @@ export async function cliMonitor(argv: string[]): Promise<void> {
         host: handle.host,
         port: handle.port,
         pid: process.pid,
-        ...(demoMode ? { demo: true } : {}),
+        nonce: handle.nonce,
+        stateRoot,
+        demo: demoMode,
         ...(runIdFlag ? { runId: runIdFlag } : {}),
         startedAt: new Date().toISOString(),
       };
-      const stateReadyPath = join(recordStateRoot, "monitor-web.json");
+      const stateReadyPath = monitorRecordPath(
+        demoMode && !explicitStateRoot ? undefined : recordStateRoot,
+        demoMode,
+      );
       writeReadyFile(stateReadyPath, readyPayload);
 
       const readyFile = getStringFlag(flags, "ready-file");

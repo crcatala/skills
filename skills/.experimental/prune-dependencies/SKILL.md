@@ -26,7 +26,7 @@ and verifiers by absolute path (`{baseDir}/references/<file>`).
 | [references/ecosystems.md](references/ecosystems.md) | Running Phase A inventory, implicit-usage checks, or ecosystem install rules |
 | [references/worker-playbook.md](references/worker-playbook.md) | Dispatching or running a Phase B Worker (proof paths, commit split, PR body) |
 | [references/verifier-playbook.md](references/verifier-playbook.md) | Dispatching the Blind Independent Verifier (`VERDICT:` / `HEAD_SHA:` contract) |
-| [references/report-and-ledger.md](references/report-and-ledger.md) | Writing `report.md`, ledger entries, or provenance headers |
+| [references/report-and-ledger.md](references/report-and-ledger.md) | Writing audit JSON for `report`, ledger entries, or provenance headers |
 
 ## Requirements
 
@@ -142,12 +142,12 @@ For each non-busy repo (up to `max_parallel_repos` in parallel for fleet runs):
    entries for new advisories, and run one OSV `querybatch` per lockfile (routing
    upgrade-only advisories to "Out of scope: upgrades").
 4. **Emit repo audit state & clean up audit worktree:** write the repo's
-   shortlist JSON (`<runDir>/repos/<repoKey>/shortlist.json`), then run:
+   structured audit JSON (`<runDir>/repos/<repoKey>/audit.json` — see
+   `references/report-and-ledger.md` for `{ shortlist, osvUpgrades, ledgerRechecks, previouslyDecided, keptDeps, suggestedGuardrails, stacks, methodNotes }`), then run:
 
    ```bash
    node {baseDir}/scripts/cli.ts emit --run-dir <runDir> --repo <repo> \
-     --repo-phase audited --audit-json <shortlist.json> --direct-deps <N> \
-     --osv-alerts <N> --ledger-hits <N>
+     --repo-phase audited --audit-json <runDir>/repos/<repoKey>/audit.json --direct-deps <N>
    node {baseDir}/scripts/cli.ts workspace cleanup --repo <repo> --worktree <auditWorktree>
    ```
 
@@ -259,7 +259,9 @@ node {baseDir}/scripts/cli.ts report --run-dir <runDir> --finalize
 ```
 
 (Standalone `cli.ts finalize --run-dir <runDir>` remains available when you
-want lifecycle cleanup without regenerating reports.)
+want lifecycle cleanup without regenerating reports. If `monitor.auto_launch`
+started a detached web monitor, stop it with `cli.ts monitor --stop` once the
+user is done viewing it.)
 
 Report to the user: draft PR links with headline metric deltas, agents actually
 used, candidates not pursued or unverified, ledger re-check hits, suggested

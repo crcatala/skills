@@ -4,22 +4,29 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
+  escapeMdText,
   generateReport,
   readEmbeddedReportData,
   safeHttpUrl,
   safeProofHref,
   serializeForScriptTag,
 } from "../scripts/commands/report.ts";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { seedDemoState } from "../scripts/lib/demo-fixture.ts";
 import { claimRepoLease } from "../scripts/lib/leases.ts";
 import {
+  appendEvent,
   candidateDirPath,
   candidateProofDir,
   initRun,
   readRunMeta,
   upsertCandidateState,
   upsertRepoState,
+  writeVerifierRecord,
 } from "../scripts/lib/state.ts";
+
+const CLI_PATH = fileURLToPath(new URL("../scripts/cli.ts", import.meta.url));
 
 describe("prune-dependencies executive reports (report.md & offline report.html)", () => {
   test("safeProofHref, safeHttpUrl, and serializeForScriptTag block XSS vectors", () => {
@@ -211,6 +218,176 @@ describe("prune-dependencies executive reports (report.md & offline report.html)
       assert.ok(leakProof?.text?.includes("<redacted>"));
       assert.ok(leakProof?.text?.includes("normal output line"));
       assert.equal(cand.proofs.find((p) => p.file === "escape.png"), undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("redacts structured verifier/event secrets, strips host.sessionFile, escapes Markdown links/images, tolerates malformed audit state, and persists --from-audit shortlist", () => {
+    const dir = mkdtempSync(join(tmpdir(), "prune-report-hardening-"));
+    try {
+      const stateRoot = join(dir, "state");
+      const { runDir } = initRun({
+        stateRoot,
+        mode: "audit-only",
+        repos: ["acme/app"],
+        configSources: [],
+        keepRuns: 10,
+        agents: {
+          worker: {
+            harness: "native",
+            preflight: "native",
+            host: {
+              name: "claude-code",
+              sessionFile: "/tmp/private/session-secret.jsonl",
+            },
+          },
+        },
+      });
+
+      const synthToken = "ghp_99887766554433221100aabbccddeeff";
+      // Malformed/partial shortlist item (missing packageName) + partial osvUpgrade (missing advisories)
+      // + Markdown link/image injection + synthetic credential in verifier finding & event
+      upsertRepoState(runDir, "acme/app", {
+        phase: "audited",
+        directDepsCount: 3,
+        shortlist: [
+          { slug: "broken-no-pkg" } as unknown as NonNullable<Parameters<typeof upsertRepoState>[2]["shortlist"]>[number],
+          {
+            slug: "left-pad",
+            packageName: "left-pad",
+            ecosystem: "npm",
+            role: "runtime",
+            verdict: "remove",
+            payoff: "high",
+            effort: "low",
+            risk: "low",
+            confidence: "high",
+            reason: "Unused ![pixel](https://evil.example/p.png) [click](javascript:alert(1))",
+          },
+        ],
+        osvUpgrades: [
+          {
+            packageName: "vite",
+            summary: "Upgrade [now](https://evil.example) token=" + synthToken,
+          } as unknown as NonNullable<Parameters<typeof upsertRepoState>[2]["osvUpgrades"]>[number],
+        ],
+      });
+
+      upsertCandidateState(runDir, "acme/app", "left-pad", {
+        packageName: "left-pad",
+        ecosystem: "npm",
+        verdict: "remove",
+        phase: "draft-pr-opened",
+        reason: `Leaked in reason: ${synthToken}`,
+      });
+      writeVerifierRecord(runDir, "acme/app", "left-pad", {
+        verdict: "APPROVE",
+        headSha: "a".repeat(40),
+        summary: `Checked with ${synthToken}`,
+        findings: [{ severity: "warning", message: `Found ${synthToken}` }],
+        harness: "codex",
+        round: 1,
+        rounds: [
+          {
+            round: 1,
+            verdict: "APPROVE",
+            headSha: "a".repeat(40),
+            summary: `Checked with ${synthToken}`,
+            findings: [{ severity: "warning", message: `Found ${synthToken}` }],
+            harness: "codex",
+            recordedAt: new Date().toISOString(),
+          },
+        ],
+        recordedAt: new Date().toISOString(),
+      });
+      appendEvent(runDir, {
+        ts: new Date().toISOString(),
+        type: "candidate-phase",
+        repo: "acme/app",
+        slug: "left-pad",
+        phase: "draft-pr-opened",
+        message: `Event leaked ${synthToken}`,
+      });
+
+      const res = generateReport({ runDir, finalize: true });
+      const md = readFileSync(res.mdPath, "utf8");
+      const html = readFileSync(res.htmlPath, "utf8");
+
+      // Markdown escaping blocks raw image/link injection
+      assert.equal(escapeMdText("![x](http://a) [y](javascript:1)"), "!\\[x\\](http://a) \\[y\\](javascript:1)");
+      assert.ok(!md.includes("![pixel](https://evil.example/p.png)"));
+      assert.ok(!md.includes("[click](javascript:alert(1))"));
+      assert.ok(!md.includes("[now](https://evil.example)"));
+
+      // Structured secret redaction + sessionFile stripping
+      assert.ok(!md.includes(synthToken));
+      assert.ok(!html.includes(synthToken));
+      assert.ok(!html.includes("session-secret.jsonl"));
+      const embedded = readEmbeddedReportData(html);
+      assert.ok(embedded);
+      assert.equal(embedded.detail.meta?.agents?.worker?.host?.sessionFile, undefined);
+
+      // End-to-end emit --audit-json + init-run --from-audit persists shortlist into resumed run
+      const auditJsonPath = join(dir, "audit.json");
+      writeFileSync(
+        auditJsonPath,
+        JSON.stringify({
+          shortlist: [
+            {
+              slug: "node-fetch",
+              packageName: "node-fetch",
+              ecosystem: "npm",
+              role: "runtime",
+              verdict: "replace-native",
+              payoff: "high",
+              effort: "low",
+              risk: "low",
+              confidence: "high",
+              reason: "Native fetch available",
+            },
+          ],
+          osvUpgrades: [{ packageName: "openssl", advisories: ["CVE-2026-1"] }],
+        }),
+        "utf8",
+      );
+      const emitOut = execFileSync(
+        process.execPath,
+        [
+          CLI_PATH,
+          "emit",
+          "--run-dir",
+          runDir,
+          "--repo",
+          "acme/app",
+          "--repo-phase",
+          "audited",
+          "--audit-json",
+          auditJsonPath,
+        ],
+        { encoding: "utf8" },
+      );
+      assert.ok(JSON.parse(emitOut).osvUpgrades.length === 1);
+
+      const auditRunId = readRunMeta(runDir)!.runId;
+      const resumedOut = execFileSync(
+        process.execPath,
+        [
+          CLI_PATH,
+          "init-run",
+          "--dry-run",
+          "--from-audit",
+          auditRunId,
+          "--state-root",
+          stateRoot,
+          "--skip-preflight",
+        ],
+        { encoding: "utf8" },
+      );
+      const resumed = JSON.parse(resumedOut) as { runDir: string };
+      const resumedReport = generateReport({ runDir: resumed.runDir });
+      assert.equal(resumedReport.counts.shortlistTotal, 1);
+      assert.equal(resumedReport.counts.osvUpgradeAlerts, 1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

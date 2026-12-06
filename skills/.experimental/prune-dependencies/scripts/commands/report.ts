@@ -48,7 +48,7 @@ import {
   type PruneScoreboardCounts,
   type RunViewExtras,
 } from "../lib/run-view.ts";
-import { redactSecrets } from "../lib/security.ts";
+import { redactObjectSecrets, redactSecrets } from "../lib/security.ts";
 import { formatSkillBuild } from "../lib/skill-build.ts";
 import {
   candidateDirPath,
@@ -199,8 +199,20 @@ function readTextCappedRedacted(
   }
 }
 
+/**
+ * Escapes untrusted free-text for Markdown (cells and bullets) and scrubs
+ * secrets so audited repo/advisory text cannot inject Markdown links, images,
+ * raw HTML tags, or break table formatting.
+ */
+export function escapeMdText(text: string): string {
+  return redactSecrets(String(text ?? ""))
+    .replace(/\r?\n/g, " ")
+    .replace(/([\\`[\]<>|])/g, "\\$1")
+    .trim();
+}
+
 function escapeMdCell(text: string): string {
-  return text.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
+  return escapeMdText(text);
 }
 
 function formatPrLinkMd(state: CandidateStateRecord): string {
@@ -503,12 +515,13 @@ export function renderReportMarkdown(
     lines.push("None.");
   } else {
     for (const o of osvUpgrades) {
-      const ver = o.version ? `@${o.version}` : "";
-      const adv = o.advisories.length ? ` (${o.advisories.join(", ")})` : "";
-      const fix = o.fixedVersion ? ` — fix >= ${o.fixedVersion}` : "";
-      const handoff = o.handoffTo ? ` → hand off to ${o.handoffTo}` : "";
-      const sum = o.summary ? `: ${o.summary}` : "";
-      lines.push(`- **${o.repo}** — \`${o.packageName}${ver}\`${adv}${fix}${handoff}${sum}`);
+      const ver = o.version ? `@${escapeMdText(o.version)}` : "";
+      const advList = Array.isArray(o.advisories) ? o.advisories : [];
+      const adv = advList.length ? ` (${advList.map(escapeMdText).join(", ")})` : "";
+      const fix = o.fixedVersion ? ` — fix >= ${escapeMdText(o.fixedVersion)}` : "";
+      const handoff = o.handoffTo ? ` → hand off to ${escapeMdText(o.handoffTo)}` : "";
+      const sum = o.summary ? `: ${escapeMdText(o.summary)}` : "";
+      lines.push(`- **${escapeMdText(o.repo)}** — \`${escapeMdText(o.packageName)}${ver}\`${adv}${fix}${handoff}${sum}`);
     }
   }
   lines.push("");
@@ -520,9 +533,10 @@ export function renderReportMarkdown(
     lines.push("None.");
   } else {
     for (const l of ledgerRechecks) {
-      const ver = l.sourceVersion ? `@${l.sourceVersion}` : "";
-      const adv = l.advisories?.length ? ` [${l.advisories.join(", ")}]` : "";
-      lines.push(`- **${l.repo}** — \`${l.packageName}${ver}\`${adv}: ${l.note}`);
+      const ver = l.sourceVersion ? `@${escapeMdText(l.sourceVersion)}` : "";
+      const advList = Array.isArray(l.advisories) ? l.advisories : [];
+      const adv = advList.length ? ` [${advList.map(escapeMdText).join(", ")}]` : "";
+      lines.push(`- **${escapeMdText(l.repo)}** — \`${escapeMdText(l.packageName)}${ver}\`${adv}: ${escapeMdText(l.note)}`);
     }
   }
   lines.push("");
@@ -531,9 +545,9 @@ export function renderReportMarkdown(
     lines.push("## Previously decided");
     lines.push("");
     for (const p of previouslyDecided) {
-      const when = p.decidedAt ? ` (${p.decidedAt})` : "";
+      const when = p.decidedAt ? ` (${escapeMdText(p.decidedAt)})` : "";
       lines.push(
-        `- **${p.repo}** — \`${p.packageName}\`: ${p.verdict}${when} — ${p.note ?? (p.revisitTriggered ? "revisit trigger met" : "revisit trigger not met")}`,
+        `- **${escapeMdText(p.repo)}** — \`${escapeMdText(p.packageName)}\`: ${escapeMdText(p.verdict)}${when} — ${escapeMdText(p.note ?? (p.revisitTriggered ? "revisit trigger met" : "revisit trigger not met"))}`,
       );
     }
     lines.push("");
@@ -545,8 +559,10 @@ export function renderReportMarkdown(
   if (leftovers.length > 0 || busyRepos.length > 0) {
     lines.push("## Leftover Processes & Run Health");
     lines.push("");
-    for (const line of leftovers) lines.push(`- ${line}`);
-    for (const b of busyRepos) lines.push(`- Skipped busy repo **${b.repo}**: ${b.reason}`);
+    for (const line of leftovers) lines.push(`- ${redactSecrets(line)}`);
+    for (const b of busyRepos) {
+      lines.push(`- Skipped busy repo **${escapeMdText(b.repo)}**: ${escapeMdText(b.reason)}`);
+    }
     lines.push("");
   }
 
@@ -555,7 +571,9 @@ export function renderReportMarkdown(
     lines.push("## Kept");
     lines.push("");
     for (const k of keptDeps) {
-      lines.push(`- **${k.repo}** — \`${k.packageName}\` (\`${k.verdict}\`): ${k.reason}`);
+      lines.push(
+        `- **${escapeMdText(k.repo)}** — \`${escapeMdText(k.packageName)}\` (\`${escapeMdText(k.verdict)}\`): ${escapeMdText(k.reason)}`,
+      );
     }
     lines.push("");
   }
@@ -565,7 +583,7 @@ export function renderReportMarkdown(
     lines.push("## Suggested guardrails (not applied)");
     lines.push("");
     for (const g of guardrails) {
-      lines.push(`- **${g.repo}**: ${g.guardrail}`);
+      lines.push(`- **${escapeMdText(g.repo)}**: ${escapeMdText(g.guardrail)}`);
     }
     lines.push("");
   }
@@ -651,15 +669,34 @@ function readEventsLenient(runDir: string): RunEvent[] {
 }
 
 function sanitizeCandidateForEmbed(state: CandidateStateRecord): CandidateStateRecord {
-  const copy: CandidateStateRecord = {
+  const copy: CandidateStateRecord = redactObjectSecrets({
     ...state,
     ...(state.proofPaths
       ? { proofPaths: state.proofPaths.filter((p) => embeddableProofPath(p) !== null) }
       : {}),
-  };
+  });
   const prUrl = safeHttpUrl(state.prUrl);
   if (prUrl) copy.prUrl = prUrl;
   else delete copy.prUrl;
+  return copy;
+}
+
+function sanitizeMetaForEmbed(meta: RunMeta | null): RunMeta | null {
+  if (!meta) return null;
+  const copy: RunMeta = redactObjectSecrets(meta);
+  if (copy.agents) {
+    const cleanAgents: RunMeta["agents"] = {};
+    for (const [role, rec] of Object.entries(copy.agents)) {
+      if (!rec) continue;
+      if (rec.host) {
+        const { sessionFile: _strip, ...restHost } = rec.host;
+        cleanAgents[role as keyof typeof cleanAgents] = { ...rec, host: restHost };
+      } else {
+        cleanAgents[role as keyof typeof cleanAgents] = rec;
+      }
+    }
+    copy.agents = cleanAgents;
+  }
   return copy;
 }
 
@@ -676,7 +713,8 @@ export function buildStaticRunData(
   const { shortlist, crossRepoOpportunities } = buildFleetShortlist(repoStates, candStates);
   const shortlistByKey = new Map<string, AuditCandidateSummary>();
   for (const item of shortlist) shortlistByKey.set(item.candId, item);
-  const events = readEventsLenient(runDir);
+  const events = redactObjectSecrets(readEventsLenient(runDir));
+  const safeMeta = sanitizeMetaForEmbed(meta);
 
   return {
     kind: "prune-run-report",
@@ -684,10 +722,10 @@ export function buildStaticRunData(
     generatedAt: now.toISOString(),
     detail: {
       runId: meta?.runId ?? basename(runDir),
-      meta,
+      meta: safeMeta,
       active: Boolean(meta && !meta.finishedAt),
       counts,
-      discovery,
+      discovery: discovery ? redactObjectSecrets(discovery) : null,
       repos: repoStates.map((state) => {
         const rDir = repoDirPath(runDir, state.repo);
         const embeddedInventory = readTextCappedRedacted(
@@ -697,24 +735,26 @@ export function buildStaticRunData(
         );
         return {
           repoId: repoKey(state.repo),
-          state,
+          state: redactObjectSecrets(state),
           hasInventory: embeddedInventory !== undefined,
           ...(embeddedInventory !== undefined ? { embeddedInventory } : {}),
         };
       }),
-      shortlist: shortlist.map((item) => {
-        const safeUrl = safeHttpUrl(item.prUrl);
-        return {
-          ...item,
-          ...(safeUrl ? { prUrl: safeUrl } : { prUrl: undefined }),
-        };
-      }),
-      crossRepoOpportunities,
-      osvUpgrades: collectOsvUpgrades(repoStates),
-      ledgerRechecks: collectLedgerRechecks(repoStates),
-      previouslyDecided: collectPreviouslyDecided(repoStates),
-      keptDeps: collectKeptDeps(repoStates),
-      suggestedGuardrails: collectSuggestedGuardrails(repoStates),
+      shortlist: redactObjectSecrets(
+        shortlist.map((item) => {
+          const safeUrl = safeHttpUrl(item.prUrl);
+          return {
+            ...item,
+            ...(safeUrl ? { prUrl: safeUrl } : { prUrl: undefined }),
+          };
+        }),
+      ),
+      crossRepoOpportunities: redactObjectSecrets(crossRepoOpportunities),
+      osvUpgrades: redactObjectSecrets(collectOsvUpgrades(repoStates)),
+      ledgerRechecks: redactObjectSecrets(collectLedgerRechecks(repoStates)),
+      previouslyDecided: redactObjectSecrets(collectPreviouslyDecided(repoStates)),
+      keptDeps: redactObjectSecrets(collectKeptDeps(repoStates)),
+      suggestedGuardrails: redactObjectSecrets(collectSuggestedGuardrails(repoStates)),
       candidates: entries.map((e) => {
         const read = (name: string, max: number, tail = false) =>
           readTextCappedRedacted(e.candDir, join(e.candDir, name), max, tail);
@@ -750,11 +790,18 @@ export function buildStaticRunData(
           });
         }
 
+        const safeCandState = sanitizeCandidateForEmbed(e.state);
+        const safeVerifier = e.verifier ? redactObjectSecrets(e.verifier) : null;
         return {
           candId: e.candId,
-          state: sanitizeCandidateForEmbed(e.state),
-          verifier: e.verifier,
-          view: buildCandidateViewExtras(meta, e.state, e.verifier, shortlistByKey.get(e.candId)),
+          state: safeCandState,
+          verifier: safeVerifier,
+          view: buildCandidateViewExtras(
+            safeMeta,
+            safeCandState,
+            safeVerifier,
+            shortlistByKey.get(e.candId),
+          ),
           artifacts: {
             usedSurface: usedSurface !== undefined,
             verifierMd: verifierMd !== undefined,
@@ -766,7 +813,7 @@ export function buildStaticRunData(
           embedded,
         };
       }),
-      view: buildRunViewExtras(meta, discovery, repoStates, candStates),
+      view: redactObjectSecrets(buildRunViewExtras(safeMeta, discovery, repoStates, candStates)),
       recentEvents: events.slice(-300),
     },
     events,

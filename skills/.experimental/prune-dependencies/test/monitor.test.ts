@@ -14,8 +14,22 @@ import {
   resolveContainedPath,
 } from "../scripts/lib/monitor/data.ts";
 import { renderTuiFrame, stripTerminalControlChars } from "../scripts/lib/monitor/tui.ts";
-import { startMonitorWebServer, stopRecordedWebMonitor } from "../scripts/lib/monitor/web.ts";
-import { appendEvent, candidateDirPath, candidateProofDir, upsertCandidateState } from "../scripts/lib/state.ts";
+import {
+  launchDetachedWebMonitor,
+  monitorRecordPath,
+  startMonitorWebServer,
+  stopRecordedWebMonitor,
+  writeReadyFile,
+} from "../scripts/lib/monitor/web.ts";
+import {
+  appendEvent,
+  candidateDirPath,
+  candidateProofDir,
+  initRun,
+  upsertCandidateState,
+  upsertRepoState,
+  writeVerifierRecord,
+} from "../scripts/lib/state.ts";
 
 const CLI_PATH = fileURLToPath(new URL("../scripts/cli.ts", import.meta.url));
 
@@ -269,7 +283,7 @@ describe("prune-dependencies live monitor (data, TUI, localhost HTTP+SSE, securi
       assert.equal(detailResp.status, 200);
 
       // Stop via stopRecordedWebMonitor (same path as `cli.ts monitor --stop`)
-      const stopRes = await stopRecordedWebMonitor(dir);
+      const stopRes = await stopRecordedWebMonitor(dir, { explicitStateRoot: true });
       assert.equal(stopRes.stopped, true);
       assert.equal(stopRes.pid, child.pid);
 
@@ -286,6 +300,105 @@ describe("prune-dependencies live monitor (data, TUI, localhost HTTP+SSE, securi
         }
       }
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("demo monitor coexists with real monitor, launchDetachedWebMonitor never reuses demo, stale PID is never signaled, and malformed runs never break /api/runs", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prune-mon-coexist-"));
+    const demoDir = mkdtempSync(join(tmpdir(), "prune-mon-demo-iso-"));
+    const synthToken = "ghp_11223344556677889900aabbccddeeff";
+
+    // Seed a real run with malformed shortlist + secret in verifier finding & event
+    const { runDir, meta } = initRun({
+      stateRoot: dir,
+      mode: "dry-run",
+      repos: ["acme/real"],
+      configSources: [],
+      keepRuns: 10,
+    });
+    upsertRepoState(runDir, "acme/real", {
+      phase: "audited",
+      shortlist: [{ slug: "missing-pkg-name" } as unknown as NonNullable<Parameters<typeof upsertRepoState>[2]["shortlist"]>[number]],
+    });
+    upsertCandidateState(runDir, "acme/real", "missing-pkg-name", {
+      phase: "verified",
+      reason: `secret ${synthToken}`,
+    });
+    writeVerifierRecord(runDir, "acme/real", "missing-pkg-name", {
+      verdict: "APPROVE",
+      headSha: "b".repeat(40),
+      summary: `verifier ${synthToken}`,
+      findings: [{ severity: "warning", message: `finding ${synthToken}` }],
+      harness: "codex",
+      round: 1,
+      rounds: [],
+      recordedAt: new Date().toISOString(),
+    });
+
+    const realSrv = await startMonitorWebServer({ stateRoot: dir, port: 0, demo: false });
+    const demoSrv = await startMonitorWebServer({ stateRoot: demoDir, port: 0, demo: true });
+
+    try {
+      // 1. Malformed run does not crash /api/runs and secrets are redacted in /api/runs/:id
+      const runsRes = await rawHttpGet(realSrv.port, "/api/runs");
+      assert.equal(runsRes.status, 200);
+      const detailRes = await rawHttpGet(realSrv.port, `/api/runs/${meta.runId}`);
+      assert.equal(detailRes.status, 200);
+      assert.ok(!detailRes.body.includes(synthToken));
+      assert.ok(detailRes.body.includes("<redacted>"));
+
+      // 2. /api/health returns identity
+      const healthRes = await rawHttpGet(realSrv.port, "/api/health");
+      assert.equal(healthRes.status, 200);
+      const health = JSON.parse(healthRes.body) as { pid: number; nonce: string; demo: boolean };
+      assert.equal(health.pid, process.pid);
+      assert.equal(health.nonce, realSrv.nonce);
+      assert.equal(health.demo, false);
+
+      // 3. Stale PID / wrong nonce in monitor-web.json is rejected without signaling
+      const realRecPath = monitorRecordPath(dir, false);
+      writeReadyFile(realRecPath, {
+        baseUrl: realSrv.url,
+        port: realSrv.port,
+        pid: 99999999,
+        nonce: "wrong-nonce",
+        demo: false,
+      });
+      const refused = await stopRecordedWebMonitor(dir, { explicitStateRoot: true });
+      assert.equal(refused.stopped, false);
+      assert.match(refused.message, /did not match recorded monitor identity/i);
+      assert.equal(existsSync(realRecPath), false);
+
+      // 4. Demo record never overwrites real monitor-web.json, and launchDetachedWebMonitor ignores demo servers
+      writeReadyFile(monitorRecordPath(dir, true), {
+        baseUrl: demoSrv.url,
+        port: demoSrv.port,
+        pid: process.pid,
+        nonce: demoSrv.nonce,
+        stateRoot: demoDir,
+        demo: true,
+      });
+      writeReadyFile(realRecPath, {
+        baseUrl: realSrv.url,
+        port: realSrv.port,
+        pid: process.pid,
+        nonce: realSrv.nonce,
+        stateRoot: dir,
+        demo: false,
+      });
+      const reused = await launchDetachedWebMonitor({
+        runId: meta.runId,
+        runDir,
+        stateRoot: dir,
+        port: 0,
+      });
+      assert.equal(reused.launched?.reused, true);
+      assert.equal(reused.launched?.baseUrl, realSrv.url);
+    } finally {
+      await realSrv.close();
+      await demoSrv.close();
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(demoDir, { recursive: true, force: true });
     }
   });
 });

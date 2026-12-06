@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { extname, isAbsolute, join, relative } from "node:path";
 import { UsageError } from "../args.ts";
+import { redactObjectSecrets } from "../security.ts";
 import {
   buildCandidateViewExtras,
   buildFleetShortlist,
@@ -463,30 +464,34 @@ export function listRuns(stateRoot: string, now: Date = new Date()): RunSummaryI
 
   const runs: RunSummaryItem[] = [];
   for (const dirRunId of dirs) {
-    const contained = resolveContainedPath(root, [dirRunId], "dir");
-    if (!contained.ok || !contained.path) continue;
-    const runDir = contained.path;
-    const meta = readContainedJsonSafe<RunMeta>(runDir, "run.json");
-    const discovery = readContainedJsonSafe<DiscoverResult>(runDir, "discovery.json");
-    const repoStates = readContainedRepoStates(runDir).map((r) => r.state);
-    const candStates = readContainedCandidateStates(runDir).map((c) => c.state);
-    const counts = computePruneScoreboardCounts(meta, discovery, repoStates, candStates, now);
-    runs.push({
-      runId: dirRunId,
-      mode: typeof meta?.mode === "string" ? meta.mode : "unknown",
-      startedAt: typeof meta?.startedAt === "string" ? meta.startedAt : undefined,
-      finishedAt: typeof meta?.finishedAt === "string" ? meta.finishedAt : undefined,
-      active: Boolean(meta && !meta.finishedAt),
-      ...(meta?.fromAuditRunId ? { fromAuditRunId: meta.fromAuditRunId } : {}),
-      scope: {
-        repos: Array.isArray(meta?.repos) ? meta.repos : [],
-        ...(typeof meta?.owner === "string" ? { owner: meta.owner } : {}),
-        ...(meta?.here ? { here: true } : {}),
-      },
-      counts,
-      hasReportMd: hasRegularFile(runDir, "report.md"),
-      hasReportHtml: hasRegularFile(runDir, "report.html"),
-    });
+    try {
+      const contained = resolveContainedPath(root, [dirRunId], "dir");
+      if (!contained.ok || !contained.path) continue;
+      const runDir = contained.path;
+      const meta = readContainedJsonSafe<RunMeta>(runDir, "run.json");
+      const discovery = readContainedJsonSafe<DiscoverResult>(runDir, "discovery.json");
+      const repoStates = readContainedRepoStates(runDir).map((r) => r.state);
+      const candStates = readContainedCandidateStates(runDir).map((c) => c.state);
+      const counts = computePruneScoreboardCounts(meta, discovery, repoStates, candStates, now);
+      runs.push({
+        runId: dirRunId,
+        mode: typeof meta?.mode === "string" ? meta.mode : "unknown",
+        startedAt: typeof meta?.startedAt === "string" ? meta.startedAt : undefined,
+        finishedAt: typeof meta?.finishedAt === "string" ? meta.finishedAt : undefined,
+        active: Boolean(meta && !meta.finishedAt),
+        ...(meta?.fromAuditRunId ? { fromAuditRunId: meta.fromAuditRunId } : {}),
+        scope: {
+          repos: Array.isArray(meta?.repos) ? meta.repos : [],
+          ...(typeof meta?.owner === "string" ? { owner: meta.owner } : {}),
+          ...(meta?.here ? { here: true } : {}),
+        },
+        counts,
+        hasReportMd: hasRegularFile(runDir, "report.md"),
+        hasReportHtml: hasRegularFile(runDir, "report.html"),
+      });
+    } catch {
+      // Isolate per-run read errors so one corrupt run never breaks /api/runs.
+    }
   }
   return runs;
 }
@@ -539,18 +544,20 @@ export function buildRunDetail(
 
   const repos: MonitorRepoEntry[] = repoItems.map(({ repoId, repoDir, state }) => ({
     repoId,
-    state,
+    state: redactObjectSecrets(state),
     hasInventory: hasRegularFile(repoDir, "inventory.md"),
   }));
 
   const candidates: MonitorCandidateEntry[] = candItems.map(({ candId, candDir, state }) => {
     const verifier = readContainedVerifier(candDir);
+    const safeState = redactObjectSecrets(state);
+    const safeVerifier = verifier ? redactObjectSecrets(verifier) : null;
     const id = candId || candidateKey(state.repo, state.slug);
     return {
       candId: id,
-      state,
-      verifier,
-      view: safeCandidateView(meta, state, verifier, shortlistByKey.get(id)),
+      state: safeState,
+      verifier: safeVerifier,
+      view: safeCandidateView(meta, safeState, safeVerifier, shortlistByKey.get(id)),
       artifacts: {
         usedSurface: hasRegularFile(candDir, "used-surface.md"),
         verifierMd: hasRegularFile(candDir, "verifier.md"),
@@ -569,16 +576,16 @@ export function buildRunDetail(
     counts,
     discovery,
     repos,
-    shortlist,
-    crossRepoOpportunities,
-    osvUpgrades: collectOsvUpgrades(repoStates),
-    ledgerRechecks: collectLedgerRechecks(repoStates),
-    previouslyDecided: collectPreviouslyDecided(repoStates),
-    keptDeps: collectKeptDeps(repoStates),
-    suggestedGuardrails: collectSuggestedGuardrails(repoStates),
+    shortlist: redactObjectSecrets(shortlist),
+    crossRepoOpportunities: redactObjectSecrets(crossRepoOpportunities),
+    osvUpgrades: redactObjectSecrets(collectOsvUpgrades(repoStates)),
+    ledgerRechecks: redactObjectSecrets(collectLedgerRechecks(repoStates)),
+    previouslyDecided: redactObjectSecrets(collectPreviouslyDecided(repoStates)),
+    keptDeps: redactObjectSecrets(collectKeptDeps(repoStates)),
+    suggestedGuardrails: redactObjectSecrets(collectSuggestedGuardrails(repoStates)),
     candidates: sortCandidateEntries(candidates),
     view: safeRunView(meta, discovery, repoStates, candStates),
-    recentEvents: readEventsTolerant(runDir, MAX_RECENT_EVENTS),
+    recentEvents: redactObjectSecrets(readEventsTolerant(runDir, MAX_RECENT_EVENTS)),
     hasReportMd: hasRegularFile(runDir, "report.md"),
     hasReportHtml: hasRegularFile(runDir, "report.html"),
   };
@@ -811,7 +818,7 @@ export class RunWatcher {
         if (isPlainObject(ev) && typeof ev.type === "string") {
           this.eventSeq += 1;
           parsed.push({ seq: this.eventSeq, event: ev });
-          if (emit) this.onEvent?.(this.eventSeq, ev);
+          if (emit) this.onEvent?.(this.eventSeq, redactObjectSecrets(ev));
         }
       } catch {
         // Skip malformed line.

@@ -3,6 +3,7 @@
  * `cli.ts monitor --web` and `--stop`.
  */
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -24,7 +25,9 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { AddressInfo } from "node:net";
-import { dirname, extname, join } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, extname, join, resolve } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { UsageError } from "../args.ts";
 import { redactSecrets } from "../security.ts";
@@ -165,6 +168,7 @@ export interface MonitorWebServerOptions {
   stateRoot: string;
   port?: number;
   defaultRunId?: string;
+  demo?: boolean;
   pollIntervalMs?: number;
   keepaliveMs?: number;
   dashboardHtmlPath?: string;
@@ -175,6 +179,7 @@ export interface MonitorWebServerHandle {
   host: string;
   port: number;
   url: string;
+  nonce: string;
   close: () => Promise<void>;
 }
 
@@ -193,7 +198,9 @@ export async function startMonitorWebServer(
     );
   }
 
-  const stateRoot = options.stateRoot;
+  const stateRoot = resolve(options.stateRoot);
+  const demo = Boolean(options.demo);
+  const nonce = randomBytes(16).toString("hex");
   const pollIntervalMs = Math.max(50, options.pollIntervalMs ?? 500);
   const keepaliveMs = Math.max(500, options.keepaliveMs ?? 15_000);
   const htmlPath = options.dashboardHtmlPath ?? DASHBOARD_HTML_PATH;
@@ -249,7 +256,18 @@ export async function startMonitorWebServer(
         return;
       }
 
-      // 2. API routes: /api/runs...
+      // 2. Cheap identity / health check (never reads run files, so unhealthy runs never break --stop)
+      if (segments.length === 2 && segments[0] === "api" && segments[1] === "health") {
+        sendJson(
+          res,
+          200,
+          { ok: true, pid: process.pid, nonce, stateRoot, demo },
+          headOnly,
+        );
+        return;
+      }
+
+      // 3. API routes: /api/runs...
       if (segments[0] !== "api" || segments[1] !== "runs") {
         sendError(res, 404, "Not found", headOnly);
         return;
@@ -463,6 +481,19 @@ export async function startMonitorWebServer(
             });
             res.flushHeaders?.();
 
+            const decoder = new StringDecoder("utf8");
+            let pendingLine = "";
+
+            const emitLineText = (text: string): void => {
+              if (!text || res.writableEnded || res.destroyed) return;
+              res.write(
+                `id: ${offset}\nevent: log\ndata: ${JSON.stringify({
+                  chunk: redactSecrets(text),
+                  offset,
+                })}\n\n`,
+              );
+            };
+
             const pushChunk = (): void => {
               if (res.writableEnded || res.destroyed) return;
               const check = resolveContainedPath(candDir, [fileName], "file");
@@ -475,9 +506,18 @@ export async function startMonitorWebServer(
               }
               if (st.size < offset) {
                 offset = 0;
+                pendingLine = "";
+                decoder.end();
                 res.write(`id: 0\nevent: reset\ndata: {}\n\n`);
               }
-              if (st.size === offset) return;
+              if (st.size === offset) {
+                if (pendingLine) {
+                  const flushed = pendingLine;
+                  pendingLine = "";
+                  emitLineText(flushed);
+                }
+                return;
+              }
               if (!resumedFromClient && offset === 0 && st.size > MAX_LOG_BYTES) {
                 offset = st.size - MAX_LOG_BYTES;
               }
@@ -495,12 +535,18 @@ export async function startMonitorWebServer(
               }
               if (read > 0) {
                 offset += read;
-                res.write(
-                  `id: ${offset}\nevent: log\ndata: ${JSON.stringify({
-                    chunk: redactSecrets(buf.subarray(0, read).toString("utf8")),
-                    offset,
-                  })}\n\n`,
-                );
+                const decoded = pendingLine + decoder.write(buf.subarray(0, read));
+                const lastNl = decoded.lastIndexOf("\n");
+                if (lastNl >= 0) {
+                  const complete = decoded.slice(0, lastNl + 1);
+                  pendingLine = decoded.slice(lastNl + 1);
+                  emitLineText(complete);
+                } else if (offset >= st.size && decoded.length > 0) {
+                  pendingLine = "";
+                  emitLineText(decoded);
+                } else {
+                  pendingLine = decoded;
+                }
               }
             };
 
@@ -715,7 +761,16 @@ export async function startMonitorWebServer(
     });
   };
 
-  return { server, host, port: actualPort, url, close };
+  return { server, host, port: actualPort, url, nonce, close };
+}
+
+export function monitorRecordPath(stateRoot: string | undefined, demo: boolean): string {
+  if (demo) {
+    return stateRoot
+      ? join(resolve(stateRoot), "monitor-web-demo.json")
+      : join(tmpdir(), "prune-deps-monitor-web-demo.json");
+  }
+  return join(resolve(stateRoot!), "monitor-web.json");
 }
 
 export function writeReadyFile(filePath: string, payload: Record<string, unknown>): void {
@@ -725,60 +780,129 @@ export function writeReadyFile(filePath: string, payload: Record<string, unknown
   renameSync(tmp, filePath);
 }
 
-export async function stopRecordedWebMonitor(stateRoot: string): Promise<{
+interface HealthResponse {
+  ok?: boolean;
+  pid?: number;
+  nonce?: string;
+  stateRoot?: string;
+  demo?: boolean;
+}
+
+async function fetchMonitorHealth(baseUrl: string, timeoutMs = 800): Promise<HealthResponse | null> {
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl)) return null;
+  try {
+    const resp = await fetch(`${baseUrl}/api/health`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as HealthResponse;
+    return data && data.ok === true ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+async function stopMonitorRecordAt(recordPath: string): Promise<{
   stopped: boolean;
   pid?: number;
   message: string;
 }> {
-  const stateReadyPath = join(stateRoot, "monitor-web.json");
-  if (!existsSync(stateReadyPath)) {
-    return { stopped: false, message: `No active web monitor recorded in ${stateRoot}` };
+  if (!existsSync(recordPath)) {
+    return { stopped: false, message: `No active web monitor recorded at ${recordPath}` };
   }
-  let record: { pid?: number; baseUrl?: string };
+  let record: { pid?: number; baseUrl?: string; nonce?: string; demo?: boolean };
   try {
-    record = JSON.parse(readFileSync(stateReadyPath, "utf8")) as {
+    record = JSON.parse(readFileSync(recordPath, "utf8")) as {
       pid?: number;
       baseUrl?: string;
+      nonce?: string;
+      demo?: boolean;
     };
   } catch {
-    rmSync(stateReadyPath, { force: true });
-    return { stopped: false, message: "Removed invalid monitor-web.json record" };
+    rmSync(recordPath, { force: true });
+    return { stopped: false, message: `Removed invalid monitor record (${recordPath})` };
   }
 
   const pid = record.pid;
   if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
-    rmSync(stateReadyPath, { force: true });
-    return { stopped: false, message: "Removed invalid PID from monitor-web.json" };
+    rmSync(recordPath, { force: true });
+    return { stopped: false, message: "Removed invalid PID from monitor record" };
   }
 
-  let verifiedLoopback = false;
-  if (typeof record.baseUrl === "string" && /^http:\/\/127\.0\.0\.1:\d+$/.test(record.baseUrl)) {
-    try {
-      const resp = await fetch(`${record.baseUrl}/api/runs`, {
-        signal: AbortSignal.timeout(800),
-      });
-      verifiedLoopback = resp.ok;
-    } catch {
-      verifiedLoopback = false;
-    }
-  }
+  const health =
+    typeof record.baseUrl === "string" ? await fetchMonitorHealth(record.baseUrl) : null;
 
-  if (!verifiedLoopback) {
-    rmSync(stateReadyPath, { force: true });
+  const identityMatches =
+    health !== null &&
+    health.pid === pid &&
+    (record.nonce ? health.nonce === record.nonce : true);
+
+  if (!identityMatches) {
+    rmSync(recordPath, { force: true });
     return {
       stopped: false,
       pid,
-      message: `Recorded web monitor (pid ${pid}) is no longer responding; cleaned up stale record`,
+      message: health
+        ? `Listener at ${record.baseUrl} did not match recorded monitor identity (pid ${pid}); refused to signal and removed stale record`
+        : `Recorded web monitor (pid ${pid}) is no longer responding; cleaned up stale record`,
     };
   }
 
   try {
     process.kill(pid, "SIGTERM");
-  } catch {
-    // Already exited.
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") {
+      rmSync(recordPath, { force: true });
+      return {
+        stopped: false,
+        pid,
+        message: `Recorded web monitor (pid ${pid}) already exited; cleaned up stale record`,
+      };
+    }
+    return {
+      stopped: false,
+      pid,
+      message: `Failed to stop web monitor (pid ${pid}): ${(err as Error).message}`,
+    };
   }
-  rmSync(stateReadyPath, { force: true });
-  return { stopped: true, pid, message: `Stopped web monitor (pid ${pid})` };
+  rmSync(recordPath, { force: true });
+  return {
+    stopped: true,
+    pid,
+    message: `Stopped ${record.demo ? "demo " : ""}web monitor (pid ${pid})`,
+  };
+}
+
+export async function stopRecordedWebMonitor(
+  stateRoot: string,
+  options: { demo?: boolean; explicitStateRoot?: boolean } = {},
+): Promise<{
+  stopped: boolean;
+  pid?: number;
+  message: string;
+}> {
+  if (options.demo) {
+    const demoPath = monitorRecordPath(
+      options.explicitStateRoot ? stateRoot : undefined,
+      true,
+    );
+    return stopMonitorRecordAt(demoPath);
+  }
+  const realPath = monitorRecordPath(stateRoot, false);
+  if (existsSync(realPath)) {
+    return stopMonitorRecordAt(realPath);
+  }
+  // If no real monitor is recorded, fall back to a demo record so
+  // `monitor --demo --web` followed by `monitor --stop` still cleans up.
+  const demoPath = monitorRecordPath(
+    options.explicitStateRoot ? stateRoot : undefined,
+    true,
+  );
+  if (existsSync(demoPath)) {
+    return stopMonitorRecordAt(demoPath);
+  }
+  return { stopped: false, message: `No active web monitor recorded in ${stateRoot}` };
 }
 
 export async function launchDetachedWebMonitor(options: {
@@ -798,24 +922,31 @@ export async function launchDetachedWebMonitor(options: {
   };
   launchError?: string;
 }> {
-  const stateReadyPath = join(options.stateRoot, "monitor-web.json");
+  const resolvedStateRoot = resolve(options.stateRoot);
+  const stateReadyPath = monitorRecordPath(resolvedStateRoot, false);
   if (existsSync(stateReadyPath)) {
     try {
       const existing = JSON.parse(readFileSync(stateReadyPath, "utf8")) as {
         baseUrl?: string;
         port?: number;
         pid?: number;
+        nonce?: string;
+        demo?: boolean;
       };
       if (
+        !existing.demo &&
         typeof existing.baseUrl === "string" &&
-        /^http:\/\/127\.0\.0\.1:\d+$/.test(existing.baseUrl) &&
         typeof existing.port === "number" &&
         typeof existing.pid === "number"
       ) {
-        const resp = await fetch(`${existing.baseUrl}/api/runs`, {
-          signal: AbortSignal.timeout(600),
-        });
-        if (resp.ok) {
+        const health = await fetchMonitorHealth(existing.baseUrl, 600);
+        if (
+          health &&
+          health.demo === false &&
+          health.pid === existing.pid &&
+          health.stateRoot === resolvedStateRoot &&
+          (!existing.nonce || health.nonce === existing.nonce)
+        ) {
           return {
             launched: {
               url: `${existing.baseUrl}/#run=${encodeURIComponent(options.runId)}`,
@@ -829,7 +960,7 @@ export async function launchDetachedWebMonitor(options: {
         }
       }
     } catch {
-      // Stale record; start a new server below.
+      // Stale or mismatched record; start a fresh monitor below.
     }
   }
 

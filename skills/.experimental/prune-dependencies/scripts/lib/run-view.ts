@@ -518,16 +518,44 @@ export function buildFleetShortlist(
   }> = [];
 
   for (const rs of repoStates) {
-    for (const item of rs.shortlist ?? []) {
+    if (!rs || typeof rs.repo !== "string") continue;
+    for (const rawItem of Array.isArray(rs.shortlist) ? rs.shortlist : []) {
+      if (!rawItem || typeof rawItem !== "object") continue;
+      const packageName =
+        typeof rawItem.packageName === "string" && rawItem.packageName.trim()
+          ? rawItem.packageName.trim()
+          : typeof rawItem.slug === "string" && rawItem.slug.trim()
+            ? rawItem.slug.trim()
+            : "";
+      if (!packageName) continue;
       let normSlug: string;
       try {
-        normSlug = candidateSlug(item.slug || item.packageName);
+        normSlug = candidateSlug(
+          typeof rawItem.slug === "string" && rawItem.slug.trim() ? rawItem.slug : packageName,
+        );
       } catch {
         continue;
       }
+      const ecosystem =
+        typeof rawItem.ecosystem === "string" && rawItem.ecosystem.trim()
+          ? rawItem.ecosystem.trim()
+          : "unknown";
+      const item: AuditCandidateSummary = {
+        ...rawItem,
+        slug: normSlug,
+        packageName,
+        ecosystem,
+        role: typeof rawItem.role === "string" && rawItem.role.trim() ? rawItem.role : "runtime",
+        verdict: (typeof rawItem.verdict === "string" ? rawItem.verdict : "keep") as PruneVerdict,
+        payoff: (rawItem.payoff in PAYOFF_RANK ? rawItem.payoff : "medium") as RubricLevel,
+        effort: (rawItem.effort in COST_RANK ? rawItem.effort : "medium") as RubricLevel,
+        risk: (rawItem.risk in COST_RANK ? rawItem.risk : "medium") as RubricLevel,
+        confidence: (rawItem.confidence in CONF_RANK ? rawItem.confidence : "medium") as RubricLevel,
+        reason: typeof rawItem.reason === "string" ? rawItem.reason : "",
+      };
       const candId = candidateKey(rs.repo, normSlug);
       const cand = candMap.get(candId);
-      const dupKey = `${(item.ecosystem || "unknown").toLowerCase()}::${item.packageName.toLowerCase()}`;
+      const dupKey = `${ecosystem.toLowerCase()}::${packageName.toLowerCase()}`;
       rawItems.push({ repo: rs.repo, item, normSlug, candId, cand, dupKey });
 
       if (item.verdict !== "keep" && item.verdict !== "keep-core") {
@@ -628,9 +656,21 @@ export function buildFleetShortlist(
 export function collectOsvUpgrades(repoStates: RepoStateRecord[]): FleetOsvAlert[] {
   const out: FleetOsvAlert[] = [];
   for (const rs of repoStates) {
+    if (!rs || typeof rs.repo !== "string") continue;
     if (Array.isArray(rs.osvUpgrades) && rs.osvUpgrades.length > 0) {
       for (const alert of rs.osvUpgrades) {
-        out.push({ repo: rs.repo, ...alert });
+        if (!alert || typeof alert !== "object") continue;
+        out.push({
+          ...alert,
+          repo: rs.repo,
+          packageName:
+            typeof alert.packageName === "string" && alert.packageName.trim()
+              ? alert.packageName.trim()
+              : "unknown",
+          advisories: Array.isArray(alert.advisories)
+            ? alert.advisories.filter((a): a is string => typeof a === "string")
+            : [],
+        });
       }
     } else if (typeof rs.osvUpgradeAlerts === "number" && rs.osvUpgradeAlerts > 0) {
       out.push({
@@ -650,9 +690,22 @@ export function collectOsvUpgrades(repoStates: RepoStateRecord[]): FleetOsvAlert
 export function collectLedgerRechecks(repoStates: RepoStateRecord[]): FleetLedgerRecheck[] {
   const out: FleetLedgerRecheck[] = [];
   for (const rs of repoStates) {
+    if (!rs || typeof rs.repo !== "string") continue;
     if (Array.isArray(rs.ledgerRechecks) && rs.ledgerRechecks.length > 0) {
       for (const item of rs.ledgerRechecks) {
-        out.push({ repo: rs.repo, ...item });
+        if (!item || typeof item !== "object") continue;
+        out.push({
+          ...item,
+          repo: rs.repo,
+          packageName:
+            typeof item.packageName === "string" && item.packageName.trim()
+              ? item.packageName.trim()
+              : "unknown",
+          advisories: Array.isArray(item.advisories)
+            ? item.advisories.filter((a): a is string => typeof a === "string")
+            : undefined,
+          note: typeof item.note === "string" ? item.note : "",
+        });
       }
     } else if (typeof rs.ledgerRecheckHits === "number" && rs.ledgerRecheckHits > 0) {
       out.push({
@@ -672,8 +725,14 @@ export function collectPreviouslyDecided(
 ): Array<PreviouslyDecidedItem & { repo: string }> {
   const out: Array<PreviouslyDecidedItem & { repo: string }> = [];
   for (const rs of repoStates) {
-    for (const item of rs.previouslyDecided ?? []) {
-      out.push({ repo: rs.repo, ...item });
+    if (!rs || typeof rs.repo !== "string") continue;
+    for (const item of Array.isArray(rs.previouslyDecided) ? rs.previouslyDecided : []) {
+      if (!item || typeof item !== "object" || typeof item.packageName !== "string") continue;
+      out.push({
+        ...item,
+        repo: rs.repo,
+        verdict: typeof item.verdict === "string" ? item.verdict : "keep",
+      });
     }
   }
   return out.sort((a, b) => a.repo.localeCompare(b.repo) || a.packageName.localeCompare(b.packageName));
@@ -684,8 +743,15 @@ export function collectKeptDeps(
 ): Array<KeptDependencyItem & { repo: string }> {
   const out: Array<KeptDependencyItem & { repo: string }> = [];
   for (const rs of repoStates) {
-    for (const item of rs.keptDeps ?? []) {
-      out.push({ repo: rs.repo, ...item });
+    if (!rs || typeof rs.repo !== "string") continue;
+    for (const item of Array.isArray(rs.keptDeps) ? rs.keptDeps : []) {
+      if (!item || typeof item !== "object" || typeof item.packageName !== "string") continue;
+      out.push({
+        ...item,
+        repo: rs.repo,
+        verdict: item.verdict === "keep-core" ? "keep-core" : "keep",
+        reason: typeof item.reason === "string" ? item.reason : "",
+      });
     }
   }
   return out.sort((a, b) => a.repo.localeCompare(b.repo) || a.packageName.localeCompare(b.packageName));
@@ -696,8 +762,9 @@ export function collectSuggestedGuardrails(
 ): Array<{ repo: string; guardrail: string }> {
   const out: Array<{ repo: string; guardrail: string }> = [];
   for (const rs of repoStates) {
-    for (const g of rs.suggestedGuardrails ?? []) {
-      if (g.trim()) out.push({ repo: rs.repo, guardrail: g.trim() });
+    if (!rs || typeof rs.repo !== "string") continue;
+    for (const g of Array.isArray(rs.suggestedGuardrails) ? rs.suggestedGuardrails : []) {
+      if (typeof g === "string" && g.trim()) out.push({ repo: rs.repo, guardrail: g.trim() });
     }
   }
   return out;

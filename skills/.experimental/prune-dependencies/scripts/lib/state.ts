@@ -584,6 +584,7 @@ export function loadAuditCandidates(
 ): {
   auditRunDir: string;
   auditMeta: RunMeta;
+  repoStates: RepoStateRecord[];
   candidates: Array<{ repo: string; candidate: AuditCandidateSummary }>;
 } {
   if (!SAFE_RUN_ID.test(auditRunId) || auditRunId === "." || auditRunId === "..") {
@@ -594,11 +595,12 @@ export function loadAuditCandidates(
   if (!auditMeta) {
     throw new Error(`Audit run "${auditRunId}" not found under ${runsDir(stateRoot)}`);
   }
+  const repoStates = listRepoStates(auditRunDir);
   const candidates: Array<{ repo: string; candidate: AuditCandidateSummary }> = [];
-  for (const repoState of listRepoStates(auditRunDir)) {
+  for (const repoState of repoStates) {
     for (const candidate of repoState.shortlist ?? []) {
       candidates.push({ repo: repoState.repo, candidate });
     }
   }
-  return { auditRunDir, auditMeta, candidates };
+  return { auditRunDir, auditMeta, repoStates, candidates };
 }
