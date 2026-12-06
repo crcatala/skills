@@ -16,6 +16,10 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
+  isRemoteExecutionBackend,
+  sandboxProviderDisplayName,
+} from "./executors/index.ts";
+import {
   VALID_PR_PHASES,
   type DiscoverResult,
   type ExecutionMode,
@@ -535,7 +539,9 @@ export function describePrChange(
   // `ci-wait` messages start "CI green on …", "CI failed on …" and so on.
   if (changed("ciState")) add(`CI: ${patch.ciState}`, `CI ${patch.ciState}`);
   if (changed("holdReason")) add(`Hold: ${patch.holdReason}`, patch.holdReason!);
-  if (changed("execution") && patch.execution === "boat") notes.push("Project commands run in a boat.dev sandbox");
+  if (changed("execution") && isRemoteExecutionBackend(patch.execution)) {
+    notes.push(`Project commands run in a ${sandboxProviderDisplayName(patch.execution!)} sandbox`);
+  }
   notes.push(...describeSandboxChange(existing?.sandbox, patch.sandbox));
   const hadHistory = new Set((existing?.sandboxHistory ?? []).map((h) => h.id));
   for (const h of patch.sandboxHistory ?? []) {
@@ -557,7 +563,9 @@ function describeSandboxChange(before: PrStateRecord["sandbox"], after: PrStateR
   if (!after) return [];
   const notes: string[] = [];
   const id = SANDBOX_ID.test(after.id) ? after.id : "sandbox";
-  if (after.id !== before?.id) notes.push(`Sandbox started: ${id} (boat.dev, ${after.type})`);
+  if (after.id !== before?.id) {
+    notes.push(`Sandbox started: ${id} (${sandboxProviderDisplayName(after.provider)}, ${after.type})`);
+  }
   if (after.deletedAt && !before?.deletedAt) {
     const mins = (Date.parse(after.deletedAt) - Date.parse(after.createdAt)) / 60_000;
     notes.push(`Sandbox deleted: ${id}${Number.isFinite(mins) && mins >= 0 ? ` after ${mins < 1 ? "<1" : Math.round(mins)} min` : ""}`);

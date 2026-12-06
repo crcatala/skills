@@ -233,6 +233,48 @@ project commands into a throwaway boat.dev VM; `local` stays the default.
   (Rails + Vite, Python, a Vite web game with browser proof): real CI agreed
   with the sandbox on every PR, at about $0.01 of machine time per PR.
 
+### Script layering, progressive disclosure, and extension seams
+
+To keep the skill maintainable as features grow, `SKILL.md` and `scripts/`
+follow explicit structural boundaries enforced by
+`skills/renovate-update-dependencies/test/architecture.test.ts`:
+
+- **Progressive disclosure in `SKILL.md`:** the always-loaded skill prompt stays
+  compact (`<= 400` lines, well under the 500-line repository cap) and routes
+  rare mid-run recovery procedures to `references/orchestrator-recovery.md` (with
+  matching `hint` pointers in `workspace` command outputs) via a "References
+  (read on demand)" table.
+- **Strict acyclic layering DAG (`cli.ts` → `commands/*` → `lib/*` →
+  `lib/types.ts`):** `lib/` never imports `commands/` or `cli.ts`, `commands/`
+  never imports sibling `commands/` modules, `lib/types.ts` has zero relative
+  imports, and the import graph has zero cycles.
+- **Decoupled lifecycle and observability:** run finalization
+  (`lib/finalize.ts`: lease release, leftover process sweep, sandbox reaping,
+  frozen session usage) and read-only view models (`lib/run-view.ts`) are
+  separate from Markdown/HTML report rendering (`commands/report.ts`); the live
+  monitor is split into `lib/monitor/{data,tui,web}.ts` with `--demo`
+  (`lib/demo-fixture.ts`) loaded lazily.
+- **Remote executor seam (`lib/executors/`):** `SandboxProvider`
+  (`lib/executors/provider.ts`) and the backend registry
+  (`lib/executors/index.ts`) isolate provider-specific CLI transport, readiness
+  checks, network flags, and cost estimates (`lib/executors/boat.ts`) from the
+  generic git-bundle sync engine, 256 MB health probe, TTL renewal, and orphan
+  reaping in `lib/sandbox.ts`. Only `lib/executors/` imports `boat.ts`;
+  `SandboxRecord.provider` is a generic `string`, and `cli.ts`, `commands/`,
+  `lib/sandbox.ts`, `lib/finalize.ts`, and `lib/verifier-guard.ts` stay
+  provider-agnostic (adding a second backend still registers its config entry in
+  `ExecutionBackend` / `lib/config.ts`).
+- **PR source seam (`lib/sources/`) and bot-agnostic Action age
+  (`lib/action-age.ts`):** `PrSource` (`lib/sources/source.ts`) and the source
+  registry (`lib/sources/index.ts`, defaulting to `[renovateSource]`) isolate
+  bot-specific PR matching, commit-author verification, gate prefixes, update
+  table parsing, and priority classification (`lib/sources/renovate.ts`).
+  SHA-pinned GitHub Action patch parsing and server-verified timestamp
+  resolution live in standalone `lib/action-age.ts`, keeping `lib/github.ts`
+  focused on generic GitHub GraphQL/REST transport and allowing future adapters
+  (such as Dependabot) to slot in without duplicating discovery, CI polling,
+  rebase anchoring, or safe-merge gates.
+
 ## Explicitly Deferred / Out of Scope for v1
 
 - **Non-Renovate sources** (Dependabot PRs, direct dependency sweeps).

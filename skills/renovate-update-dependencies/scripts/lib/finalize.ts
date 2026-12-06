@@ -5,13 +5,17 @@
  */
 import { existsSync, readdirSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
-import { defaultBoatClient, type BoatClient } from "./boat.ts";
 import { getCacheRoot, loadConfig } from "./config.ts";
+import {
+  remoteExecutionBackends,
+  requireSandboxProvider,
+  type SandboxProvider,
+} from "./executors/index.ts";
 import { worktreesRoot } from "./git.ts";
 import { releaseRunLeases, stateRootForRunDir } from "./leases.ts";
 import { stopProcessesUnder } from "./processes.ts";
 import { computeRunUsage } from "./run-view.ts";
-import { configUsesBoat, reapRunSandboxes } from "./sandbox.ts";
+import { reapRunSandboxes } from "./sandbox.ts";
 import { finishRun, listPrStates, readRunMeta, setRunLeftovers, setRunUsage } from "./state.ts";
 import type { PrStateRecord, RunMeta } from "./types.ts";
 
@@ -67,27 +71,37 @@ export async function sweepRunWorktrees(
 }
 
 /**
- * End-of-run sandbox sweep: delete every boat sandbox the run recorded or
- * named. Skipped (no boat call) when the run never used boat.
+ * End-of-run sandbox sweep: delete every remote sandbox the run recorded or
+ * named. Skipped (no provider call) when the run never used remote execution.
  */
 export async function sweepRunSandboxes(
   runDir: string,
-  options: { client?: BoatClient } = {},
+  options: { provider?: SandboxProvider } = {},
 ): Promise<{ deleted: string[]; failed: Array<{ id: string; error: string }> } | { error: string } | undefined> {
-  const live = listPrStates(runDir).some((s) => s.sandbox && !s.sandbox.deletedAt);
-  let usesBoat = live;
-  if (!usesBoat) {
-    try {
-      usesBoat = configUsesBoat(loadConfig({ runDir }));
-    } catch {
-      usesBoat = false;
-    }
+  const backends = new Set<string>();
+  for (const s of listPrStates(runDir)) {
+    if (s.sandbox && !s.sandbox.deletedAt) backends.add(s.sandbox.provider);
   }
-  if (!usesBoat) return undefined;
+  try {
+    for (const b of remoteExecutionBackends(loadConfig({ runDir }))) backends.add(b);
+  } catch {
+    // Missing or unreadable config snapshot; still sweep any live recorded sandboxes.
+  }
+  if (backends.size === 0) return undefined;
   const stateRoot = stateRootForRunDir(runDir);
   if (!stateRoot) return { error: `cannot find the state root of ${runDir}` };
   try {
-    return await reapRunSandboxes(options.client ?? defaultBoatClient(), runDir, stateRoot);
+    const providers = options.provider
+      ? [options.provider]
+      : [...backends].map((b) => requireSandboxProvider(b));
+    const deleted: string[] = [];
+    const failed: Array<{ id: string; error: string }> = [];
+    for (const provider of providers) {
+      const res = await reapRunSandboxes(provider, runDir, stateRoot);
+      deleted.push(...res.deleted);
+      failed.push(...res.failed);
+    }
+    return { deleted, failed };
   } catch (err) {
     return { error: (err as Error).message };
   }
@@ -96,9 +110,9 @@ export async function sweepRunSandboxes(
 /** Runs async end-of-run sweeps (worktree processes + remote sandboxes). */
 export async function sweepRunResources(
   runDir: string,
-  options: { cacheRoot?: string; client?: BoatClient; stop?: typeof stopProcessesUnder } = {},
+  options: { cacheRoot?: string; provider?: SandboxProvider; stop?: typeof stopProcessesUnder } = {},
 ): Promise<{ sandboxes: Awaited<ReturnType<typeof sweepRunSandboxes>> }> {
   await sweepRunWorktrees(runDir, { cacheRoot: options.cacheRoot, stop: options.stop });
-  const sandboxes = await sweepRunSandboxes(runDir, { client: options.client });
+  const sandboxes = await sweepRunSandboxes(runDir, { provider: options.provider });
   return { sandboxes };
 }

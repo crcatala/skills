@@ -2,7 +2,7 @@
 // A stand-in for the boat.dev CLI used by sandbox tests. Each "sandbox" is a
 // folder under $FAKE_BOAT_DIR/<id>/home that plays the sandbox home; commands run
 // locally with bash. Output follows the real CLI's --json shapes (see
-// scripts/lib/boat.ts). Every call is appended to $FAKE_BOAT_DIR/calls.log.
+// scripts/lib/executors/boat.ts). Every call is appended to $FAKE_BOAT_DIR/calls.log.
 //
 // Knobs (environment): FAKE_BOAT_SIGNED_OUT=1, FAKE_BOAT_NO_SNAPSHOT=1,
 // FAKE_BOAT_FAIL_NEW=1, FAKE_BOAT_FAIL_AFTER_CREATE=1 (created, then an error),

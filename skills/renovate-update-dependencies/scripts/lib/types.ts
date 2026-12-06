@@ -79,15 +79,18 @@ export type SkipReason =
   /** Another live pr-only/autonomous run on this machine holds the repo's lease. */
   | "repo-busy";
 
-/** One row of the "This PR contains the following updates" table. */
-export interface RenovateUpdateRow {
+/** One row of a dependency bot's update table (e.g. Renovate's "This PR contains the following updates"). */
+export interface DependencyUpdateRow {
   package: string;
   /** Raw version text from the Change cell, range prefix kept (e.g. `^0.186.1`). */
   from?: string;
   to?: string;
-  /** The `Update` column (major/minor/patch/digest/pin…) when Renovate prints one. */
+  /** The `Update` column (major/minor/patch/digest/pin…) when the bot prints one. */
   updateType?: string;
 }
+
+/** Alias kept for backwards compatibility with existing callers. */
+export type RenovateUpdateRow = DependencyUpdateRow;
 
 /**
  * How discovery read the PR body: `table` (Renovate's update table parsed),
@@ -665,11 +668,11 @@ export interface PrStateRecord {
 }
 
 export interface SandboxRecord {
-  provider: "boat";
+  provider: string;
   id: string;
   name: string;
   snapshot: string;
-  type: BoatSandboxType;
+  type: string;
   createdAt: string;
   /** Auto-stop deadline as last set (create or extend). */
   expiresAt: string;
@@ -691,7 +694,7 @@ export interface SandboxRecord {
   deletedAt?: string;
   /** Why the sandbox could not be confirmed deleted. */
   deleteError?: string;
-  /** The boat host it runs on (`uname -n`), from the health probe at creation. */
+  /** The remote host it runs on (`uname -n`), from the health probe at creation. */
   host?: string;
   /** Set when another sandbox took this one's place (it then lives in `sandboxHistory`). */
   replacedAt?: string;

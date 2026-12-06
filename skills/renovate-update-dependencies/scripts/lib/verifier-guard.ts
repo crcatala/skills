@@ -26,8 +26,8 @@ export async function resolveVerifierIsolation(
 ): Promise<{ isolation: VerifierIsolation } | { error: string }> {
   let unavailable: string | null;
   if (opts.remoteExecution) {
-    // `sandbox exec` talks to boat.dev; the read-only OS sandbox has no network.
-    unavailable = "the PR's commands run in a boat.dev sandbox, which a network-less OS sandbox cannot reach";
+    // `sandbox exec` talks to a remote sandbox; the read-only OS sandbox has no network.
+    unavailable = "the PR's commands run in a remote sandbox, which a network-less OS sandbox cannot reach";
   } else if (spec.harness === "codex") {
     const readiness = await checkHarnessReadiness(spec, { env });
     unavailable = readiness.cliPath
