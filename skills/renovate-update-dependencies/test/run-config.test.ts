@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { listProofFiles } from "../scripts/commands/report.ts";
+import { listProofFiles } from "../scripts/lib/run-view.ts";
 import { flattenOverrides } from "../scripts/commands/summary.ts";
 import {
   applyConfigOverrides,

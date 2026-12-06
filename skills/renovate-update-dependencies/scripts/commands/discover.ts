@@ -8,6 +8,7 @@ import {
   type ResolvedActionTimestamp,
 } from "../lib/github.ts";
 import { claimRepoLease, stateRootForRunDir, writesToGitHub } from "../lib/leases.ts";
+import { formatUnrecognizedBodies } from "../lib/run-view.ts";
 import {
   readPrState,
   readRunMeta,
@@ -264,15 +265,7 @@ export async function runDiscover(
   return result;
 }
 
-/** `owner/repo#12, #13 (Renovate 45.12.0)` — shared by discover output and the report. */
-export function formatUnrecognizedBodies(
-  prs: Array<{ repo: string; number: number; renovateVersion?: string }>,
-): string {
-  const refs = prs.map((p) => `${p.repo}#${p.number}`).join(", ");
-  const versions = [...new Set(prs.map((p) => p.renovateVersion).filter(Boolean))];
-  const label = `${prs.length} PR${prs.length === 1 ? "" : "s"}`;
-  return `${label} (${refs})${versions.length ? ` written by Renovate ${versions.join(", ")}` : ""}`;
-}
+export { formatUnrecognizedBodies };
 
 export function formatDiscoverHuman(result: DiscoverResult): string {
   const lines: string[] = [];

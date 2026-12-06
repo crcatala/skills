@@ -993,6 +993,18 @@ export function loadConfig(options: LoadConfigOptions = {}): ResolvedRepoConfig 
   return resolved;
 }
 
+const MODE_RESTRICTIVENESS: Record<ExecutionMode, number> = {
+  "plan-only": 0,
+  "dry-run": 1,
+  "pr-only": 2,
+  autonomous: 3,
+};
+
+/** The more restrictive of two execution modes. */
+export function mostRestrictiveMode(a: ExecutionMode, b: ExecutionMode): ExecutionMode {
+  return MODE_RESTRICTIVENESS[a] <= MODE_RESTRICTIVENESS[b] ? a : b;
+}
+
 export function shouldPostCommentForOutcome(
   policy: CommentPolicy,
   outcome: "merged-clean" | "migrated-merged" | "ready-for-human-merge" | "held",

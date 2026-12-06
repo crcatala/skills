@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import {
-  describeDependency,
   generateReport,
   readEmbeddedReportData,
   renderReportHtml,
-  sweepRunWorktrees,
-  verifierConcerns,
   type StaticRunData,
 } from "../scripts/commands/report.ts";
+import { sweepRunWorktrees } from "../scripts/lib/finalize.ts";
+import { claimRepoLease } from "../scripts/lib/leases.ts";
+import { describeDependency, verifierConcerns } from "../scripts/lib/run-view.ts";
 import {
   initRun,
   prDirPath,
@@ -553,5 +553,37 @@ describe("run 10c report fixes", () => {
     // Gone proof files are neither linked nor embedded in report.html.
     const pr2 = data.detail.prs.find((p) => p.state.prNumber === 2);
     assert.deepEqual(pr2?.proofs.map((p) => p.file), ["kept.txt"]);
+  });
+
+  test("finalize marks the run finished and releases leases even if discovery.json is corrupt", () => {
+    const stateRoot = mkTemp();
+    const { runDir, meta } = initRun({
+      stateRoot,
+      mode: "autonomous",
+      repos: ["acme/app"],
+      configSources: [],
+    });
+    const claimed = claimRepoLease({
+      stateRoot,
+      repo: "acme/app",
+      runId: meta.runId,
+      mode: "autonomous",
+    });
+    assert.equal(claimed.ok, true);
+
+    // Corrupt discovery.json so report reading throws.
+    writeFileSync(join(runDir, "discovery.json"), "{truncated", "utf8");
+    assert.throws(() => generateReport({ runDir, finalize: true }));
+
+    // Finalization ran before reading report inputs: finishedAt is set and the
+    // repo lease is released so a subsequent run is not blocked as repo-busy.
+    assert.ok(readRunMeta(runDir)?.finishedAt);
+    const nextClaim = claimRepoLease({
+      stateRoot,
+      repo: "acme/app",
+      runId: "20261205-235959-ffffff",
+      mode: "autonomous",
+    });
+    assert.equal(nextClaim.ok, true);
   });
 });

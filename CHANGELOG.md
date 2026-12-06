@@ -28,6 +28,11 @@ separately unless they carry `metadata.version` for their own breaking changes.
   builds the sandbox image; `references/remote-execution.md` has the one-time account setup.
 
 ### Changed
+- `renovate-update-dependencies`: restructured `SKILL.md` for progressive disclosure (500 → ~345 lines) with a
+  "References (read on demand)" trigger table, extracted rare mid-run recovery flows into
+  `references/orchestrator-recovery.md` with matching `hint` pointers in `workspace` recovery outputs, and
+  enforced a strict `cli.ts → commands/* → lib/* → lib/types.ts` layering DAG (`lib/run-view.ts`,
+  `lib/finalize.ts`, `lib/monitor/{data,tui,web}.ts`, lazy `--demo` loading, and `test/architecture.test.ts`).
 - `renovate-update-dependencies`: the monitor's and report's step logs are no longer mostly empty. Every state
   update now derives short notes from what it changed (track, proof added, summary, diff stats, diff scope,
   verifier verdict, CI state, hold reason) into a new `details` field on the event, shown under the step the PR

@@ -470,9 +470,11 @@ describe("cli.ts", () => {
       ownCommits: number;
       anchorRematched?: boolean;
       anchorMissing?: boolean;
+      hint?: string;
     };
     assert.equal(again.anchorMissing, undefined);
     assert.equal(again.anchorRematched, true);
+    assert.match(again.hint ?? "", /references\/orchestrator-recovery\.md/);
     assert.equal(again.diffBaseSha, repushed);
     assert.equal(again.ownCommits, 1);
 
@@ -482,8 +484,9 @@ describe("cli.ts", () => {
     writeFileSync(join(wt, "package.json"), "{\"x\":1}\n");
     git(wt, "add", "-A");
     git(wt, "commit", "-q", "-m", "chore(deps): baz (redone)");
-    const lost = JSON.parse(ws("rebase", "--worktree", wt, "--base-ref", "main").stdout) as { diffBaseSha: string; ownCommits: number; anchorMissing: boolean };
+    const lost = JSON.parse(ws("rebase", "--worktree", wt, "--base-ref", "main").stdout) as { diffBaseSha: string; ownCommits: number; anchorMissing: boolean; hint?: string };
     assert.equal(lost.anchorMissing, true);
+    assert.match(lost.hint ?? "", /references\/orchestrator-recovery\.md/);
     assert.equal(lost.diffBaseSha, git(wt, "rev-parse", "origin/main"));
     assert.equal(lost.ownCommits, 1);
   });
@@ -668,13 +671,16 @@ describe("cli.ts", () => {
     const newer = renovatePushes("v5\n", "2031-01-01T00:00:00Z");
     const conflict = refresh();
     assert.equal(conflict.status, 1);
-    assert.equal((JSON.parse(conflict.stdout) as { status: string }).status, "conflict");
+    const conflictOut = JSON.parse(conflict.stdout) as { status: string; hint?: string };
+    assert.equal(conflictOut.status, "conflict");
+    assert.match(conflictOut.hint ?? "", /references\/orchestrator-recovery\.md/);
     assert.equal(git(wt, "rev-parse", "HEAD"), mine);
     const scope = ws("diff-scope", "--worktree", wt, "--base-sha", same);
     assert.equal(scope.status, 0, scope.stderr);
     const push = ws("push", "--worktree", wt, "--head-ref", "renovate/js", "--force-with-lease");
     assert.notEqual(push.status, 0);
     assert.match(push.stderr, /moved on GitHub/);
+    assert.match(push.stderr, /references\/orchestrator-recovery\.md/);
     assert.equal(git(origin, "rev-parse", "refs/heads/renovate/js"), newer);
   });
 
@@ -774,7 +780,9 @@ describe("cli.ts", () => {
     git(seed, "push", "-q", "origin", "main");
 
     const conflict = ws("rebase", "--worktree", wt, "--base-ref", "main", "--no-abort-on-conflict");
-    assert.equal((JSON.parse(conflict.stdout) as { status: string }).status, "conflict");
+    const conflictOut = JSON.parse(conflict.stdout) as { status: string; hint?: string };
+    assert.equal(conflictOut.status, "conflict");
+    assert.match(conflictOut.hint ?? "", /references\/orchestrator-recovery\.md/);
     writeFileSync(join(wt, "package-lock.json"), "resolved\n");
     git(wt, "add", "package-lock.json");
     git(wt, "rebase", "--continue");

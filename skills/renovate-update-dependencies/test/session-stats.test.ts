@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { creditNativeWorkers, generateReport, prKeyForWorkerDescription, readEmbeddedReportData } from "../scripts/commands/report.ts";
+import { generateReport, readEmbeddedReportData } from "../scripts/commands/report.ts";
+import { creditNativeWorkers, prKeyForWorkerDescription } from "../scripts/lib/run-view.ts";
 import {
   addSpawnUsage,
   codexEventStats,

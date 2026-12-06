@@ -6,7 +6,7 @@ import {
   parseArgs,
   UsageError,
 } from "../lib/args.ts";
-import { loadConfig, shouldPostCommentForOutcome } from "../lib/config.ts";
+import { loadConfig, mostRestrictiveMode, shouldPostCommentForOutcome } from "../lib/config.ts";
 import { assertRepoLease } from "../lib/leases.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
 import { detectRepoFromCwd, repoRootForTarget } from "../lib/git.ts";
@@ -83,17 +83,7 @@ export interface SafeMergeResult {
   mode: ExecutionMode;
 }
 
-const MODE_RESTRICTIVENESS: Record<ExecutionMode, number> = {
-  "plan-only": 0,
-  "dry-run": 1,
-  "pr-only": 2,
-  autonomous: 3,
-};
-
-/** The more restrictive of two execution modes. */
-export function mostRestrictiveMode(a: ExecutionMode, b: ExecutionMode): ExecutionMode {
-  return MODE_RESTRICTIVENESS[a] <= MODE_RESTRICTIVENESS[b] ? a : b;
-}
+export { mostRestrictiveMode };
 
 function checkPersistedVerifierApproval(
   runDir: string | undefined,

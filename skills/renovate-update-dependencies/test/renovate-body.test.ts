@@ -9,7 +9,7 @@ import {
   renovateVersionFromBody,
   versionCore,
 } from "../scripts/lib/github.ts";
-import { describeDependency } from "../scripts/commands/report.ts";
+import { describeDependency } from "../scripts/lib/run-view.ts";
 import type { DiscoverResult, DiscoveredPr, PrStateRecord } from "../scripts/lib/types.ts";
 
 // Real Renovate bodies (trimmed after the table, debug comment kept). When

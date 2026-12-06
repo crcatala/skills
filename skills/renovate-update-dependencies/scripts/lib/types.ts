@@ -1,5 +1,23 @@
-import type { WorkflowCoverage } from "./workflow-coverage.ts";
 export type ExecutionMode = "plan-only" | "dry-run" | "pr-only" | "autonomous";
+
+/**
+ * Workflow file a PR changes that never ran on it.
+ *
+ * A PR that changes only a deploy, release or scheduled workflow is green
+ * because of the *other* workflows; the changed file first runs after merge.
+ * Owner policy (dogfood D5): merge it with a note saying so, except a
+ * workflow that publishes or deploys and whose change is more than a version
+ * bump, which autonomous mode hands to a human.
+ */
+export interface WorkflowCoverage {
+  path: string;
+  /** Ran on the PR head (directly, or as a reusable workflow a run called). */
+  ran: boolean;
+  /** Why it looks like it publishes or deploys (empty: it doesn't). */
+  publishSignals: string[];
+  /** Every changed line is an Action ref or a `*version*:` value. */
+  versionOnly: boolean;
+}
 
 export type MergeStrategy = "squash" | "merge" | "rebase" | "auto";
 

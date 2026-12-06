@@ -9,7 +9,7 @@ import { NO_HOST_ENV } from "./host-env.ts";
 import { createDefaultConfig, loadConfig } from "../scripts/lib/config.ts";
 import { configUsesBoat, hostTag, parseSandboxName, reapCandidates, sandboxName, sandboxUsage, stateRootOf } from "../scripts/lib/sandbox.ts";
 import { initRun, readEvents, readPrState, sandboxCommandLabel, upsertPrState } from "../scripts/lib/state.ts";
-import { buildPrViewExtras } from "../scripts/commands/report.ts";
+import { buildPrViewExtras } from "../scripts/lib/run-view.ts";
 import { remoteCwd } from "../scripts/commands/sandbox.ts";
 import type { HarnessSpec } from "../scripts/lib/harnesses.ts";
 import type { SandboxRecord } from "../scripts/lib/types.ts";
