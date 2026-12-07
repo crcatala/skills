@@ -72,9 +72,12 @@ offline `report.html`:
 ```
 
 `cli.ts report` renders both an inverted-pyramid `report.md` (Phase B outcomes,
-cross-repo duplicate opportunities, shortlist, OSV upgrade handoffs, ledger
-re-checks, previously decided, leftover processes, kept deps, suggested
-guardrails, and usage) and a self-contained offline `report.html`.
+cross-repo duplicate opportunities, shortlist with both `Excl` and `Runtime Δ`,
+OSV upgrade handoffs, ledger re-checks, previously decided, leftover processes,
+kept deps, suggested guardrails, and usage) and a self-contained offline
+`report.html`. For `swap` verdicts, populate `runtimeClosureDelta` with the
+estimated **net** change (or explicitly note gross vs net in `reason` when the
+replacement pulls in its own packages).
 
 ## Ledger
 

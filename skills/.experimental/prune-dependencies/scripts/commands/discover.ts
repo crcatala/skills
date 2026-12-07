@@ -16,6 +16,7 @@ import {
 } from "../lib/leases.ts";
 import {
   appendEvent,
+  readRepoState,
   readRunMeta,
   upsertRepoState,
   writeDiscoveryResult,
@@ -245,8 +246,15 @@ export async function discoverRepos(options: {
     };
     repos.push(discovered);
 
+    const existingRepo = readRepoState(options.runDir, repo);
+    const phase = busyReason
+      ? "repo-busy"
+      : existingRepo?.phase === "audited"
+        ? "audited"
+        : "discovered";
+
     upsertRepoState(options.runDir, repo, {
-      phase: busyReason ? "repo-busy" : "discovered",
+      phase,
       defaultBranch,
       existingPrunePrs,
       ...(busyReason ? { busyReason } : {}),

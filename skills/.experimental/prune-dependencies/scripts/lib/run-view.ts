@@ -76,6 +76,21 @@ export const ORCHESTRATOR_NOT_MEASURED =
 export function formatRunAgents(meta: RunMeta | null): string | null {
   const agents = meta?.agents;
   if (!agents) return null;
+  if (meta?.mode === "audit-only") {
+    const hostAgent = [agents.worker, agents.verifier].find(
+      (a) => a && (a.harness === "native" || a.harness === "self"),
+    );
+    if (hostAgent) {
+      const hostVersion = hostAgent.host?.version ? `v${hostAgent.host.version}` : undefined;
+      const selfReported =
+        hostAgent.host?.modelSource === "declared" || hostAgent.host?.effortSource === "declared"
+          ? "self-reported"
+          : undefined;
+      const detailParts = [hostVersion, selfReported].filter(Boolean);
+      const detail = detailParts.length > 0 ? ` (${detailParts.join("; ")})` : "";
+      return `orchestrator ${formatAgentLabel(hostAgent)}${detail}`;
+    }
+  }
   const parts: string[] = [];
   for (const role of ["worker", "verifier"] as const) {
     const a = agents[role];
@@ -124,7 +139,14 @@ export function verifierBadge(entry: {
     return `${v.verdict} (${formatAgentLabel(v)}${rounds})`;
   }
   if (entry.state.phase === "unverified") return "UNVERIFIED";
-  if (entry.state.phase === "shortlisted" || entry.state.phase === "queued") return "—";
+  if (
+    entry.state.phase === "shortlisted" ||
+    entry.state.phase === "queued" ||
+    entry.state.phase === "not-pursued" ||
+    entry.state.phase === "failed"
+  ) {
+    return "—";
+  }
   return "PENDING";
 }
 
@@ -318,8 +340,12 @@ export function usageRows(meta: RunMeta | null): UsageRow[] {
       (r) => meta?.agents?.[r]?.harness === "native" || meta?.agents?.[r]?.harness === "self",
     );
     const sub = usage.host.stats?.subagents;
+    const agentLabel =
+      meta?.mode === "audit-only"
+        ? `${usage.host.name} (orchestrator)`
+        : `${usage.host.name} (native${roles.length ? `: ${roles.join(", ")}` : ""})`;
     rows.push({
-      agent: `${usage.host.name} (native${roles.length ? `: ${roles.join(", ")}` : ""})`,
+      agent: agentLabel,
       sessions: usage.host.stats
         ? `1${sub ? ` + ${sub} subagent${sub === 1 ? "" : "s"}` : ""}`
         : "—",
@@ -351,7 +377,7 @@ export function formatRunUsageSummary(meta: RunMeta | null): string | null {
   const rows = usageRows(meta).filter((r) => r.stats);
   if (rows.length === 0) return null;
   const line = rows
-    .map((r) => `${r.agent.replace(/ \(native.*\)$/, "")}: ${formatStatsLine(r.stats!)}`)
+    .map((r) => `${r.agent.replace(/ \((?:native.*|orchestrator)\)$/, "")}: ${formatStatsLine(r.stats!)}`)
     .join(" · ");
   return meta?.usage?.host ? line : `${line} · ${ORCHESTRATOR_NOT_MEASURED}`;
 }
@@ -430,6 +456,7 @@ export interface CrossRepoOpportunity {
   verdicts: PruneVerdict[];
   highestPayoff: RubricLevel;
   totalExclusivePackages: number;
+  totalRuntimeClosureDelta?: number;
   items: Array<{
     repo: string;
     slug: string;
@@ -504,6 +531,8 @@ export function buildFleetShortlist(
       verdicts: Set<PruneVerdict>;
       highestPayoff: RubricLevel;
       totalExclusivePackages: number;
+      totalRuntimeClosureDelta: number;
+      runtimeClosureDeltaCount: number;
       items: CrossRepoOpportunity["items"];
     }
   >();
@@ -568,6 +597,8 @@ export function buildFleetShortlist(
             verdicts: new Set<PruneVerdict>(),
             highestPayoff: item.payoff,
             totalExclusivePackages: 0,
+            totalRuntimeClosureDelta: 0,
+            runtimeClosureDeltaCount: 0,
             items: [],
           };
           dupGroups.set(dupKey, group);
@@ -579,6 +610,10 @@ export function buildFleetShortlist(
         }
         if (typeof item.exclusivePackages === "number" && item.exclusivePackages > 0) {
           group.totalExclusivePackages += item.exclusivePackages;
+        }
+        if (typeof item.runtimeClosureDelta === "number" && Number.isFinite(item.runtimeClosureDelta)) {
+          group.totalRuntimeClosureDelta += item.runtimeClosureDelta;
+          group.runtimeClosureDeltaCount += 1;
         }
         group.items.push({
           repo: rs.repo,
@@ -605,6 +640,9 @@ export function buildFleetShortlist(
         verdicts: Array.from(g.verdicts).sort() as PruneVerdict[],
         highestPayoff: g.highestPayoff,
         totalExclusivePackages: g.totalExclusivePackages,
+        ...(g.runtimeClosureDeltaCount === g.items.length && g.items.length > 0
+          ? { totalRuntimeClosureDelta: g.totalRuntimeClosureDelta }
+          : {}),
         items: g.items.sort((a, b) => a.repo.localeCompare(b.repo)),
       });
     }
@@ -613,9 +651,15 @@ export function buildFleetShortlist(
     if (b.repos.length !== a.repos.length) return b.repos.length - a.repos.length;
     const pd = (PAYOFF_RANK[a.highestPayoff] ?? 2) - (PAYOFF_RANK[b.highestPayoff] ?? 2);
     if (pd !== 0) return pd;
-    if (b.totalExclusivePackages !== a.totalExclusivePackages) {
-      return b.totalExclusivePackages - a.totalExclusivePackages;
-    }
+    const weightA = Math.max(
+      a.totalExclusivePackages,
+      Math.max(0, -(a.totalRuntimeClosureDelta ?? 0)),
+    );
+    const weightB = Math.max(
+      b.totalExclusivePackages,
+      Math.max(0, -(b.totalRuntimeClosureDelta ?? 0)),
+    );
+    if (weightB !== weightA) return weightB - weightA;
     return a.packageName.localeCompare(b.packageName);
   });
 

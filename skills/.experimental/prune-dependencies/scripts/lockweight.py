@@ -11,7 +11,7 @@ Reads files only (never evaluates a Gemfile, setup.py or JS config). Standard li
 only; Python 3.11+ (tomllib).
 
 Usage:
-  lockweight.py PATH [--workspace DIR] [--go-graph FILE] [--format md|json]
+  lockweight.py PATH [--workspace DIR] [--go-graph FILE] [--format md|json|osv] [--osv-chunk N]
 
 PATH is a lockfile or a directory containing one. Supported: package-lock.json (v2/v3),
 pnpm-lock.yaml (v9), yarn.lock (classic and Berry), bun.lock, uv.lock, poetry.lock,
@@ -237,7 +237,8 @@ def parse_npm(path: str, workspace: str | None) -> Graph:
                 if r:
                     deps.append(target(r) if P.get(r, {}).get("link") else r)
         name = entry.get("name") or key.rsplit("node_modules/", 1)[-1]
-        g.add(key, name, entry.get("version", ""), deps, bool(entry.get("hasInstallScript")), _npm_source(e))
+        src = "path" if (not key or "node_modules/" not in key) else _npm_source(e)
+        g.add(key, name, entry.get("version", ""), deps, bool(entry.get("hasInstallScript")), src)
     root = P[root_key]
     for sect, role in (("dependencies", "runtime"), ("optionalDependencies", "optional"),
                        ("peerDependencies", "peer"), ("devDependencies", "dev")):
@@ -739,6 +740,69 @@ def _distinct(g: Graph, ids) -> set:
     return {g.packages[p]["name"] + "@" + g.packages[p]["version"] for p in ids if p in g.packages}
 
 
+def _osv_ecosystem(kind: str) -> str:
+    k = kind.lower()
+    if k.startswith(("npm ", "pnpm-", "yarn.lock", "bun.lock")):
+        return "npm"
+    if k.startswith(("uv.lock", "poetry.lock")):
+        return "PyPI"
+    if k.startswith("gemfile.lock"):
+        return "RubyGems"
+    if k.startswith("go.mod"):
+        return "Go"
+    return ""
+
+
+def osv_queries(g: Graph, *, scoped: bool = False) -> tuple[dict, int]:
+    """Build an OSV /v1/querybatch payload for queryable packages in the lockfile.
+
+    When `scoped` is False (whole-lockfile scan), inspects every package in `g.packages`
+    so monorepo workspaces are included even when the root importer has no dependencies.
+    When `scoped` is True (explicit `--workspace`), walks only packages reachable from
+    `g.direct`. Skips local (`path`) and `git` sources; retains `url` sources so private
+    registry mirrors (Artifactory, GitHub Packages, etc.) are still scanned.
+    """
+    eco = _osv_ecosystem(g.kind)
+    if scoped:
+        pids: set = set()
+        stack = [d["id"] for d in g.direct if d.get("id") is not None]
+        while stack:
+            pid = stack.pop()
+            if pid in pids:
+                continue
+            pids.add(pid)
+            stack.extend(g.packages.get(pid, {}).get("deps", []))
+        pkg_iter = (g.packages[pid] for pid in pids if pid in g.packages)
+    else:
+        pkg_iter = g.packages.values()
+
+    seen: set[tuple[str, str]] = set()
+    skipped_seen: set[tuple[str, str]] = set()
+    queries = []
+    for pkg in pkg_iter:
+        src = (pkg.get("source") or "registry").strip()
+        name = (pkg.get("name") or "").strip()
+        version = (pkg.get("version") or "").strip()
+        if src == "path":
+            continue
+        if src == "git" or src.startswith("git ") or not name or not version:
+            if name:
+                skipped_seen.add((name, src))
+            continue
+        if eco == "Go" and version.startswith("v"):
+            version = version[1:]
+        key = (name, version)
+        if key in seen:
+            continue
+        seen.add(key)
+        entry = {"package": {"name": name}, "version": version}
+        if eco:
+            entry["package"]["ecosystem"] = eco
+        queries.append(entry)
+    queries.sort(key=lambda q: (q["package"]["name"], q["version"]))
+    return {"queries": queries}, len(skipped_seen)
+
+
 def analyze(g: Graph) -> dict:
     memo: dict = {}
 
@@ -760,10 +824,18 @@ def analyze(g: Graph) -> dict:
     cls = [closure(d["id"]) for d in g.direct]
     everything = frozenset().union(*cls) if cls else frozenset()
     runtime = frozenset().union(*(c for d, c in zip(g.direct, cls) if d["role"] in RUNTIME_ROLES)) if cls else frozenset()
+    runtime_total = len(_distinct(g, runtime))
     rows = []
     for i, (d, c) in enumerate(zip(g.direct, cls)):
         others = frozenset().union(*(x for j, x in enumerate(cls) if j != i)) if len(cls) > 1 else frozenset()
         excl = c - others
+        if d["role"] in RUNTIME_ROLES:
+            other_rt = frozenset().union(
+                *(x for j, (od, x) in enumerate(zip(g.direct, cls)) if j != i and od["role"] in RUNTIME_ROLES)
+            )
+            runtime_delta = len(_distinct(g, other_rt)) - runtime_total
+        else:
+            runtime_delta = 0
         inst = [g.packages[p]["install"] for p in c if p in g.packages]
         rows.append({
             "name": d["name"], "role": d["role"],
@@ -771,13 +843,14 @@ def analyze(g: Graph) -> dict:
             "source": d["source"],
             "closure": len({g.packages[p]["name"] + "@" + g.packages[p]["version"] for p in c if p in g.packages}) - 1 if c else 0,
             "exclusive": len({g.packages[p]["name"] for p in excl if p in g.packages} - {d["name"]}),
+            "runtime_delta": runtime_delta,
             "install_scripts": (sum(1 for x in inst if x) if any(x is not None for x in inst) else None),
         })
     rows.sort(key=lambda r: (-r["closure"], r["name"]))
     return {
         "lockfile": g.kind,
         "packages_in_tree": len(_distinct(g, everything)),
-        "runtime_closure": len(_distinct(g, runtime)),
+        "runtime_closure": runtime_total,
         "direct": len(g.direct),
         "rows": rows,
         "notes": g.notes,
@@ -789,16 +862,18 @@ def to_markdown(r: dict, path: str) -> str:
            f"Direct dependencies: {r['direct']} · packages in tree: {r['packages_in_tree']} · "
            f"runtime closure (production install / published package): {r['runtime_closure']}",
            "",
-           "| Package | Role | Version | Source | Closure | Exclusive | Install scripts |",
-           "|---|---|---|---|---|---|---|"]
+           "| Package | Role | Version | Source | Closure | Exclusive | Runtime Δ | Install scripts |",
+           "|---|---|---|---|---|---|---|---|"]
     for x in r["rows"]:
         inst = "?" if x["install_scripts"] is None else str(x["install_scripts"])
-        out.append(f"| {x['name']} | {x['role']} | {x['version']} | {x['source']} | {x['closure']} | {x['exclusive']} | {inst} |")
+        out.append(
+            f"| {x['name']} | {x['role']} | {x['version']} | {x['source']} | {x['closure']} | {x['exclusive']} | {x['runtime_delta']} | {inst} |"
+        )
     if r["notes"]:
         out += ["", "Notes:"] + [f"- {n}" for n in r["notes"]]
     out += ["", "Closure: packages this dependency pulls in. Exclusive: of those, packages no other direct "
-                "dependency pulls in (what removing it would drop from the repo tree). A runtime dependency with "
-                "exclusive 0 can still add its whole closure to the runtime closure."]
+                "dependency pulls in (what removing it would drop from the repo tree). Runtime Δ: change to "
+                "the published runtime closure (including the package itself) if this dependency is removed."]
     return "\n".join(out)
 
 
@@ -831,10 +906,31 @@ def main(argv=None) -> int:
     ap.add_argument("path", help="lockfile, or a directory containing one")
     ap.add_argument("--workspace", help="workspace/importer path (npm, pnpm, yarn, bun) or project name (uv)")
     ap.add_argument("--go-graph", help="file with `go mod graph` output (Go only)")
-    ap.add_argument("--format", choices=("md", "json"), default="md")
+    ap.add_argument("--format", choices=("md", "json", "osv"), default="md")
+    ap.add_argument("--osv-chunk", type=int, default=0,
+                    help="with --format osv, emit one compact JSON batch per line of at most N queries (e.g. 1000)")
     a = ap.parse_args(argv)
+    if a.osv_chunk < 0:
+        print("lockweight: --osv-chunk must be a positive integer", file=sys.stderr)
+        return 2
     try:
         g = load(a.path, a.workspace, a.go_graph)
+        if a.format == "osv":
+            payload, skipped = osv_queries(g, scoped=bool(a.workspace))
+            if skipped:
+                print(f"lockweight: skipped {skipped} git/unversioned package(s) from OSV querybatch", file=sys.stderr)
+            qs = payload["queries"]
+            if a.osv_chunk:
+                for i in range(0, len(qs), a.osv_chunk):
+                    print(json.dumps({"queries": qs[i:i + a.osv_chunk]}))
+            else:
+                if len(qs) > 1000:
+                    print(
+                        f"lockweight: {len(qs)} queries exceed OSV's 1,000-query batch limit; pass --osv-chunk 1000",
+                        file=sys.stderr,
+                    )
+                print(json.dumps(payload))
+            return 0
         r = analyze(g)
     except (LockError, OSError, ValueError, KeyError) as e:
         print(f"lockweight: {e}", file=sys.stderr)

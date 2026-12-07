@@ -93,6 +93,12 @@ describe("prune-dependencies live monitor (data, TUI, localhost HTTP+SSE, securi
       assert.ok(frame.includes("Cross-Repo Opportunities"));
       assert.ok(!frame.includes("\x1b"));
       assert.ok(!frame.includes("\x07"));
+
+      // Audit-only shortlist table renders Rt Δ column
+      const auditOnlyDetail = { ...detail, candidates: [] };
+      const shortlistFrame = renderTuiFrame(auditOnlyDetail, { ansi: false, columns: 120 });
+      assert.ok(shortlistFrame.includes("Recommended Shortlist"));
+      assert.ok(shortlistFrame.includes("Rt Δ"));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

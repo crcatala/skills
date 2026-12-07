@@ -85,6 +85,51 @@ describe("prune-dependencies security & verifier parsing", () => {
     const conflict = parseVerifierOutput(`VERDICT: APPROVE\nVERDICT: REJECT\nHEAD_SHA: ${SHA}\n`);
     assert.equal(conflict.verdict, null);
     assert.match(conflict.error ?? "", /conflicting verdicts/);
+
+    const backtickRefs = parseVerifierOutput(
+      [
+        "VERDICT: REQUEST_CHANGES",
+        `HEAD_SHA: ${SHA}`,
+        "SUMMARY: Proof mismatch.",
+        "- `proof/metrics.md:5` and `proof/used-surface.md:8` — Verified 28 lockfile removals.",
+        "- `proof/metrics.md:12` claims `get-tsconfig` was removed.",
+        "- [blocking] `src/spinner.ts:41-55` — Cleanup erases preceding output.",
+        "- `src/a.ts:5`, `src/b.ts:9` — Comma-separated locations.",
+        "- src/a.ts:5—Tight em-dash without spaces.",
+        "- src/a.ts:5 and src/b.ts:8 — Unbackticked multi-location.",
+        "- src/a.ts:5 claims unbackticked prose.",
+        "- src/index.ts:10:5 — Line and column ref.",
+        "- `lodash.merge` was checked in prose without a file path.",
+        "- v2.0 ships its own types in plain prose.",
+      ].join("\n"),
+    );
+    assert.equal(backtickRefs.verdict, "REQUEST_CHANGES");
+    assert.equal(backtickRefs.findings.length, 8);
+    assert.equal(backtickRefs.findings[0].file, "proof/metrics.md");
+    assert.equal(backtickRefs.findings[0].line, 5);
+    assert.match(backtickRefs.findings[0].message, /^and `proof\/used-surface\.md:8`/);
+    assert.equal(backtickRefs.findings[1].file, "proof/metrics.md");
+    assert.equal(backtickRefs.findings[1].line, 12);
+    assert.match(backtickRefs.findings[1].message, /^claims `get-tsconfig`/);
+    assert.equal(backtickRefs.findings[2].severity, "blocking");
+    assert.equal(backtickRefs.findings[2].file, "src/spinner.ts");
+    assert.equal(backtickRefs.findings[2].line, 41);
+    assert.equal(backtickRefs.findings[2].endLine, 55);
+    assert.equal(backtickRefs.findings[3].file, "src/a.ts");
+    assert.equal(backtickRefs.findings[3].line, 5);
+    assert.match(backtickRefs.findings[3].message, /^`src\/b\.ts:9` — Comma-separated/);
+    assert.equal(backtickRefs.findings[4].file, "src/a.ts");
+    assert.equal(backtickRefs.findings[4].line, 5);
+    assert.equal(backtickRefs.findings[4].message, "Tight em-dash without spaces.");
+    assert.equal(backtickRefs.findings[5].file, "src/a.ts");
+    assert.equal(backtickRefs.findings[5].line, 5);
+    assert.match(backtickRefs.findings[5].message, /^and src\/b\.ts:8/);
+    assert.equal(backtickRefs.findings[6].file, "src/a.ts");
+    assert.equal(backtickRefs.findings[6].line, 5);
+    assert.equal(backtickRefs.findings[6].message, "claims unbackticked prose.");
+    assert.equal(backtickRefs.findings[7].file, "src/index.ts");
+    assert.equal(backtickRefs.findings[7].line, 10);
+    assert.equal(backtickRefs.findings[7].message, "Line and column ref.");
   });
 
   test("redactSecrets scrubs tokens without harming normal prose", () => {

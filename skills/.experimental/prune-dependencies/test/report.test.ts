@@ -392,4 +392,260 @@ describe("prune-dependencies executive reports (report.md & offline report.html)
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("report surfaces runtimeClosureDelta, omits PENDING on not-pursued, and labels audit-only orchestrator", () => {
+    const dir = mkdtempSync(join(tmpdir(), "prune-report-dogfood-"));
+    const stateRoot = join(dir, "state");
+    try {
+      const { runDir } = initRun({
+        stateRoot,
+        mode: "audit-only",
+        repos: ["acme/cli-a", "acme/cli-b"],
+        configSources: [],
+        agents: {
+          worker: {
+            harness: "native",
+            host: {
+              name: "claude-code",
+              version: "2.1.337",
+              model: "claude-opus-5-5",
+              effort: "medium",
+              modelSource: "session",
+              effortSource: "session",
+            },
+            preflight: "native",
+          },
+          verifier: {
+            harness: "native",
+            host: {
+              name: "claude-code",
+              version: "2.1.337",
+              model: "claude-opus-5-5",
+              effort: "medium",
+              modelSource: "session",
+              effortSource: "session",
+            },
+            preflight: "native",
+          },
+        },
+      });
+
+      const meta = readRunMeta(runDir)!;
+      meta.finishedAt = new Date().toISOString();
+      meta.usage = {
+        computedAt: new Date().toISOString(),
+        host: {
+          name: "claude-code",
+          stats: {
+            source: "claude",
+            sessions: 1,
+            assistantMessages: 10,
+            toolCalls: 12,
+            tokens: {
+              input: 100,
+              output: 5000,
+              cacheRead: 500000,
+              cacheWrite: 10000,
+              reasoning: 2500,
+              total: 517600,
+            },
+            models: ["claude-opus-5-5"],
+          },
+        },
+      };
+      writeFileSync(join(runDir, "run.json"), `${JSON.stringify(meta, null, 2)}\n`, "utf8");
+
+      for (const [repo, excl] of [
+        ["acme/cli-a", 1],
+        ["acme/cli-b", 4],
+      ] as const) {
+        upsertRepoState(runDir, repo, {
+          phase: "audited",
+          directDepsCount: 10,
+          shortlist: [
+            {
+              slug: "ora",
+              packageName: "ora",
+              ecosystem: "npm",
+              role: "runtime",
+              verdict: "inline",
+              payoff: "medium",
+              effort: "low",
+              risk: "low",
+              confidence: "high",
+              exclusivePackages: excl,
+              runtimeClosureDelta: -17,
+              reason: "Spinner only",
+            },
+          ],
+        });
+      }
+      upsertCandidateState(runDir, "acme/cli-a", "ora", {
+        phase: "not-pursued",
+        packageName: "ora",
+        verdict: "inline",
+        reason: "Skipped before verification",
+      });
+
+      const res = generateReport({ runDir, finalize: false });
+      const md = readFileSync(res.mdPath, "utf8");
+      const html = readFileSync(res.htmlPath, "utf8");
+
+      assert.match(md, /orchestrator claude-code \(native\)\/claude-opus-5-5 · medium \(v2\.1\.337\)/);
+      assert.match(md, /\| claude-code \(orchestrator\) \|/);
+      assert.match(md, /\| Reasoning \|/);
+      assert.match(md, /\| Combined Runtime Δ \|/);
+      assert.match(md, /\| -5 \| -34 \|/);
+      assert.match(md, /\| Runtime Δ \|/);
+      assert.match(md, /\| -1 \| -17 \|/);
+      assert.match(md, /\| acme\/cli-a \| ora \| `not-pursued` \| `inline` \| — \| Skipped before verification \|/);
+      assert.ok(!md.includes("| PENDING |"));
+      assert.ok(html.includes("totalRuntimeClosureDelta"));
+      assert.ok(html.includes("runtimeClosureDelta"));
+
+      // Cross-repo runtime delta edge cases: partial delta omitted, measured 0 kept, positive growth ranked below reductions
+      upsertRepoState(runDir, "acme/cli-a", {
+        phase: "audited",
+        directDepsCount: 10,
+        shortlist: [
+          {
+            slug: "dev-tool",
+            packageName: "dev-tool",
+            ecosystem: "npm",
+            role: "dev",
+            verdict: "remove",
+            payoff: "medium",
+            effort: "low",
+            risk: "low",
+            confidence: "high",
+            exclusivePackages: 0,
+            runtimeClosureDelta: 0,
+            reason: "Unused dev dep",
+          },
+          {
+            slug: "partial-pkg",
+            packageName: "partial-pkg",
+            ecosystem: "npm",
+            role: "runtime",
+            verdict: "swap",
+            payoff: "medium",
+            effort: "low",
+            risk: "low",
+            confidence: "high",
+            exclusivePackages: 0,
+            runtimeClosureDelta: -5,
+            reason: "Has delta in cli-a only",
+          },
+          {
+            slug: "growth-swap",
+            packageName: "growth-swap",
+            ecosystem: "npm",
+            role: "runtime",
+            verdict: "swap",
+            payoff: "medium",
+            effort: "low",
+            risk: "low",
+            confidence: "high",
+            exclusivePackages: 0,
+            runtimeClosureDelta: 10,
+            reason: "Net growth swap",
+          },
+          {
+            slug: "small-drop",
+            packageName: "small-drop",
+            ecosystem: "npm",
+            role: "runtime",
+            verdict: "inline",
+            payoff: "medium",
+            effort: "low",
+            risk: "low",
+            confidence: "high",
+            exclusivePackages: 0,
+            runtimeClosureDelta: -2,
+            reason: "Small runtime drop",
+          },
+        ],
+      });
+      upsertRepoState(runDir, "acme/cli-b", {
+        phase: "audited",
+        directDepsCount: 10,
+        shortlist: [
+          {
+            slug: "dev-tool",
+            packageName: "dev-tool",
+            ecosystem: "npm",
+            role: "dev",
+            verdict: "remove",
+            payoff: "medium",
+            effort: "low",
+            risk: "low",
+            confidence: "high",
+            exclusivePackages: 0,
+            runtimeClosureDelta: 0,
+            reason: "Unused dev dep",
+          },
+          {
+            slug: "partial-pkg",
+            packageName: "partial-pkg",
+            ecosystem: "npm",
+            role: "runtime",
+            verdict: "swap",
+            payoff: "medium",
+            effort: "low",
+            risk: "low",
+            confidence: "high",
+            exclusivePackages: 0,
+            reason: "No runtime delta reported here",
+          },
+          {
+            slug: "growth-swap",
+            packageName: "growth-swap",
+            ecosystem: "npm",
+            role: "runtime",
+            verdict: "swap",
+            payoff: "medium",
+            effort: "low",
+            risk: "low",
+            confidence: "high",
+            exclusivePackages: 0,
+            runtimeClosureDelta: 10,
+            reason: "Net growth swap",
+          },
+          {
+            slug: "small-drop",
+            packageName: "small-drop",
+            ecosystem: "npm",
+            role: "runtime",
+            verdict: "inline",
+            payoff: "medium",
+            effort: "low",
+            risk: "low",
+            confidence: "high",
+            exclusivePackages: 0,
+            runtimeClosureDelta: -2,
+            reason: "Small runtime drop",
+          },
+        ],
+      });
+
+      const res2 = generateReport({ runDir, finalize: false });
+      const md2 = readFileSync(res2.mdPath, "utf8");
+      const embedded2 = readEmbeddedReportData(readFileSync(res2.htmlPath, "utf8"))!;
+      const dups2 = embedded2.detail.crossRepoOpportunities;
+      const byName = Object.fromEntries(dups2.map((d) => [d.packageName, d]));
+      assert.equal(byName["dev-tool"].totalRuntimeClosureDelta, 0);
+      assert.equal(byName["partial-pkg"].totalRuntimeClosureDelta, undefined);
+      assert.equal(byName["small-drop"].totalRuntimeClosureDelta, -4);
+      assert.equal(byName["growth-swap"].totalRuntimeClosureDelta, 20);
+      assert.ok(
+        dups2.findIndex((d) => d.packageName === "small-drop") <
+          dups2.findIndex((d) => d.packageName === "growth-swap"),
+        "reductions must rank ahead of positive runtime growth",
+      );
+      assert.match(md2, /\| `dev-tool` \| npm \| acme\/cli-a, acme\/cli-b \| remove \| — \| 0 \|/);
+      assert.match(md2, /\| `partial-pkg` \| npm \| acme\/cli-a, acme\/cli-b \| swap \| — \| — \|/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

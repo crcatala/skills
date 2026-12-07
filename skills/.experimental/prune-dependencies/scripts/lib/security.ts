@@ -314,16 +314,42 @@ export function parseVerifierOutput(text: string): ParsedVerifierOutput {
       continue;
     }
 
-    const bulletMatch = line.match(
-      /^[-*]\s+(?:\[(blocking|warning|note)\]\s+)?(?:`?([a-zA-Z0-9_./-]+\.[a-zA-Z0-9_-]+)(?::(\d+)(?:\s*[-–]\s*(\d+))?)?`?\s*(?:—|--|-|:)\s*)?(.+)$/i,
-    );
-    if (bulletMatch && (bulletMatch[1] || bulletMatch[2])) {
-      const severity = bulletMatch[1]?.toLowerCase() as VerifierFinding["severity"] | undefined;
-      const file = bulletMatch[2];
-      const lineNum = bulletMatch[3] ? Number(bulletMatch[3]) : undefined;
-      const endLine = bulletMatch[4] ? Number(bulletMatch[4]) : undefined;
-      const message = bulletMatch[5].trim();
-      if (message) {
+    const rawBullet = line.match(/^[-*]\s+(?:\[(blocking|warning|note)\]\s+)?(.+)$/i);
+    if (rawBullet) {
+      const severity = rawBullet[1]?.toLowerCase() as VerifierFinding["severity"] | undefined;
+      const body = rawBullet[2].trim();
+      let file: string | undefined;
+      let lineNum: number | undefined;
+      let endLine: number | undefined;
+      let message = body;
+
+      const backtickLoc = body.match(
+        /^`([a-zA-Z0-9_./-]+\.[a-zA-Z0-9_-]+)(?::(\d+)(?:(?:\s*[-–]\s*(\d+))|:\d+)?)?`(?:\s*(?:—|--|-|:)\s*|,\s+|\s+)(.+)$/,
+      );
+      const plainLoc = backtickLoc
+        ? null
+        : body.match(
+            /^([a-zA-Z0-9_./-]+\.[a-zA-Z0-9_-]+)(?::(\d+)(?:(?:\s*[-–]\s*(\d+))|:\d+)?)?(?:\s*(?:—|--)\s*|\s+-\s+|:\s+|,\s+|\s+)(.+)$/,
+          );
+      const backtickValid =
+        backtickLoc &&
+        (backtickLoc[2] ||
+          backtickLoc[1].includes("/") ||
+          /^`[^`]+`\s*(?:—|--|-|:)/.test(body));
+      const plainValid =
+        plainLoc &&
+        (plainLoc[2] ||
+          /^[a-zA-Z0-9_./-]+\.[a-zA-Z0-9_-]+(?:\s*(?:—|--)\s*|\s+-\s+|:\s+)/.test(body));
+      const locMatch = backtickValid ? backtickLoc : plainValid ? plainLoc : null;
+
+      if (locMatch) {
+        file = locMatch[1];
+        lineNum = locMatch[2] ? Number(locMatch[2]) : undefined;
+        endLine = locMatch[3] ? Number(locMatch[3]) : undefined;
+        message = locMatch[4].trim();
+      }
+
+      if ((severity || file) && message) {
         const finding: VerifierFinding = {
           ...(file ? { file } : {}),
           ...(lineNum && Number.isFinite(lineNum) ? { line: lineNum } : {}),

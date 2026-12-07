@@ -11,6 +11,7 @@ import { loadConfig } from "../lib/config.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
 import { detectRepoFromCwd, repoRootForTarget } from "../lib/git.ts";
 import {
+  formatAgentLabel,
   harnessSpecFromRoleConfig,
   invokeHarness,
   parseHarnessSpec,
@@ -238,6 +239,52 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
   // loosen `policy.ignore_scripts: true`.
   const effectiveIgnoreScripts = cfg.policy.ignore_scripts || (options.ignoreScripts ?? true);
 
+  const prevRecord =
+    options.role === "verifier" && options.runDir && options.repo && options.slug
+      ? readVerifierRecord(options.runDir, options.repo, options.slug)
+      : null;
+  const roundNumber = (prevRecord?.round ?? 0) + 1;
+
+  const trackState = Boolean(options.runDir && options.repo && options.slug);
+  const recordFailure = (failPhase: "failed" | "unverified", errorMsg: string): void => {
+    if (!trackState || !options.runDir || !options.repo || !options.slug) return;
+    upsertCandidateState(options.runDir, options.repo, options.slug, {
+      phase: failPhase,
+      message: errorMsg,
+    });
+    appendEvent(options.runDir, {
+      ts: new Date().toISOString(),
+      type: "candidate-phase",
+      repo: options.repo,
+      slug: candidateSlug(options.slug),
+      phase: failPhase,
+      message: errorMsg,
+    });
+  };
+
+  if (trackState && options.runDir && options.repo && options.slug) {
+    const startPhase = options.role === "verifier" ? "verifying" : "working";
+    const startMessage =
+      options.role === "verifier"
+        ? `Running blind verifier round ${roundNumber} (${formatAgentLabel(spec)})`
+        : `Running worker (${formatAgentLabel(spec)})`;
+    upsertCandidateState(options.runDir, options.repo, options.slug, {
+      phase: startPhase,
+      ...(options.role === "verifier" && options.headSha
+        ? { headSha: options.headSha.toLowerCase() }
+        : {}),
+      message: undefined,
+    });
+    appendEvent(options.runDir, {
+      ts: new Date().toISOString(),
+      type: "candidate-phase",
+      repo: options.repo,
+      slug: candidateSlug(options.slug),
+      phase: startPhase,
+      message: startMessage,
+    });
+  }
+
   const res = await invokeHarness({
     spec,
     prompt: options.prompt,
@@ -285,6 +332,15 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
   }
 
   if (options.role !== "verifier") {
+    if (!res.ok) {
+      recordFailure(
+        "failed",
+        res.error ??
+          (res.timedOut
+            ? `Worker timed out after ${timeoutMinutes}m`
+            : `Worker exited with code ${res.exitCode}`),
+      );
+    }
     return {
       ok: res.ok,
       role: options.role,
@@ -304,15 +360,11 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
   }
 
   // Verifier post-processing: tamper check + strict VERDICT/HEAD_SHA parsing.
-  const prevRecord =
-    options.runDir && options.repo && options.slug
-      ? readVerifierRecord(options.runDir, options.repo, options.slug)
-      : null;
-  const roundNumber = (prevRecord?.round ?? 0) + 1;
   const nowIso = new Date().toISOString();
 
   if (tampered) {
     const err = `Blind Verifier tampered with judged inputs: ${tampered}. Verdict discarded.`;
+    recordFailure("failed", err);
     return {
       ok: false,
       role: "verifier",
@@ -331,6 +383,12 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
   }
 
   if (!res.ok) {
+    const err =
+      res.error ??
+      (res.timedOut
+        ? `Verifier timed out after ${timeoutMinutes}m`
+        : `Verifier exited with code ${res.exitCode}`);
+    recordFailure(res.launched ? "failed" : "unverified", err);
     return {
       ok: false,
       role: "verifier",
@@ -349,6 +407,8 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
 
   const parsed = parseVerifierOutput(res.outputText);
   if (parsed.error || !parsed.verdict) {
+    const err = parsed.error ?? "Unparseable verifier output (treated as REJECT)";
+    recordFailure("failed", err);
     return {
       ok: false,
       role: "verifier",
@@ -361,11 +421,13 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
       sessionId: res.sessionId,
       logFile: res.logFile,
       outputFile: res.outputFile,
-      error: parsed.error ?? "Unparseable verifier output (treated as REJECT)",
+      error: err,
     };
   }
 
   if (!isFullCommitSha(parsed.headSha)) {
+    const err = "Verifier output is missing a valid 40-char HEAD_SHA line (treated as REJECT).";
+    recordFailure("failed", err);
     return {
       ok: false,
       role: "verifier",
@@ -378,10 +440,12 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
       sessionId: res.sessionId,
       logFile: res.logFile,
       outputFile: res.outputFile,
-      error: "Verifier output is missing a valid 40-char HEAD_SHA line (treated as REJECT).",
+      error: err,
     };
   }
   if (options.headSha && parsed.headSha.toLowerCase() !== options.headSha.toLowerCase()) {
+    const err = `Verifier HEAD_SHA (${parsed.headSha}) does not match expected HEAD (${options.headSha})`;
+    recordFailure("failed", err);
     return {
       ok: false,
       role: "verifier",
@@ -394,7 +458,7 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
       sessionId: res.sessionId,
       logFile: res.logFile,
       outputFile: res.outputFile,
-      error: `Verifier HEAD_SHA (${parsed.headSha}) does not match expected HEAD (${options.headSha})`,
+      error: err,
     };
   }
   const effectiveSha = parsed.headSha.toLowerCase();
@@ -436,6 +500,7 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
     upsertCandidateState(options.runDir, options.repo, options.slug, {
       phase: parsed.verdict === "APPROVE" ? "verified" : "verifying",
       headSha: record.headSha,
+      message: undefined,
     });
     appendEvent(options.runDir, {
       ts: nowIso,
