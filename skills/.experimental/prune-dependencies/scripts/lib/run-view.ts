@@ -532,7 +532,7 @@ export function buildFleetShortlist(
       highestPayoff: RubricLevel;
       totalExclusivePackages: number;
       totalRuntimeClosureDelta: number;
-      hasRuntimeClosureDelta: boolean;
+      runtimeClosureDeltaCount: number;
       items: CrossRepoOpportunity["items"];
     }
   >();
@@ -598,7 +598,7 @@ export function buildFleetShortlist(
             highestPayoff: item.payoff,
             totalExclusivePackages: 0,
             totalRuntimeClosureDelta: 0,
-            hasRuntimeClosureDelta: false,
+            runtimeClosureDeltaCount: 0,
             items: [],
           };
           dupGroups.set(dupKey, group);
@@ -613,7 +613,7 @@ export function buildFleetShortlist(
         }
         if (typeof item.runtimeClosureDelta === "number" && Number.isFinite(item.runtimeClosureDelta)) {
           group.totalRuntimeClosureDelta += item.runtimeClosureDelta;
-          group.hasRuntimeClosureDelta = true;
+          group.runtimeClosureDeltaCount += 1;
         }
         group.items.push({
           repo: rs.repo,
@@ -640,7 +640,7 @@ export function buildFleetShortlist(
         verdicts: Array.from(g.verdicts).sort() as PruneVerdict[],
         highestPayoff: g.highestPayoff,
         totalExclusivePackages: g.totalExclusivePackages,
-        ...(g.hasRuntimeClosureDelta && g.totalRuntimeClosureDelta !== 0
+        ...(g.runtimeClosureDeltaCount === g.items.length && g.items.length > 0
           ? { totalRuntimeClosureDelta: g.totalRuntimeClosureDelta }
           : {}),
         items: g.items.sort((a, b) => a.repo.localeCompare(b.repo)),
@@ -651,8 +651,14 @@ export function buildFleetShortlist(
     if (b.repos.length !== a.repos.length) return b.repos.length - a.repos.length;
     const pd = (PAYOFF_RANK[a.highestPayoff] ?? 2) - (PAYOFF_RANK[b.highestPayoff] ?? 2);
     if (pd !== 0) return pd;
-    const weightA = Math.max(a.totalExclusivePackages, Math.abs(a.totalRuntimeClosureDelta ?? 0));
-    const weightB = Math.max(b.totalExclusivePackages, Math.abs(b.totalRuntimeClosureDelta ?? 0));
+    const weightA = Math.max(
+      a.totalExclusivePackages,
+      Math.max(0, -(a.totalRuntimeClosureDelta ?? 0)),
+    );
+    const weightB = Math.max(
+      b.totalExclusivePackages,
+      Math.max(0, -(b.totalRuntimeClosureDelta ?? 0)),
+    );
     if (weightB !== weightA) return weightB - weightA;
     return a.packageName.localeCompare(b.packageName);
   });

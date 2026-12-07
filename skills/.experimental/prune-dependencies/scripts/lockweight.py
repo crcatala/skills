@@ -11,7 +11,7 @@ Reads files only (never evaluates a Gemfile, setup.py or JS config). Standard li
 only; Python 3.11+ (tomllib).
 
 Usage:
-  lockweight.py PATH [--workspace DIR] [--go-graph FILE] [--format md|json|osv]
+  lockweight.py PATH [--workspace DIR] [--go-graph FILE] [--format md|json|osv] [--osv-chunk N]
 
 PATH is a lockfile or a directory containing one. Supported: package-lock.json (v2/v3),
 pnpm-lock.yaml (v9), yarn.lock (classic and Berry), bun.lock, uv.lock, poetry.lock,
@@ -753,26 +753,41 @@ def _osv_ecosystem(kind: str) -> str:
     return ""
 
 
-def osv_queries(g: Graph) -> dict:
-    """Build an OSV /v1/querybatch payload for every distinct reachable registry package."""
+def osv_queries(g: Graph, *, scoped: bool = False) -> tuple[dict, int]:
+    """Build an OSV /v1/querybatch payload for queryable packages in the lockfile.
+
+    When `scoped` is False (whole-lockfile scan), inspects every package in `g.packages`
+    so monorepo workspaces are included even when the root importer has no dependencies.
+    When `scoped` is True (explicit `--workspace`), walks only packages reachable from
+    `g.direct`. Skips local (`path`) and `git` sources; retains `url` sources so private
+    registry mirrors (Artifactory, GitHub Packages, etc.) are still scanned.
+    """
     eco = _osv_ecosystem(g.kind)
-    reachable: set = set()
-    stack = [d["id"] for d in g.direct if d.get("id") is not None]
-    while stack:
-        pid = stack.pop()
-        if pid in reachable:
-            continue
-        reachable.add(pid)
-        stack.extend(g.packages.get(pid, {}).get("deps", []))
+    if scoped:
+        pids: set = set()
+        stack = [d["id"] for d in g.direct if d.get("id") is not None]
+        while stack:
+            pid = stack.pop()
+            if pid in pids:
+                continue
+            pids.add(pid)
+            stack.extend(g.packages.get(pid, {}).get("deps", []))
+        pkg_iter = (g.packages[pid] for pid in pids if pid in g.packages)
+    else:
+        pkg_iter = g.packages.values()
+
     seen: set[tuple[str, str]] = set()
+    skipped_seen: set[tuple[str, str]] = set()
     queries = []
-    for pid in reachable:
-        pkg = g.packages.get(pid)
-        if not pkg or pkg.get("source", "registry") != "registry":
-            continue
+    for pkg in pkg_iter:
+        src = (pkg.get("source") or "registry").strip()
         name = (pkg.get("name") or "").strip()
         version = (pkg.get("version") or "").strip()
-        if not name or not version:
+        if src == "path":
+            continue
+        if src == "git" or src.startswith("git ") or not name or not version:
+            if name:
+                skipped_seen.add((name, src))
             continue
         if eco == "Go" and version.startswith("v"):
             version = version[1:]
@@ -785,7 +800,7 @@ def osv_queries(g: Graph) -> dict:
             entry["package"]["ecosystem"] = eco
         queries.append(entry)
     queries.sort(key=lambda q: (q["package"]["name"], q["version"]))
-    return {"queries": queries}
+    return {"queries": queries}, len(skipped_seen)
 
 
 def analyze(g: Graph) -> dict:
@@ -851,9 +866,8 @@ def to_markdown(r: dict, path: str) -> str:
            "|---|---|---|---|---|---|---|---|"]
     for x in r["rows"]:
         inst = "?" if x["install_scripts"] is None else str(x["install_scripts"])
-        rtd = str(x["runtime_delta"]) if x["runtime_delta"] != 0 else "0"
         out.append(
-            f"| {x['name']} | {x['role']} | {x['version']} | {x['source']} | {x['closure']} | {x['exclusive']} | {rtd} | {inst} |"
+            f"| {x['name']} | {x['role']} | {x['version']} | {x['source']} | {x['closure']} | {x['exclusive']} | {x['runtime_delta']} | {inst} |"
         )
     if r["notes"]:
         out += ["", "Notes:"] + [f"- {n}" for n in r["notes"]]
@@ -893,11 +907,29 @@ def main(argv=None) -> int:
     ap.add_argument("--workspace", help="workspace/importer path (npm, pnpm, yarn, bun) or project name (uv)")
     ap.add_argument("--go-graph", help="file with `go mod graph` output (Go only)")
     ap.add_argument("--format", choices=("md", "json", "osv"), default="md")
+    ap.add_argument("--osv-chunk", type=int, default=0,
+                    help="with --format osv, emit one compact JSON batch per line of at most N queries (e.g. 1000)")
     a = ap.parse_args(argv)
+    if a.osv_chunk < 0:
+        print("lockweight: --osv-chunk must be a positive integer", file=sys.stderr)
+        return 2
     try:
         g = load(a.path, a.workspace, a.go_graph)
         if a.format == "osv":
-            print(json.dumps(osv_queries(g)))
+            payload, skipped = osv_queries(g, scoped=bool(a.workspace))
+            if skipped:
+                print(f"lockweight: skipped {skipped} git/unversioned package(s) from OSV querybatch", file=sys.stderr)
+            qs = payload["queries"]
+            if a.osv_chunk:
+                for i in range(0, len(qs), a.osv_chunk):
+                    print(json.dumps({"queries": qs[i:i + a.osv_chunk]}))
+            else:
+                if len(qs) > 1000:
+                    print(
+                        f"lockweight: {len(qs)} queries exceed OSV's 1,000-query batch limit; pass --osv-chunk 1000",
+                        file=sys.stderr,
+                    )
+                print(json.dumps(payload))
             return 0
         r = analyze(g)
     except (LockError, OSError, ValueError, KeyError) as e:

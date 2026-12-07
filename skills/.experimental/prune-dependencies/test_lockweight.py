@@ -529,6 +529,51 @@ class CliTests(Base):
             "queries": [{"package": {"name": "github.com/spf13/cobra", "ecosystem": "Go"}, "version": "1.8.0"}]
         })
 
+    def test_osv_format_covers_monorepo_workspaces_mirrors_and_chunking(self):
+        # 1. pnpm monorepo with empty root importer still scans workspace packages
+        pnpm_dir = os.path.join(self.dir, "pnpm-mono")
+        write(pnpm_dir, "pnpm-lock.yaml", """
+            lockfileVersion: '9.0'
+            importers:
+              .: {}
+              packages/api:
+                dependencies:
+                  lodash:
+                    specifier: ^4.17.21
+                    version: 4.17.21
+            packages:
+              lodash@4.17.21:
+                resolution: {integrity: sha512-x==}
+            snapshots:
+              lodash@4.17.21: {}
+        """)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(lockweight.main([pnpm_dir, "--format", "osv"]), 0)
+        self.assertEqual(json.loads(out.getvalue()), {
+            "queries": [{"package": {"name": "lodash", "ecosystem": "npm"}, "version": "4.17.21"}]
+        })
+
+        # 2. Mirrored npm lockfile (non-"registry" URL) + git dep + chunking
+        mirror_dir = os.path.join(self.dir, "mirror")
+        write(mirror_dir, "package-lock.json", {
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"dependencies": {"a": "1", "b": "1", "c": "1", "gitdep": "github:o/g"}},
+                "node_modules/a": {"version": "1.0.0", "resolved": "https://artifactory.corp.example/npm/a/-/a-1.0.0.tgz"},
+                "node_modules/b": {"version": "2.0.0", "resolved": "https://npm.pkg.github.com/download/b/2.0.0/b.tgz"},
+                "node_modules/c": {"version": "3.0.0", "resolved": "https://registry.npmjs.org/c/-/c-3.0.0.tgz"},
+                "node_modules/gitdep": {"version": "0.1.0", "resolved": "git+ssh://git@github.com/o/g.git#abc"},
+            },
+        })
+        m_out, m_err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(m_out), contextlib.redirect_stderr(m_err):
+            self.assertEqual(lockweight.main([mirror_dir, "--format", "osv", "--osv-chunk", "2"]), 0)
+        batches = [json.loads(line)["queries"] for line in m_out.getvalue().strip().splitlines()]
+        self.assertEqual([len(b) for b in batches], [2, 1])
+        self.assertEqual([q["package"]["name"] for b in batches for q in b], ["a", "b", "c"])
+        self.assertIn("skipped 1 git/unversioned", m_err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

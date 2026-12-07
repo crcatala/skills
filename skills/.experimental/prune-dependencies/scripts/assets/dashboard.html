@@ -696,7 +696,7 @@
                 el("span", { class: "pkg", text: g.packageName }),
                 el("span", { class: "badge b-accent", text: `${g.repos.length} repos` }),
                 g.totalExclusivePackages ? el("span", { class: "badge b-ok", text: `-${g.totalExclusivePackages} excl` }) : null,
-                g.totalRuntimeClosureDelta ? el("span", { class: "badge b-ok", text: `${g.totalRuntimeClosureDelta > 0 ? "+" : ""}${g.totalRuntimeClosureDelta} runtime` }) : null,
+                g.totalRuntimeClosureDelta !== undefined ? el("span", { class: "badge " + (g.totalRuntimeClosureDelta > 0 ? "b-warn" : g.totalRuntimeClosureDelta < 0 ? "b-ok" : "b-skip"), text: `${g.totalRuntimeClosureDelta > 0 ? "+" : ""}${g.totalRuntimeClosureDelta} runtime` }) : null,
               ),
               el("div", { class: "repos", text: `${g.ecosystem} · ${g.verdicts.join(" / ")} · ${g.repos.join(", ")}` }),
             ))),

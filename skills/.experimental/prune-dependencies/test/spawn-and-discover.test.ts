@@ -7,7 +7,13 @@ import { describe, test } from "node:test";
 import { discoverRepos } from "../scripts/commands/discover.ts";
 import { runSpawn } from "../scripts/commands/spawn.ts";
 import { loadConfig } from "../scripts/lib/config.ts";
-import { initRun, readEvents, readRepoState, upsertRepoState } from "../scripts/lib/state.ts";
+import {
+  initRun,
+  readCandidateState,
+  readEvents,
+  readRepoState,
+  upsertRepoState,
+} from "../scripts/lib/state.ts";
 import type { CommandRunner } from "../scripts/lib/types.ts";
 
 const CLI_PATH = new URL("../scripts/cli.ts", import.meta.url).pathname;
@@ -256,6 +262,45 @@ printf 'VERDICT: APPROVE\nHEAD_SHA: ${sha2}\nSUMMARY: Verified clean.\n' > "$out
       );
       assert.ok(
         evs.some((e) => e.type === "verifier" && e.phase === "APPROVE" && e.slug === "kleur"),
+      );
+      const finalState = readCandidateState(runDir, "acme/demo", "kleur");
+      assert.equal(finalState?.phase, "verified");
+      assert.equal(finalState?.message, undefined);
+
+      // 6. Launch failure (missing binary) marks verifier unverified and worker failed (never stuck on verifying/working)
+      const missingEnv = { ...process.env, PATH: join(tmp, "empty-bin") };
+      mkdirSync(join(tmp, "empty-bin"), { recursive: true });
+      const missingVerifier = await runSpawn({
+        role: "verifier",
+        worktreeDir: wt,
+        verifyWorktreeDir: vwt,
+        prompt: "verify",
+        spec: { harness: "codex" },
+        runDir,
+        repo: "acme/demo",
+        slug: "missing-v",
+        headSha: sha2,
+        env: missingEnv,
+      });
+      assert.equal(missingVerifier.ok, false);
+      assert.equal(readCandidateState(runDir, "acme/demo", "missing-v")?.phase, "unverified");
+
+      const missingWorker = await runSpawn({
+        role: "worker",
+        worktreeDir: wt,
+        prompt: "work",
+        spec: { harness: "codex" },
+        runDir,
+        repo: "acme/demo",
+        slug: "missing-w",
+        env: missingEnv,
+      });
+      assert.equal(missingWorker.ok, false);
+      assert.equal(readCandidateState(runDir, "acme/demo", "missing-w")?.phase, "failed");
+      assert.ok(
+        readEvents(runDir).some(
+          (e) => e.type === "candidate-phase" && e.phase === "working" && e.slug === "missing-w",
+        ),
       );
     } finally {
       rmSync(tmp, { recursive: true, force: true });

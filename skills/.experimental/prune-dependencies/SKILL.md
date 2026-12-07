@@ -135,16 +135,17 @@ For each non-busy repo (up to `max_parallel_repos` in parallel for fleet runs):
 
    `lockweight.py` reports each direct dependency's `Closure`, `Exclusive`, and
    `Runtime Δ` (change to the published runtime closure) directly—and
-   `--format osv` emits an OSV `/v1/querybatch` JSON body for all registry
-   packages in the lockfile. Record used surface, implicit usage, `git log -S`
-   rationale for unused/unclear deps, framework components, and audit-safe
-   accelerator evidence. Write `inventory.md` under `<runDir>/repos/<repoKey>/`.
+   `--format osv --osv-chunk 1000` emits one ready-to-POST OSV `/v1/querybatch`
+   JSON line per batch across the whole lockfile. Record used surface, implicit
+   usage, `git log -S` rationale for unused/unclear deps, framework components,
+   and audit-safe accelerator evidence. Write `inventory.md` under
+   `<runDir>/repos/<repoKey>/`.
 3. **Triage, research & OSV scan** (`references/classification.md`): set aside
    obvious `keep`/`keep-core` deps, classify candidates with the rubric, research
    ambiguous ones up to `max_candidates`, re-check `inline`/`vendor` ledger
    entries for new advisories, and run OSV `querybatch` per lockfile using
-   `lockweight.py --format osv` (chunking at 1,000 queries if larger; routing
-   upgrade-only advisories to "Out of scope: upgrades").
+   `lockweight.py --format osv --osv-chunk 1000` (routing upgrade-only
+   advisories to "Out of scope: upgrades").
 4. **Emit repo audit state & clean up audit worktree:** emit each repo **as
    soon as its audit finishes** (do not batch all repos until the end, so live
    `monitor` updates incrementally). Write the repo's structured audit JSON

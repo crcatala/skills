@@ -324,20 +324,23 @@ export function parseVerifierOutput(text: string): ParsedVerifierOutput {
       let message = body;
 
       const backtickLoc = body.match(
-        /^`([a-zA-Z0-9_./-]+\.[a-zA-Z0-9_-]+)(?::(\d+)(?:\s*[-–]\s*(\d+))?)?`(?:\s*(?:—|--|-|:)\s+|\s+)(.+)$/,
+        /^`([a-zA-Z0-9_./-]+\.[a-zA-Z0-9_-]+)(?::(\d+)(?:(?:\s*[-–]\s*(\d+))|:\d+)?)?`(?:\s*(?:—|--|-|:)\s*|,\s+|\s+)(.+)$/,
       );
       const plainLoc = backtickLoc
         ? null
         : body.match(
-            /^([a-zA-Z0-9_./-]+\.[a-zA-Z0-9_-]+)(?::(\d+)(?:\s*[-–]\s*(\d+))?)?(?:\s*(?:—|--|-)\s+|:\s+)(.+)$/,
+            /^([a-zA-Z0-9_./-]+\.[a-zA-Z0-9_-]+)(?::(\d+)(?:(?:\s*[-–]\s*(\d+))|:\d+)?)?(?:\s*(?:—|--)\s*|\s+-\s+|:\s+|,\s+|\s+)(.+)$/,
           );
-      const locMatch =
+      const backtickValid =
         backtickLoc &&
         (backtickLoc[2] ||
           backtickLoc[1].includes("/") ||
-          /^`[^`]+`\s*(?:—|--|-|:)\s+/.test(body))
-          ? backtickLoc
-          : plainLoc;
+          /^`[^`]+`\s*(?:—|--|-|:)/.test(body));
+      const plainValid =
+        plainLoc &&
+        (plainLoc[2] ||
+          /^[a-zA-Z0-9_./-]+\.[a-zA-Z0-9_-]+(?:\s*(?:—|--)\s*|\s+-\s+|:\s+)/.test(body));
+      const locMatch = backtickValid ? backtickLoc : plainValid ? plainLoc : null;
 
       if (locMatch) {
         file = locMatch[1];

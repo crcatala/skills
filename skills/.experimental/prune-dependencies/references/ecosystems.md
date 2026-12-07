@@ -293,13 +293,13 @@ When a package name goes into a **URL path**, URL-encode it
 (`@scope/name` → `%40scope%2Fname`). In a **JSON body** (OSV), use the raw
 name: an encoded name there silently returns no advisories.
 
-- **OSV advisories for a whole lockfile** in one request (up to 1,000
+- **OSV advisories for a whole lockfile** in one request per batch (up to 1,000
   queries per call; raw names). For lockfiles supported by `lockweight.py`,
-  generate the payload directly instead of writing a custom parser (chunk at
-  1,000 queries if larger):
-  `python3 -I {baseDir}/scripts/lockweight.py <lockfile> --format osv | curl -s https://api.osv.dev/v1/querybatch -H 'Content-Type: application/json' -d @-`
-  Results come back in query order; follow up with
-  `https://api.osv.dev/v1/vulns/<id>` for the summary and fixed versions.
+  generate batched payloads directly instead of writing a custom parser:
+  `python3 -I {baseDir}/scripts/lockweight.py <lockfile> --format osv --osv-chunk 1000 | while IFS= read -r b; do curl -s https://api.osv.dev/v1/querybatch -H 'Content-Type: application/json' -d "$b"; echo; done`
+  (For lockfiles with ≤1,000 packages, `--format osv` without `--osv-chunk`
+  prints a single JSON payload.) Results come back in query order; follow up
+  with `https://api.osv.dev/v1/vulns/<id>` for the summary and fixed versions.
 - **OSV advisories for one package** (raw name in the body):
   `curl -s https://api.osv.dev/v1/query -d '{"package":{"name":"<raw name>","ecosystem":"<npm|PyPI|RubyGems|Go|crates.io|Packagist|Maven|NuGet>"},"version":"<version>"}'`
 - **deps.dev (licenses, advisories, dependents, linked repository and its
