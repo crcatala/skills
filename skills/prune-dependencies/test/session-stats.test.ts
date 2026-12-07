@@ -335,6 +335,43 @@ describe("prune-dependencies session-stats and usage attribution", () => {
         candidateKey("acme/web-app", "node-fetch"),
       );
 
+      // Shortened hyphenated slug prefix and unique Phase B candidate fallbacks (and ambiguity safety)
+      const longSlugCand = upsertCandidateState(runDir, "acme/monarch-cli", "dev-extra-to-dependency-group", {
+        packageName: "dev extra (pytest, ruff)",
+        phase: "draft-pr-opened",
+      });
+      const shortlistedInSameRepo = upsertCandidateState(runDir, "acme/monarch-cli", "pytest-cov", {
+        packageName: "pytest-cov",
+        phase: "shortlisted",
+      });
+      assert.equal(
+        candidateKeyForWorkerDescription("Worker monarch-cli dev-extra regroup", [
+          cand,
+          longSlugCand,
+          shortlistedInSameRepo,
+        ]),
+        candidateKey("acme/monarch-cli", "dev-extra-to-dependency-group"),
+      );
+      assert.equal(
+        candidateKeyForWorkerDescription("Worker monarch-cli regroup", [
+          cand,
+          longSlugCand,
+          shortlistedInSameRepo,
+        ]),
+        candidateKey("acme/monarch-cli", "dev-extra-to-dependency-group"),
+      );
+      const secondPhaseBCand = upsertCandidateState(runDir, "acme/monarch-cli", "other-pkg", {
+        packageName: "other-pkg",
+        phase: "working",
+      });
+      assert.equal(
+        candidateKeyForWorkerDescription("Worker monarch-cli ambiguous", [
+          longSlugCand,
+          secondPhaseBCand,
+        ]),
+        undefined,
+      );
+
       const directUsage = computeRunUsage(meta, [cand], end);
       assert.ok(directUsage.host?.stats);
       assert.ok(directUsage.nativeWorkers?.[candidateKey("acme/web-app", "node-fetch")]?.stats);

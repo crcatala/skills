@@ -90,6 +90,7 @@ when needed: `npx skills add anomalyco/opentui --skill opentui`.
 | [`security-audit-api`](skills/security-audit-api/SKILL.md) | Audit public API endpoints against a local server |
 | [`anatomy`](skills/anatomy/SKILL.md) | Explain an idea as a detailed, interactive isometric SVG machine (Node 20.10+, Chrome) |
 | [`renovate-update-dependencies`](skills/renovate-update-dependencies/SKILL.md) | Triage, migrate, blindly verify, and safely merge open Renovate PRs across one repo or a fleet, with live TUI/web monitoring and executive reports (Node 22.18+, `git`, `gh`) |
+| [`prune-dependencies`](skills/prune-dependencies/SKILL.md) | Periodic dependency-reduction audit across one repo or a fleet for any stack: inventory, lockfile weight & OSV scan, classify, and open behavior-preserving draft PRs with characterization tests, a guarded blind verifier, live TUI/web monitoring, and offline `report.html` (Node 22.18+, `git`, `gh`, python3 3.11+) |
 
 ## Experimental skills
 

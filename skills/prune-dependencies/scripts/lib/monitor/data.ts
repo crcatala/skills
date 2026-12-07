@@ -29,6 +29,7 @@ import {
   collectPreviouslyDecided,
   collectSuggestedGuardrails,
   computePruneScoreboardCounts,
+  readProofPathFromDir,
   type CandidateViewExtras,
   type CrossRepoOpportunity,
   type FleetLedgerRecheck,
@@ -550,7 +551,10 @@ export function buildRunDetail(
 
   const candidates: MonitorCandidateEntry[] = candItems.map(({ candId, candDir, state }) => {
     const verifier = readContainedVerifier(candDir);
-    const safeState = redactObjectSecrets(state);
+    const inferredProofPath = state.proofPath ? undefined : readProofPathFromDir(candDir);
+    const safeState = redactObjectSecrets(
+      inferredProofPath ? { ...state, proofPath: inferredProofPath } : state,
+    );
     const safeVerifier = verifier ? redactObjectSecrets(verifier) : null;
     const id = candId || candidateKey(state.repo, state.slug);
     return {

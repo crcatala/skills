@@ -644,6 +644,23 @@ describe("prune-dependencies executive reports (report.md & offline report.html)
       );
       assert.match(md2, /\| `dev-tool` \| npm \| acme\/cli-a, acme\/cli-b \| remove \| — \| 0 \|/);
       assert.match(md2, /\| `partial-pkg` \| npm \| acme\/cli-a, acme\/cli-b \| swap \| — \| — \|/);
+
+      // proof/path.txt fallback populates Proof Path in report.md and report.html when state.proofPath is unset
+      const proofDir = candidateProofDir(runDir, "acme/cli-a", "ora");
+      mkdirSync(proofDir, { recursive: true });
+      writeFileSync(join(proofDir, "path.txt"), "removal\n", "utf8");
+      upsertCandidateState(runDir, "acme/cli-a", "ora", {
+        phase: "dry-run-verified",
+        packageName: "ora",
+        verdict: "remove",
+        metricDelta: "tree 10→9",
+      });
+      const res3 = generateReport({ runDir, finalize: false });
+      const md3 = readFileSync(res3.mdPath, "utf8");
+      const embedded3 = readEmbeddedReportData(readFileSync(res3.htmlPath, "utf8"))!;
+      assert.match(md3, /\| acme\/cli-a \| ora \| `remove` \| `removal` \| tree 10→9 \|/);
+      const oraCand = embedded3.detail.candidates.find((c) => c.state.slug === "ora");
+      assert.equal(oraCand?.state.proofPath, "removal");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

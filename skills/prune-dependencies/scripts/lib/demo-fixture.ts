@@ -338,7 +338,7 @@ export function seedDemoState(
     keepRuns: 20,
     runId: historicalRunId,
     now: histStart,
-    skill: { id: "demo3a9f10c2", path: "skills/.experimental/prune-dependencies", files: 34 },
+    skill: { id: "demo3a9f10c2", path: "skills/prune-dependencies", files: 34 },
     agents: {
       worker: {
         harness: "native",
@@ -416,7 +416,7 @@ export function seedDemoState(
     keepRuns: 20,
     runId: activeRunId,
     now: liveStart,
-    skill: { id: "demo3a9f10c2", path: "skills/.experimental/prune-dependencies", files: 34 },
+    skill: { id: "demo3a9f10c2", path: "skills/prune-dependencies", files: 34 },
     agents: {
       worker: {
         harness: "native",
