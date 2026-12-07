@@ -318,6 +318,12 @@ function formatScoreboardLine(counts: PruneScoreboardCounts): string {
   return parts.join(" · ");
 }
 
+function formatDeltaCell(delta: number | undefined): string {
+  if (delta === undefined || !Number.isFinite(delta)) return "—";
+  if (delta > 0) return `+${delta}`;
+  return String(delta);
+}
+
 function renderUsageMarkdown(meta: RunMeta | null, entries: ReportCandidateEntry[]): string[] {
   const rows = usageRows(meta);
   const lines: string[] = ["## Agent Usage", ""];
@@ -325,14 +331,24 @@ function renderUsageMarkdown(meta: RunMeta | null, entries: ReportCandidateEntry
     lines.push("No session stats recorded.", "");
     return lines;
   }
+  const hasReasoning = rows.some((r) => (r.stats?.tokens.reasoning ?? 0) > 0);
   lines.push(
-    "| Agent | Sessions | Responses | Tool calls | Input | Output | Cache read | Cache write | Models | Notes |",
+    hasReasoning
+      ? "| Agent | Sessions | Responses | Tool calls | Input | Output | Reasoning | Cache read | Cache write | Models | Notes |"
+      : "| Agent | Sessions | Responses | Tool calls | Input | Output | Cache read | Cache write | Models | Notes |",
   );
-  lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+  lines.push(
+    hasReasoning
+      ? "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+      : "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+  );
   for (const r of rows) {
     const s = r.stats;
+    const reasoningCol = hasReasoning
+      ? ` ${s?.tokens.reasoning ? formatTokenCount(s.tokens.reasoning) : "—"} |`
+      : "";
     lines.push(
-      `| ${escapeMdCell(r.agent)} | ${r.sessions} | ${s ? s.assistantMessages : "—"} | ${s ? s.toolCalls : "—"} | ${s ? formatTokenCount(s.tokens.input) : "—"} | ${s ? formatTokenCount(s.tokens.output) : "—"} | ${s ? formatTokenCount(s.tokens.cacheRead) : "—"} | ${s ? formatTokenCount(s.tokens.cacheWrite) : "—"} | ${escapeMdCell(s?.models.join(", ") || "—")} | ${escapeMdCell(r.note + costNote(s))} |`,
+      `| ${escapeMdCell(r.agent)} | ${r.sessions} | ${s ? s.assistantMessages : "—"} | ${s ? s.toolCalls : "—"} | ${s ? formatTokenCount(s.tokens.input) : "—"} | ${s ? formatTokenCount(s.tokens.output) : "—"} |${reasoningCol} ${s ? formatTokenCount(s.tokens.cacheRead) : "—"} | ${s ? formatTokenCount(s.tokens.cacheWrite) : "—"} | ${escapeMdCell(s?.models.join(", ") || "—")} | ${escapeMdCell(r.note + costNote(s))} |`,
     );
   }
   lines.push("");
@@ -479,11 +495,13 @@ export function renderReportMarkdown(
   if (crossRepoOpportunities.length > 0) {
     lines.push("## Cross-Repo Duplicate Opportunities");
     lines.push("");
-    lines.push("| Package | Ecosystem | Repos | Verdicts | Combined Exclusive Pkgs |");
-    lines.push("| --- | --- | --- | --- | --- |");
+    lines.push(
+      "| Package | Ecosystem | Repos | Verdicts | Combined Exclusive Pkgs | Combined Runtime Δ |",
+    );
+    lines.push("| --- | --- | --- | --- | --- | --- |");
     for (const dup of crossRepoOpportunities) {
       lines.push(
-        `| \`${escapeMdCell(dup.packageName)}\` | ${escapeMdCell(dup.ecosystem)} | ${escapeMdCell(dup.repos.join(", "))} | ${escapeMdCell(dup.verdicts.join(", "))} | ${dup.totalExclusivePackages > 0 ? `-${dup.totalExclusivePackages}` : "—"} |`,
+        `| \`${escapeMdCell(dup.packageName)}\` | ${escapeMdCell(dup.ecosystem)} | ${escapeMdCell(dup.repos.join(", "))} | ${escapeMdCell(dup.verdicts.join(", "))} | ${dup.totalExclusivePackages > 0 ? `-${dup.totalExclusivePackages}` : "—"} | ${formatDeltaCell(dup.totalRuntimeClosureDelta)} |`,
       );
     }
     lines.push("");
@@ -496,13 +514,13 @@ export function renderReportMarkdown(
     lines.push("None.");
   } else {
     lines.push(
-      "| # | Repo | Package | Role | Verdict | Payoff | Effort | Risk | Confidence | Excl | Status | Why |",
+      "| # | Repo | Package | Role | Verdict | Payoff | Effort | Risk | Confidence | Excl | Runtime Δ | Status | Why |",
     );
-    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     shortlist.forEach((item, idx) => {
       const status = item.candidatePhase ?? "shortlisted";
       lines.push(
-        `| ${idx + 1} | ${escapeMdCell(item.repo)} | ${escapeMdCell(item.packageName)} | ${escapeMdCell(item.role)} | \`${item.verdict}\` | ${item.payoff} | ${item.effort} | ${item.risk} | ${item.confidence} | ${item.exclusivePackages !== undefined ? `-${item.exclusivePackages}` : "—"} | \`${status}\` | ${escapeMdCell(item.reason)} |`,
+        `| ${idx + 1} | ${escapeMdCell(item.repo)} | ${escapeMdCell(item.packageName)} | ${escapeMdCell(item.role)} | \`${item.verdict}\` | ${item.payoff} | ${item.effort} | ${item.risk} | ${item.confidence} | ${item.exclusivePackages !== undefined ? `-${item.exclusivePackages}` : "—"} | ${formatDeltaCell(item.runtimeClosureDelta)} | \`${status}\` | ${escapeMdCell(item.reason)} |`,
       );
     });
   }

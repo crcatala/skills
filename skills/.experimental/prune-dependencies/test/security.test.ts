@@ -85,6 +85,30 @@ describe("prune-dependencies security & verifier parsing", () => {
     const conflict = parseVerifierOutput(`VERDICT: APPROVE\nVERDICT: REJECT\nHEAD_SHA: ${SHA}\n`);
     assert.equal(conflict.verdict, null);
     assert.match(conflict.error ?? "", /conflicting verdicts/);
+
+    const backtickRefs = parseVerifierOutput(
+      [
+        "VERDICT: REQUEST_CHANGES",
+        `HEAD_SHA: ${SHA}`,
+        "SUMMARY: Proof mismatch.",
+        "- `proof/metrics.md:5` and `proof/used-surface.md:8` — Verified 28 lockfile removals.",
+        "- `proof/metrics.md:12` claims `get-tsconfig` was removed.",
+        "- [blocking] `src/spinner.ts:41-55` — Cleanup erases preceding output.",
+        "- `lodash.merge` was checked in prose without a file path.",
+      ].join("\n"),
+    );
+    assert.equal(backtickRefs.verdict, "REQUEST_CHANGES");
+    assert.equal(backtickRefs.findings.length, 3);
+    assert.equal(backtickRefs.findings[0].file, "proof/metrics.md");
+    assert.equal(backtickRefs.findings[0].line, 5);
+    assert.match(backtickRefs.findings[0].message, /^and `proof\/used-surface\.md:8`/);
+    assert.equal(backtickRefs.findings[1].file, "proof/metrics.md");
+    assert.equal(backtickRefs.findings[1].line, 12);
+    assert.match(backtickRefs.findings[1].message, /^claims `get-tsconfig`/);
+    assert.equal(backtickRefs.findings[2].severity, "blocking");
+    assert.equal(backtickRefs.findings[2].file, "src/spinner.ts");
+    assert.equal(backtickRefs.findings[2].line, 41);
+    assert.equal(backtickRefs.findings[2].endLine, 55);
   });
 
   test("redactSecrets scrubs tokens without harming normal prose", () => {

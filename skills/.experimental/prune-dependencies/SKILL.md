@@ -133,17 +133,23 @@ For each non-busy repo (up to `max_parallel_repos` in parallel for fleet runs):
    python3 -I {baseDir}/scripts/lockweight.py <auditWorktree>/<lockfile> [--workspace DIR] > <runDir>/repos/<repoKey>/weight-<lockfile>.md
    ```
 
-   Record used surface, implicit usage, `git log -S` rationale for unused/unclear
-   deps, framework components, and audit-safe accelerator evidence. Write
-   `inventory.md` under `<runDir>/repos/<repoKey>/`.
+   `lockweight.py` reports each direct dependency's `Closure`, `Exclusive`, and
+   `Runtime Δ` (change to the published runtime closure) directly—and
+   `--format osv` emits an OSV `/v1/querybatch` JSON body for all registry
+   packages in the lockfile. Record used surface, implicit usage, `git log -S`
+   rationale for unused/unclear deps, framework components, and audit-safe
+   accelerator evidence. Write `inventory.md` under `<runDir>/repos/<repoKey>/`.
 3. **Triage, research & OSV scan** (`references/classification.md`): set aside
    obvious `keep`/`keep-core` deps, classify candidates with the rubric, research
    ambiguous ones up to `max_candidates`, re-check `inline`/`vendor` ledger
-   entries for new advisories, and run one OSV `querybatch` per lockfile (routing
+   entries for new advisories, and run OSV `querybatch` per lockfile using
+   `lockweight.py --format osv` (chunking at 1,000 queries if larger; routing
    upgrade-only advisories to "Out of scope: upgrades").
-4. **Emit repo audit state & clean up audit worktree:** write the repo's
-   structured audit JSON (`<runDir>/repos/<repoKey>/audit.json` — see
-   `references/report-and-ledger.md` for `{ shortlist, osvUpgrades, ledgerRechecks, previouslyDecided, keptDeps, suggestedGuardrails, stacks, methodNotes }`), then run:
+4. **Emit repo audit state & clean up audit worktree:** emit each repo **as
+   soon as its audit finishes** (do not batch all repos until the end, so live
+   `monitor` updates incrementally). Write the repo's structured audit JSON
+   (`<runDir>/repos/<repoKey>/audit.json` — see `references/report-and-ledger.md`
+   for `{ shortlist, osvUpgrades, ledgerRechecks, previouslyDecided, keptDeps, suggestedGuardrails, stacks, methodNotes }`), then run:
 
    ```bash
    node {baseDir}/scripts/cli.ts emit --run-dir <runDir> --repo <repo> \
@@ -195,8 +201,14 @@ candidates touching the same files or manifest section in one repo):
    run frozen script-free install, capture check-only baseline, produce the
    proof-path commits (characterization / removal / differential) + clean
    reinstall proof in `<runDir>/candidates/<candKey>/proof/` + PR body in
-   `<runDir>/pr/<candKey>.md` (never in `proof/`). Dispatch via native subagent
-   (or in-session for `self`) or `cli.ts spawn --role worker`.
+   `<runDir>/pr/<candKey>.md` (never in `proof/`).
+   - **`native` worker:** always spawn a fresh native subagent per candidate
+     (up to `max_parallel`, titled `Worker <repo> <slug>`) so context stays
+     isolated and usage is attributed; emit `cli.ts emit --phase working` before
+     starting it. Do **not** collapse `native` workers into the orchestrator
+     session—inline host execution is only for `--worker self`.
+   - **`self` worker:** emit `cli.ts emit --phase working`, then execute in-session.
+   - **External CLI worker:** `cli.ts spawn --role worker` (emits `working` automatically).
    If the worker finds the verdict invalid, emit `--phase not-pursued --reason "..."`
    and skip to step 6.
 3. **Record diff scope:**

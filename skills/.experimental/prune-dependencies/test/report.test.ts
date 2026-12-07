@@ -392,4 +392,118 @@ describe("prune-dependencies executive reports (report.md & offline report.html)
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("report surfaces runtimeClosureDelta, omits PENDING on not-pursued, and labels audit-only orchestrator", () => {
+    const dir = mkdtempSync(join(tmpdir(), "prune-report-dogfood-"));
+    const stateRoot = join(dir, "state");
+    try {
+      const { runDir } = initRun({
+        stateRoot,
+        mode: "audit-only",
+        repos: ["acme/cli-a", "acme/cli-b"],
+        configSources: [],
+        agents: {
+          worker: {
+            harness: "native",
+            host: {
+              name: "claude-code",
+              version: "2.1.337",
+              model: "claude-opus-5-5",
+              effort: "medium",
+              modelSource: "session",
+              effortSource: "session",
+            },
+            preflight: "native",
+          },
+          verifier: {
+            harness: "native",
+            host: {
+              name: "claude-code",
+              version: "2.1.337",
+              model: "claude-opus-5-5",
+              effort: "medium",
+              modelSource: "session",
+              effortSource: "session",
+            },
+            preflight: "native",
+          },
+        },
+      });
+
+      const meta = readRunMeta(runDir)!;
+      meta.finishedAt = new Date().toISOString();
+      meta.usage = {
+        computedAt: new Date().toISOString(),
+        host: {
+          name: "claude-code",
+          stats: {
+            source: "claude",
+            sessions: 1,
+            assistantMessages: 10,
+            toolCalls: 12,
+            tokens: {
+              input: 100,
+              output: 5000,
+              cacheRead: 500000,
+              cacheWrite: 10000,
+              reasoning: 2500,
+              total: 517600,
+            },
+            models: ["claude-opus-5-5"],
+          },
+        },
+      };
+      writeFileSync(join(runDir, "run.json"), `${JSON.stringify(meta, null, 2)}\n`, "utf8");
+
+      for (const [repo, excl] of [
+        ["acme/cli-a", 1],
+        ["acme/cli-b", 4],
+      ] as const) {
+        upsertRepoState(runDir, repo, {
+          phase: "audited",
+          directDepsCount: 10,
+          shortlist: [
+            {
+              slug: "ora",
+              packageName: "ora",
+              ecosystem: "npm",
+              role: "runtime",
+              verdict: "inline",
+              payoff: "medium",
+              effort: "low",
+              risk: "low",
+              confidence: "high",
+              exclusivePackages: excl,
+              runtimeClosureDelta: -17,
+              reason: "Spinner only",
+            },
+          ],
+        });
+      }
+      upsertCandidateState(runDir, "acme/cli-a", "ora", {
+        phase: "not-pursued",
+        packageName: "ora",
+        verdict: "inline",
+        reason: "Skipped before verification",
+      });
+
+      const res = generateReport({ runDir, finalize: false });
+      const md = readFileSync(res.mdPath, "utf8");
+      const html = readFileSync(res.htmlPath, "utf8");
+
+      assert.match(md, /orchestrator claude-code \(native\)\/claude-opus-5-5 · medium \(v2\.1\.337\)/);
+      assert.match(md, /\| claude-code \(orchestrator\) \|/);
+      assert.match(md, /\| Reasoning \|/);
+      assert.match(md, /\| Combined Runtime Δ \|/);
+      assert.match(md, /\| -5 \| -34 \|/);
+      assert.match(md, /\| Runtime Δ \|/);
+      assert.match(md, /\| -1 \| -17 \|/);
+      assert.match(md, /\| acme\/cli-a \| ora \| `not-pursued` \| `inline` \| — \| Skipped before verification \|/);
+      assert.ok(!md.includes("| PENDING |"));
+      assert.ok(html.includes("totalRuntimeClosureDelta"));
+      assert.ok(html.includes("runtimeClosureDelta"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

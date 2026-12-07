@@ -58,8 +58,10 @@ project code.
    the repo because dev tools share its packages while still adding many
    packages for users. Note install scripts / compiled extensions, and
    measure installed or bundled size if cheap. `scripts/lockweight.py`
-   computes all of this for the formats below; read a lockfile by hand only
-   for other formats. Lockfile formats to expect:
+   computes `Closure`, `Exclusive`, and per-dependency `Runtime Δ` (change to
+   the published runtime closure) for the formats below, and `--format osv`
+   dumps an OSV `/v1/querybatch` JSON payload for all registry packages; read a
+   lockfile by hand only for other formats. Lockfile formats to expect:
    pnpm v9 (may hold several YAML documents; the project graph is the one
    with `importers` and `snapshots`), npm `package-lock.json` v3 (`packages`
    keyed by `node_modules/...` path), `uv.lock`/`poetry.lock` (TOML),
@@ -292,8 +294,10 @@ When a package name goes into a **URL path**, URL-encode it
 name: an encoded name there silently returns no advisories.
 
 - **OSV advisories for a whole lockfile** in one request (up to 1,000
-  queries per call; raw names):
-  `curl -s https://api.osv.dev/v1/querybatch -d '{"queries":[{"package":{"name":"<raw name>","ecosystem":"<ecosystem>"},"version":"<version>"}, …]}'`
+  queries per call; raw names). For lockfiles supported by `lockweight.py`,
+  generate the payload directly instead of writing a custom parser (chunk at
+  1,000 queries if larger):
+  `python3 -I {baseDir}/scripts/lockweight.py <lockfile> --format osv | curl -s https://api.osv.dev/v1/querybatch -H 'Content-Type: application/json' -d @-`
   Results come back in query order; follow up with
   `https://api.osv.dev/v1/vulns/<id>` for the summary and fixed versions.
 - **OSV advisories for one package** (raw name in the body):

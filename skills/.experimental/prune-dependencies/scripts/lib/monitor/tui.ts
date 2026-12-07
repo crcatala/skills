@@ -197,7 +197,8 @@ export function renderTuiFrame(
     const wVerdict = 14;
     const wRubric = 18;
     const wExcl = 7;
-    const fixed = wRepo + wPkg + wVerdict + wRubric + wExcl + 5 * 2;
+    const wRt = 7;
+    const fixed = wRepo + wPkg + wVerdict + wRubric + wExcl + wRt + 6 * 2;
     const wWhy = Math.max(14, cols - fixed);
 
     lines.push(style(ansi, "1", "Recommended Shortlist"));
@@ -211,12 +212,19 @@ export function renderTuiFrame(
           truncateCell("Verdict", wVerdict),
           truncateCell("Payoff/Eff/Risk", wRubric),
           truncateCell("Excl", wExcl),
+          truncateCell("Rt Δ", wRt),
           truncateCell("Why", wWhy),
         ].join("  "),
       ),
     );
     lines.push(divider);
     for (const item of detail.shortlist.slice(0, 15)) {
+      const rtStr =
+        item.runtimeClosureDelta === undefined
+          ? "—"
+          : item.runtimeClosureDelta > 0
+            ? `+${item.runtimeClosureDelta}`
+            : String(item.runtimeClosureDelta);
       lines.push(
         [
           truncateCell(item.repo, wRepo),
@@ -227,6 +235,7 @@ export function renderTuiFrame(
             item.exclusivePackages !== undefined ? `-${item.exclusivePackages}` : "—",
             wExcl,
           ),
+          truncateCell(rtStr, wRt),
           truncateCell(item.reason, wWhy),
         ].join("  "),
       );

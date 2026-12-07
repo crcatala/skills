@@ -7,7 +7,7 @@ import { describe, test } from "node:test";
 import { discoverRepos } from "../scripts/commands/discover.ts";
 import { runSpawn } from "../scripts/commands/spawn.ts";
 import { loadConfig } from "../scripts/lib/config.ts";
-import { initRun, upsertRepoState } from "../scripts/lib/state.ts";
+import { initRun, readEvents, readRepoState, upsertRepoState } from "../scripts/lib/state.ts";
 import type { CommandRunner } from "../scripts/lib/types.ts";
 
 const CLI_PATH = new URL("../scripts/cli.ts", import.meta.url).pathname;
@@ -250,6 +250,13 @@ printf 'VERDICT: APPROVE\nHEAD_SHA: ${sha2}\nSUMMARY: Verified clean.\n' > "$out
       assert.equal(ok.verifier?.verdict, "APPROVE");
       assert.equal(ok.verifier?.headSha, sha2);
       assert.equal(ok.verifier?.isolation, "guarded");
+      const evs = readEvents(runDir);
+      assert.ok(
+        evs.some((e) => e.type === "candidate-phase" && e.phase === "verifying" && e.slug === "kleur"),
+      );
+      assert.ok(
+        evs.some((e) => e.type === "verifier" && e.phase === "APPROVE" && e.slug === "kleur"),
+      );
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -431,6 +438,52 @@ printf 'VERDICT: APPROVE\nHEAD_SHA: ${sha2}\nSUMMARY: Verified clean.\n' > "$out
       assert.equal(res.repos.length, 200);
       assert.ok(res.warnings?.some((w) => w.includes("200-repo limit")));
       assert.ok(res.warnings?.some((w) => w.includes("gh pr list")));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("discoverRepos preserves audited phase from --from-audit runs", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "prune-disc-from-audit-"));
+    try {
+      const { runDir } = initRun({
+        stateRoot: tmp,
+        mode: "dry-run",
+        repos: ["acme/app"],
+        configSources: [],
+        keepRuns: 10,
+      });
+      upsertRepoState(runDir, "acme/app", {
+        phase: "audited",
+        directDepsCount: 12,
+        shortlist: [],
+      });
+
+      const stubRunner: CommandRunner = async (_cmd, args) => {
+        if (args[0] === "repo" && args[1] === "view") {
+          return {
+            stdout: JSON.stringify({
+              nameWithOwner: "acme/app",
+              defaultBranchRef: { name: "main" },
+              isFork: false,
+              isArchived: false,
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        return { stdout: "[]", stderr: "", exitCode: 0 };
+      };
+
+      await discoverRepos({
+        runDir,
+        repos: ["acme/app"],
+        runner: stubRunner,
+      });
+
+      const state = readRepoState(runDir, "acme/app");
+      assert.equal(state?.phase, "audited");
+      assert.equal(state?.directDepsCount, 12);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

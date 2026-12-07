@@ -11,6 +11,7 @@ import { loadConfig } from "../lib/config.ts";
 import { defaultCommandRunner } from "../lib/exec.ts";
 import { detectRepoFromCwd, repoRootForTarget } from "../lib/git.ts";
 import {
+  formatAgentLabel,
   harnessSpecFromRoleConfig,
   invokeHarness,
   parseHarnessSpec,
@@ -238,6 +239,35 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
   // loosen `policy.ignore_scripts: true`.
   const effectiveIgnoreScripts = cfg.policy.ignore_scripts || (options.ignoreScripts ?? true);
 
+  const prevRecord =
+    options.role === "verifier" && options.runDir && options.repo && options.slug
+      ? readVerifierRecord(options.runDir, options.repo, options.slug)
+      : null;
+  const roundNumber = (prevRecord?.round ?? 0) + 1;
+
+  if (options.runDir && options.repo && options.slug) {
+    const startPhase = options.role === "verifier" ? "verifying" : "working";
+    const startMessage =
+      options.role === "verifier"
+        ? `Running blind verifier round ${roundNumber} (${formatAgentLabel(spec)})`
+        : `Running worker (${formatAgentLabel(spec)})`;
+    upsertCandidateState(options.runDir, options.repo, options.slug, {
+      phase: startPhase,
+      ...(options.role === "verifier" && options.headSha
+        ? { headSha: options.headSha.toLowerCase() }
+        : {}),
+      message: startMessage,
+    });
+    appendEvent(options.runDir, {
+      ts: new Date().toISOString(),
+      type: "candidate-phase",
+      repo: options.repo,
+      slug: candidateSlug(options.slug),
+      phase: startPhase,
+      message: startMessage,
+    });
+  }
+
   const res = await invokeHarness({
     spec,
     prompt: options.prompt,
@@ -304,11 +334,6 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
   }
 
   // Verifier post-processing: tamper check + strict VERDICT/HEAD_SHA parsing.
-  const prevRecord =
-    options.runDir && options.repo && options.slug
-      ? readVerifierRecord(options.runDir, options.repo, options.slug)
-      : null;
-  const roundNumber = (prevRecord?.round ?? 0) + 1;
   const nowIso = new Date().toISOString();
 
   if (tampered) {

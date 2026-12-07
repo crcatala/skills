@@ -94,6 +94,9 @@ class NpmTests(Base):
         by = rows(r)
         self.assertEqual(by["ora"]["closure"], 3)          # chalk, strip-ansi, ansi-regex@6
         self.assertEqual(by["ora"]["exclusive"], 2)        # chalk is shared with vitest and local
+        self.assertEqual(by["ora"]["runtime_delta"], -3)   # drops ora, strip-ansi, ansi-regex@6 from runtime closure
+        self.assertEqual(by["local"]["runtime_delta"], -1) # chalk stays via ora
+        self.assertEqual(by["vitest"]["runtime_delta"], 0) # dev dep does not change runtime closure
         self.assertEqual(by["vitest"]["closure"], 3)       # chalk, esbuild, nested ansi-regex@5; optional peer skipped
         self.assertEqual(by["vitest"]["install_scripts"], 1)
         self.assertEqual(by["local"]["source"], "path")
@@ -497,6 +500,34 @@ class CliTests(Base):
             os.makedirs(empty)
             self.assertEqual(lockweight.main([empty]), 2)
         self.assertIn("no supported lockfile", err.getvalue())
+
+    def test_osv_format_emits_registry_queries_and_strips_go_v_prefix(self):
+        write(self.dir, "package-lock.json", {
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"dependencies": {"ora": "^9", "local": "*"}},
+                "node_modules/ora": {"version": "9.0.0", "resolved": "https://registry.npmjs.org/ora/-/ora-9.0.0.tgz"},
+                "node_modules/local": {"resolved": "packages/local", "link": True},
+                "packages/local": {"name": "local", "version": "0.0.1"},
+            },
+        })
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(lockweight.main([self.dir, "--format", "osv"]), 0)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload, {
+            "queries": [{"package": {"name": "ora", "ecosystem": "npm"}, "version": "9.0.0"}]
+        })
+
+        go_dir = os.path.join(self.dir, "go")
+        mod = write(go_dir, "go.mod", "module example.com/app\ngo 1.24\nrequire github.com/spf13/cobra v1.8.0\n")
+        graph = write(go_dir, "graph.txt", "example.com/app github.com/spf13/cobra@v1.8.0\n")
+        go_out = io.StringIO()
+        with contextlib.redirect_stdout(go_out):
+            self.assertEqual(lockweight.main([mod, "--go-graph", graph, "--format", "osv"]), 0)
+        self.assertEqual(json.loads(go_out.getvalue()), {
+            "queries": [{"package": {"name": "github.com/spf13/cobra", "ecosystem": "Go"}, "version": "1.8.0"}]
+        })
 
 
 if __name__ == "__main__":

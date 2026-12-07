@@ -140,18 +140,19 @@ export function formatAgentLabel(agent: {
   harness?: string;
   model?: string;
   effort?: string;
-  host?: { name?: string };
+  host?: { name?: string; model?: string; effort?: string };
 }): string {
   const harness = agent.harness || "native";
-  const model =
-    agent.model ?? (harness === "native" || harness === "self" ? undefined : "cli default");
+  const isHost = harness === "native" || harness === "self";
+  const model = agent.model ?? (isHost ? agent.host?.model : "cli default");
+  const effort = agent.effort ?? (isHost ? agent.host?.effort : undefined);
   const hostName = agent.host?.name;
   const shown =
-    (harness === "native" || harness === "self") && hostName && hostName !== "unknown"
+    isHost && hostName && hostName !== "unknown"
       ? `${hostName} (${harness})`
       : harness;
   const base = model ? `${shown}/${model}` : shown;
-  return agent.effort ? `${base} · ${agent.effort}` : base;
+  return effort ? `${base} · ${effort}` : base;
 }
 
 export function isSupportedHarness(name: string): name is HarnessName {
