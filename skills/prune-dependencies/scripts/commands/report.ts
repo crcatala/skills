@@ -420,11 +420,14 @@ function decisionMetricsMd(g: DecisionGroup): string[] {
 }
 
 function changeLabel(g: DecisionGroup): string | null {
-  if (g.change === "new") return "new since last audit";
+  const same = g.sameCommit ? ", same commit as last time" : "";
+  if (g.change === "new") return `new since last audit${same}`;
+  if (g.change === "reconsidered") return `kept last time${same}`;
   if (g.change === "still-open") {
     const notes = [
       ...(g.previousVerdict ? [`was ${escapeMdText(g.previousVerdict)}`] : []),
       ...(g.newIn?.length ? [`new in ${escapeMdText(g.newIn.join(", "))}`] : []),
+      ...(g.previousVerdict && g.sameCommit ? ["same commit as last time"] : []),
     ];
     return `still open${notes.length ? ` (${notes.join("; ")})` : ""}`;
   }
@@ -472,6 +475,14 @@ function renderDecideMarkdown(decide: DecideView, meta: RunMeta | null): string[
       // Two trailing spaces: a hard line break, so viewers do not run the lines together.
       lines.push(`- ${head.join(" · ")}  `);
       if (g.summary) lines.push(`  ${escapeMdText(g.summary)}  `);
+      if (g.change === "reconsidered" && g.keptReason) {
+        lines.push(`  Kept last time: ${escapeMdText(g.keptReason)}  `);
+      }
+      if (g.changeReason) lines.push(`  What changed: ${escapeMdText(g.changeReason)}  `);
+      for (const ix of g.interactions ?? []) {
+        const ref = ix.number !== undefined ? `#${ix.number} ${ix.label}` : ix.label;
+        lines.push(`  Interacts with ${escapeMdText(ref)}: ${escapeMdText(ix.note)}  `);
+      }
       lines.push(`  payoff ${g.payoff} · effort ${g.effort} · risk ${g.risk} · confidence ${g.confidence}`);
     }
     lines.push("");
@@ -493,12 +504,20 @@ function renderComparisonMarkdown(comparison: AuditComparison | null): string[] 
           .join("; ")})`;
   lines.push(
     `${against}: ` +
-      `**${comparison.newCount} new**, **${comparison.stillOpenCount} still open**, **${comparison.resolved.length} resolved**.` +
+      `**${comparison.newCount} new**, ` +
+      (comparison.reconsideredCount ? `**${comparison.reconsideredCount} kept last time**, ` : "") +
+      `**${comparison.stillOpenCount} still open**, **${comparison.resolved.length} resolved**.` +
       (comparison.firstAuditRepos.length
         ? ` First audit for ${escapeMdText(comparison.firstAuditRepos.join(", "))}.`
         : ""),
     "",
   );
+  if (comparison.sameCommitRepos.length) {
+    lines.push(
+      `Same commit as last time: ${escapeMdText(comparison.sameCommitRepos.join(", "))}. A verdict that changed there is a change of judgment, not of code.`,
+      "",
+    );
+  }
   if (comparison.resolved.length > 0) {
     lines.push("Resolved since then:", "");
     for (const r of comparison.resolved) {

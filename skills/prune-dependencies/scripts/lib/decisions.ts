@@ -17,8 +17,12 @@ import type {
 
 export type DecisionTier = "quick-win" | "worth-a-look" | "risky";
 
-/** How a shortlist item relates to the previous audit of its repository. */
-export type ChangeTag = "new" | "still-open";
+/**
+ * How a shortlist item relates to the previous audit of its repository:
+ * `new` was not flagged or kept before, `still-open` was flagged before, and
+ * `reconsidered` was explicitly kept last time and is flagged now.
+ */
+export type ChangeTag = "new" | "still-open" | "reconsidered";
 
 export const DECISION_TIERS: ReadonlyArray<{ id: DecisionTier; label: string; hint: string }> = [
   {
@@ -71,6 +75,17 @@ export interface DecisionGroup {
   newIn?: string[];
   /** The verdict the last audit gave, when it differs. */
   previousVerdict?: PruneVerdict;
+  /** Why the last audit kept it, when this audit flags it again (`reconsidered`). */
+  keptReason?: string;
+  /**
+   * Set when the verdict is new, reconsidered or changed although the repo is at
+   * the same commit as last time: the judgment changed, not the code.
+   */
+  sameCommit?: boolean;
+  /** The auditor's explanation of what changed since the last audit (`changeReason`). */
+  changeReason?: string;
+  /** Other shortlist items this one affects, numbered like the gate when they can be picked. */
+  interactions?: Array<{ repo: string; label: string; number?: number; note: string }>;
 }
 
 export interface ResolvedItem {
@@ -96,11 +111,17 @@ export interface AuditComparison {
   firstAuditRepos: string[];
   newCount: number;
   stillOpenCount: number;
+  /** Items the last audit explicitly kept that this audit flags. */
+  reconsideredCount: number;
+  /** Compared repos audited at the same commit both times. */
+  sameCommitRepos: string[];
   resolved: ResolvedItem[];
   /** Change tag per current shortlist `candId`. */
   tags: Record<string, ChangeTag>;
   /** The previous verdict of a still-open item whose verdict changed, per `candId`. */
   previousVerdicts: Record<string, PruneVerdict>;
+  /** Why the last audit kept a `reconsidered` item, per `candId`. */
+  keptReasons: Record<string, string>;
 }
 
 export interface DecideView {
@@ -204,11 +225,20 @@ function weight(g: DecisionGroup): number {
   return Math.max(g.exclusivePackages ?? 0, -(g.runtimeClosureDelta ?? 0));
 }
 
+const CHANGE_RANK: Record<ChangeTag, number> = { "still-open": 2, reconsidered: 1, new: 0 };
+
 export function buildDecideView(
   meta: RunMeta | null,
   shortlist: FleetShortlistItem[],
   comparison: AuditComparison | null,
 ): DecideView {
+  // Interactions name another item in the same repo by slug or package name.
+  const byRef = new Map<string, FleetShortlistItem>();
+  for (const item of shortlist) {
+    byRef.set(`${item.repo}\u0000${item.slug.toLowerCase()}`, item);
+    byRef.set(`${item.repo}\u0000${item.packageName.toLowerCase()}`, item);
+  }
+  const sameCommit = new Set(comparison?.sameCommitRepos ?? []);
   const groups = new Map<string, DecisionGroup & { deltaCount: number; items: number; written: boolean }>();
   let open = 0;
   let picked = 0;
@@ -269,9 +299,24 @@ export function buildDecideView(
     const tag = comparison?.tags[item.candId];
     const previousVerdict = comparison?.previousVerdicts[item.candId];
     if (previousVerdict) g.previousVerdict = previousVerdict;
-    if (tag === "new") g.newIn = [...(g.newIn ?? []), item.repo];
-    if (tag === "still-open") g.change = "still-open";
-    else if (tag === "new" && g.change !== "still-open") g.change = "new";
+    const keptReason = comparison?.keptReasons[item.candId];
+    if (keptReason && !g.keptReason) g.keptReason = keptReason;
+    if (tag === "new" || tag === "reconsidered") g.newIn = [...(g.newIn ?? []), item.repo];
+    if (tag && (!g.change || CHANGE_RANK[tag] > CHANGE_RANK[g.change])) g.change = tag;
+    if (sameCommit.has(item.repo) && (tag === "new" || tag === "reconsidered" || previousVerdict)) g.sameCommit = true;
+    if (!g.changeReason && item.changeReason?.trim()) g.changeReason = firstSentence(item.changeReason, 240);
+    for (const ix of Array.isArray(item.interactions) ? item.interactions : []) {
+      if (!ix || typeof ix.with !== "string" || typeof ix.note !== "string" || !ix.note.trim()) continue;
+      const other = byRef.get(`${item.repo}\u0000${ix.with.trim().toLowerCase()}`);
+      const entry = {
+        repo: item.repo,
+        label: other ? shortlistLabel(other.packageName, other.slug) : ix.with.trim(),
+        ...(other?.number !== undefined ? { number: other.number } : {}),
+        note: firstSentence(ix.note, 200),
+      };
+      const list = (g.interactions ??= []);
+      if (!list.some((x) => x.label === entry.label && x.note === entry.note)) list.push(entry);
+    }
   }
 
   const tiers = DECISION_TIERS.map((t) => ({ ...t, groups: [] as DecisionGroup[] }));
@@ -423,8 +468,10 @@ export function compareWithPreviousAudit(
 
   const comparedRepos: string[] = [];
   const firstAuditRepos: string[] = [];
+  const sameCommitRepos: string[] = [];
   const resolved: ResolvedItem[] = [];
   const prevKeysByRepo = new Map<string, Map<string, ShortlistKey>>();
+  const prevStateByRepo = new Map<string, RepoStateRecord>();
   const runs = new Map<string, { runId: string; startedAt?: string; repos: string[] }>();
   for (const rs of audited) {
     const prev = previous.get(rs.repo.toLowerCase());
@@ -433,6 +480,10 @@ export function compareWithPreviousAudit(
       continue;
     }
     comparedRepos.push(rs.repo);
+    prevStateByRepo.set(rs.repo, prev.state);
+    if (typeof rs.auditHeadSha === "string" && rs.auditHeadSha && rs.auditHeadSha === prev.state.auditHeadSha) {
+      sameCommitRepos.push(rs.repo);
+    }
     const run = runs.get(prev.runId) ?? { runId: prev.runId, ...(prev.startedAt ? { startedAt: prev.startedAt } : {}), repos: [] };
     run.repos.push(rs.repo);
     runs.set(prev.runId, run);
@@ -447,8 +498,10 @@ export function compareWithPreviousAudit(
 
   const tags: Record<string, ChangeTag> = {};
   const previousVerdicts: Record<string, PruneVerdict> = {};
+  const keptReasons: Record<string, string> = {};
   let newCount = 0;
   let stillOpenCount = 0;
+  let reconsideredCount = 0;
   for (const item of shortlist) {
     if (!isActionable(item)) continue;
     const before = prevKeysByRepo.get(item.repo);
@@ -459,8 +512,20 @@ export function compareWithPreviousAudit(
       if (match.verdict !== item.verdict) previousVerdicts[item.candId] = match.verdict;
       stillOpenCount += 1;
     } else {
-      tags[item.candId] = "new";
-      newCount += 1;
+      const key = packageKey(item.ecosystem, item.packageName);
+      const kept = (Array.isArray(prevStateByRepo.get(item.repo)?.keptDeps) ? prevStateByRepo.get(item.repo)!.keptDeps! : []).find(
+        (k) =>
+          k && typeof k.packageName === "string" &&
+          packageKey(typeof k.ecosystem === "string" && k.ecosystem.trim() ? k.ecosystem.trim() : item.ecosystem, k.packageName) === key,
+      );
+      if (kept) {
+        tags[item.candId] = "reconsidered";
+        keptReasons[item.candId] = typeof kept.reason === "string" && kept.reason.trim() ? kept.reason.trim() : kept.verdict;
+        reconsideredCount += 1;
+      } else {
+        tags[item.candId] = "new";
+        newCount += 1;
+      }
     }
   }
 
@@ -472,9 +537,12 @@ export function compareWithPreviousAudit(
     firstAuditRepos: firstAuditRepos.sort(),
     newCount,
     stillOpenCount,
+    reconsideredCount,
+    sameCommitRepos: sameCommitRepos.sort(),
     resolved: resolved.sort((a, b) => a.repo.localeCompare(b.repo) || a.packageName.localeCompare(b.packageName)),
     tags,
     previousVerdicts,
+    keptReasons,
   };
 }
 

@@ -141,6 +141,18 @@ export async function cliEmit(argv: string[]): Promise<void> {
         throw new UsageError(`--audit-json file not found: ${auditJsonPath}`);
       }
       const parsed = JSON.parse(readFileSync(auditJsonPath, "utf8"));
+      const normalizeInteractions = (raw: unknown): Array<{ with: string; note: string }> =>
+        (Array.isArray(raw) ? raw : [])
+          .filter(
+            (x): x is { with: string; note: string } =>
+              !!x &&
+              typeof x === "object" &&
+              typeof (x as { with?: unknown }).with === "string" &&
+              typeof (x as { note?: unknown }).note === "string" &&
+              !!(x as { with: string }).with.trim() &&
+              !!(x as { note: string }).note.trim(),
+          )
+          .map((x) => ({ with: x.with.trim(), note: x.note.trim() }));
       const normalizeShortlist = (raw: unknown[]): AuditCandidateSummary[] => {
         const out: AuditCandidateSummary[] = [];
         for (const entry of raw) {
@@ -183,6 +195,12 @@ export async function cliEmit(argv: string[]): Promise<void> {
             reason: typeof rec.reason === "string" ? rec.reason : "",
             ...(typeof rec.summary === "string" && rec.summary.trim()
               ? { summary: rec.summary.trim() }
+              : {}),
+            ...(typeof rec.changeReason === "string" && rec.changeReason.trim()
+              ? { changeReason: rec.changeReason.trim() }
+              : {}),
+            ...(normalizeInteractions(rec.interactions).length
+              ? { interactions: normalizeInteractions(rec.interactions) }
               : {}),
             ...(typeof rec.exclusivePackages === "number" && Number.isFinite(rec.exclusivePackages)
               ? { exclusivePackages: rec.exclusivePackages }

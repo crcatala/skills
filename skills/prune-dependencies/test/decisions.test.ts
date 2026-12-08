@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, test } from "node:test";
 import { generateReport, readEmbeddedReportData } from "../scripts/commands/report.ts";
 import {
@@ -271,7 +273,7 @@ describe("glossary in the web UI and report.html", () => {
     expect("mode", ["audit-only", "dry-run", "draft-pr"]);
     expect("rating", ["payoff", "effort", "risk", "confidence"]);
     expect("metric", ["excl", "runtime"]);
-    expect("change", ["new", "still-open", "resolved"]);
+    expect("change", ["new", "still-open", "reconsidered", "same-commit", "resolved"]);
     expect("step", ["audit", "pick", "execute", "report"]);
 
     // Every literal data-term the page sets points at a real entry.
@@ -347,5 +349,76 @@ describe("review follow-ups", () => {
       assert.equal(candLabel({ packageName, slug }), shortlistLabel(packageName, slug), packageName);
     }
     assert.equal(candLabel({ slug: "ledger-2026-12-08" }), "Decision ledger");
+  });
+});
+
+describe("audit consistency: kept last time, same commit, change reasons, interactions", () => {
+  test("flags reconsidered items and same-commit repos, and shows why verdicts changed", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "prune-consistency-"));
+    try {
+      const runs = join(tmp, "runs");
+      writeRun(runs, "20261101-090000-aaaaaa", {}, {
+        "acme/a": {
+          auditHeadSha: "1111111",
+          shortlist: [item("ora")],
+          keptDeps: [{ packageName: "kleur", verdict: "keep", reason: "0 deps" }],
+        },
+        "acme/b": { auditHeadSha: "2222222", shortlist: [] },
+      });
+      const current = writeRun(runs, "20261201-090000-cccccc", {}, {
+        "acme/a": {
+          auditHeadSha: "1111111",
+          shortlist: [
+            item("ora", { verdict: "inline", changeReason: "Only two call sites remain after src/ui was deleted" }),
+            item("kleur", { verdict: "replace-native", interactions: [{ with: "ora", note: "Moot for users if ora is bundled" }] }),
+          ],
+        },
+        "acme/b": { auditHeadSha: "3333333", shortlist: [item("debug")] },
+      });
+      const detail = buildRunDetail(current);
+      const c = detail.decide.comparison!;
+      assert.deepEqual(c.sameCommitRepos, ["acme/a"]);
+      assert.equal(c.reconsideredCount, 1);
+      assert.equal(c.newCount, 1);
+      assert.equal(c.stillOpenCount, 1);
+
+      const groups = detail.decide.tiers.flatMap((t) => t.groups);
+      const by = (label: string) => groups.find((g) => g.label === label)!;
+      const kleur = by("kleur");
+      assert.equal(kleur.change, "reconsidered");
+      assert.equal(kleur.keptReason, "0 deps");
+      assert.equal(kleur.sameCommit, true);
+      const oraNumber = detail.shortlist.find((x) => x.packageName === "ora")!.number;
+      assert.deepEqual(kleur.interactions, [{ repo: "acme/a", label: "ora", number: oraNumber, note: "Moot for users if ora is bundled" }]);
+      const ora = by("ora");
+      assert.equal(ora.previousVerdict, "swap");
+      assert.equal(ora.sameCommit, true);
+      assert.equal(ora.changeReason, "Only two call sites remain after src/ui was deleted");
+      // acme/b moved on to a new commit: a new item there is not a change of judgment.
+      assert.equal(by("debug").change, "new");
+      assert.equal(by("debug").sameCommit, undefined);
+
+      const md = readFileSync(generateReport({ runDir: current }).mdPath, "utf8");
+      assert.match(md, /`kleur`\*\* · replace-native · acme\/a .*_kept last time, same commit as last time_/);
+      assert.match(md, /  Kept last time: 0 deps {2}\n/);
+      assert.match(md, new RegExp(`  Interacts with #${oraNumber} ora: Moot for users if ora is bundled {2}\\n`));
+      assert.match(md, /_still open \(was swap; same commit as last time\)_/);
+      assert.match(md, /  What changed: Only two call sites remain after src\/ui was deleted {2}\n/);
+      assert.match(md, /\*\*1 new\*\*, \*\*1 kept last time\*\*, \*\*1 still open\*\*/);
+      assert.match(md, /Same commit as last time: acme\/a\./);
+
+      // The auditor gets the same history from the CLI.
+      const cli = fileURLToPath(new URL("../scripts/cli.ts", import.meta.url));
+      const out = JSON.parse(execFileSync(process.execPath, [cli, "previous-audit", "--run-dir", current, "--repo", "acme/a"], { encoding: "utf8" }));
+      assert.equal(out.found, true);
+      assert.equal(out.runId, "20261101-090000-aaaaaa");
+      assert.equal(out.sameCommit, true);
+      assert.deepEqual(out.shortlist.map((x: { packageName: string }) => x.packageName), ["ora"]);
+      assert.deepEqual(out.keptDeps.map((x: { packageName: string }) => x.packageName), ["kleur"]);
+      const none = JSON.parse(execFileSync(process.execPath, [cli, "previous-audit", "--run-dir", current, "--repo", "acme/new"], { encoding: "utf8" }));
+      assert.equal(none.found, false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

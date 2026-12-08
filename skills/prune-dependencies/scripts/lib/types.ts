@@ -366,6 +366,13 @@ export interface AuditCandidateSummary {
   reason: string;
   /** One plain-English line for the report's Decide section (defaults to the first sentence of `reason`). */
   summary?: string;
+  /**
+   * Why this verdict differs from the repo's previous audit (new evidence or a
+   * changed commit), when it does. See `cli.ts previous-audit`.
+   */
+  changeReason?: string;
+  /** Other shortlist items in the same repo this one affects, by slug or package name. */
+  interactions?: Array<{ with: string; note: string }>;
   exclusivePackages?: number;
   runtimeClosureDelta?: number;
 }
