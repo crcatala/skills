@@ -70,7 +70,7 @@ describe("prune-dependencies live monitor (data, TUI, localhost HTTP+SSE, securi
     try {
       const { activeRunId, activeRunDir } = seedDemoState(dir);
       const runs = listRuns(dir);
-      assert.equal(runs.length, 2);
+      assert.equal(runs.length, 3);
       assert.equal(runs[0].runId, activeRunId);
 
       // Inject malicious ANSI/OSC escape into a candidate message
@@ -146,7 +146,7 @@ describe("prune-dependencies live monitor (data, TUI, localhost HTTP+SSE, securi
       assert.equal(runsRes.status, 200);
       const runsBody = JSON.parse(runsRes.body) as { defaultRunId: string; runs: Array<{ runId: string }> };
       assert.equal(runsBody.defaultRunId, activeRunId);
-      assert.equal(runsBody.runs.length, 2);
+      assert.equal(runsBody.runs.length, 3);
 
       const detailRes = await rawHttpGet(srv.port, `/api/runs/${activeRunId}`);
       assert.equal(detailRes.status, 200);
@@ -283,7 +283,7 @@ describe("prune-dependencies live monitor (data, TUI, localhost HTTP+SSE, securi
       assert.equal(resp.status, 200);
       const data = (await resp.json()) as { defaultRunId: string; runs: unknown[] };
       assert.equal(data.defaultRunId, ready.runId);
-      assert.equal(data.runs.length, 2);
+      assert.equal(data.runs.length, 3);
 
       const detailResp = await fetch(`${ready.baseUrl}/api/runs/${encodeURIComponent(ready.runId)}`);
       assert.equal(detailResp.status, 200);

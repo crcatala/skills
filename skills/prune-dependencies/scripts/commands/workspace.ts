@@ -24,6 +24,15 @@ import {
   upsertCandidateState,
   upsertRepoState,
 } from "../lib/state.ts";
+import type { CandidatePhase } from "../lib/types.ts";
+
+/** Phases a `diff-scope` run moves to `scoped` (a work pass just ended). */
+const SCOPEABLE_PHASES: ReadonlySet<CandidatePhase> = new Set([
+  "preparing",
+  "working",
+  "scoped",
+  "verifying",
+]);
 
 function canonicalDir(dir: string): string {
   try {
@@ -190,6 +199,15 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
           phase: "verifying",
           headSha: res.headSha,
           verifyWorktreeDir: res.worktreeDir,
+          message: undefined,
+        });
+        appendEvent(runDir, {
+          ts: new Date().toISOString(),
+          type: "candidate-phase",
+          repo,
+          slug: candidateSlug(slug),
+          phase: "verifying",
+          message: `Verify worktree ready at ${res.headSha.slice(0, 8)}`,
         });
       }
       console.log(JSON.stringify(res, null, 2));
@@ -239,17 +257,35 @@ export async function cliWorkspace(argv: string[]): Promise<void> {
       });
 
       if (runDir && repo && slug) {
+        const before = readCandidateState(runDir, repo, slug);
+        // Recording the diff scope ends a work pass: mark the candidate `scoped`
+        // unless it already left Phase B's working steps.
+        const enterScoped = Boolean(before && SCOPEABLE_PHASES.has(before.phase));
+        const blocked = scope.forbiddenTouches.length > 0 || scope.lifecycleScriptAdditions.length > 0;
+        const summary = `${scope.statsSummary}${scope.forbiddenTouches.length > 0 ? ` (FORBIDDEN: ${scope.forbiddenTouches.join(", ")})` : ""}${scope.lifecycleScriptAdditions.length > 0 ? ` (${scope.lifecycleScriptAdditions.length} lifecycle script addition(s))` : ""}`;
         upsertCandidateState(runDir, repo, slug, {
           headSha: scope.headSha,
           diffScope: scope,
+          ...(enterScoped ? { phase: "scoped" as const, message: blocked ? `Diff scope needs attention: ${summary}` : undefined } : {}),
         });
         appendEvent(runDir, {
           ts: scope.recordedAt,
           type: "diff-scope",
           repo,
           slug: candidateSlug(slug),
-          message: `${scope.statsSummary}${scope.forbiddenTouches.length > 0 ? ` (FORBIDDEN: ${scope.forbiddenTouches.join(", ")})` : ""}`,
+          message: summary,
+          data: { blocked },
         });
+        if (enterScoped) {
+          appendEvent(runDir, {
+            ts: scope.recordedAt,
+            type: "candidate-phase",
+            repo,
+            slug: candidateSlug(slug),
+            phase: "scoped",
+            message: blocked ? `Diff scope needs attention: ${summary}` : `Diff scope clean: ${scope.statsSummary}`,
+          });
+        }
       }
       console.log(JSON.stringify(scope, null, 2));
       return;

@@ -13,6 +13,8 @@ import {
   candidateSlug,
   isValidCandidatePhase,
   isValidRepoPhase,
+  phaseAfterVerdict,
+  pruneStaleShortlistedCandidates,
   readCandidateState,
   readRunMeta,
   readVerifierRecord,
@@ -45,6 +47,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
       "candidates",
       "osv-alerts",
       "ledger-hits",
+      "progress",
       "slug",
       "phase",
       "package",
@@ -69,11 +72,14 @@ export async function cliEmit(argv: string[]): Promise<void> {
       [
         "Usage:",
         "  Repo audit update:",
-        "    cli.ts emit --run-dir <dir> --repo <o/r> --repo-phase <discovered|auditing|audited|skipped|failed>",
+        "    cli.ts emit --run-dir <dir> --repo <o/r> --repo-phase <phase>",
         "                [--audit-json <audit.json>] [--direct-deps N] [--candidates N]",
-        "                [--osv-alerts N] [--ledger-hits N] [--message <text>]",
+        "                [--osv-alerts N] [--ledger-hits N] [--progress DONE/TOTAL] [--message <text>]",
+        "    Phases: discovered | auditing | inventorying | triaging | researching | scanning | audited | skipped | failed",
         "    Note: --audit-json accepts either a shortlist array or an object:",
         "          { shortlist, osvUpgrades?, ledgerRechecks?, previouslyDecided?, keptDeps?, suggestedGuardrails?, stacks?, methodNotes? }",
+        "          It may be passed on any audit step (a partial shortlist shows up live);",
+        "          on `audited`, shortlisted stubs missing from the final shortlist are dropped.",
         "",
         "  Candidate execution update:",
         "    cli.ts emit --run-dir <dir> --repo <o/r> --slug <slug> --phase <phase>",
@@ -255,6 +261,15 @@ export async function cliEmit(argv: string[]): Promise<void> {
     const osvUpgradeAlerts = getNumberFlag(flags, "osv-alerts") ?? osvUpgrades?.length;
     const ledgerRecheckHits = getNumberFlag(flags, "ledger-hits") ?? ledgerRechecks?.length;
     const reason = getStringFlag(flags, "reason");
+    const progressRaw = getStringFlag(flags, "progress");
+    let researchProgress: { done: number; total: number } | undefined;
+    if (progressRaw !== undefined) {
+      const m = /^(\d+)\s*\/\s*(\d+)$/.exec(progressRaw.trim());
+      if (!m || Number(m[1]) > Number(m[2])) {
+        throw new UsageError(`--progress must be DONE/TOTAL with DONE <= TOTAL (got "${progressRaw}")`);
+      }
+      researchProgress = { done: Number(m[1]), total: Number(m[2]) };
+    }
 
     const updated = upsertRepoState(runDir, repo, {
       phase: repoPhase,
@@ -270,6 +285,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
       ...(suggestedGuardrails ? { suggestedGuardrails } : {}),
       ...(stacks ? { stacks } : {}),
       ...(methodNotes ? { methodNotes } : {}),
+      ...(researchProgress ? { researchProgress } : {}),
       ...(reason && repoPhase === "failed" ? { error: reason } : {}),
     });
 
@@ -286,6 +302,13 @@ export async function cliEmit(argv: string[]): Promise<void> {
           });
         }
       }
+      if (repoPhase === "audited") {
+        pruneStaleShortlistedCandidates(
+          runDir,
+          repo,
+          new Set(shortlist.map((item) => candidateSlug(item.slug || item.packageName))),
+        );
+      }
     }
 
     appendEvent(runDir, {
@@ -294,6 +317,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
       repo,
       phase: repoPhase,
       ...(message ? { message } : {}),
+      ...(researchProgress ? { data: { progress: researchProgress } } : {}),
     });
     console.log(JSON.stringify(updated, null, 2));
     return;
@@ -392,11 +416,13 @@ export async function cliEmit(argv: string[]): Promise<void> {
       ? Array.from(new Set([...(existing?.proofPaths ?? []), ...newProofs]))
       : undefined;
 
-  // When persisting an APPROVE verdict, promote `--phase verifying` (or omitted
-  // phase) to `verified` so state matches external `cli.ts spawn`.
+  // When persisting a verdict with `--phase verifying` (or omitted phase), move
+  // the candidate to the step that follows, as `cli.ts spawn` does: APPROVE →
+  // `verified`, REQUEST_CHANGES → back to `working` for the fix round.
+  const verdictPhase = persistedVerifier ? phaseAfterVerdict(persistedVerifier.verdict) : undefined;
   const effectivePhase =
-    persistedVerifier?.verdict === "APPROVE" && (!phaseRaw || phaseRaw === "verifying")
-      ? "verified"
+    verdictPhase && (!phaseRaw || phaseRaw === "verifying")
+      ? verdictPhase
       : (phaseRaw ?? existing?.phase ?? "working");
 
   const updated = upsertCandidateState(runDir, repo, normSlug, {
@@ -419,16 +445,24 @@ export async function cliEmit(argv: string[]): Promise<void> {
       : {}),
     ...(mergedProofs ? { proofPaths: mergedProofs } : {}),
     ...(getStringFlag(flags, "reason") ? { reason: getStringFlag(flags, "reason") } : {}),
+    // `message` is "what it is doing now": replace it on every phase change.
+    ...(message || effectivePhase !== existing?.phase ? { message } : {}),
   });
 
-  if (!verifierFile || message) {
+  // A verdict-only update already logged a `verifier` event; also log the phase
+  // change it caused so the monitor's step timeline stays complete.
+  const autoMessage =
+    persistedVerifier?.verdict === "REQUEST_CHANGES" && updated.phase === "working"
+      ? `Changes requested in round ${persistedVerifier.round}; back to the worker`
+      : undefined;
+  if (!verifierFile || message || updated.phase !== existing?.phase) {
     appendEvent(runDir, {
       ts: nowIso,
       type: "candidate-phase",
       repo,
       slug: normSlug,
       phase: updated.phase,
-      ...(message ? { message } : {}),
+      ...(message || autoMessage ? { message: message ?? autoMessage } : {}),
     });
   }
 

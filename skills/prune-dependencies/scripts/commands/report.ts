@@ -62,17 +62,18 @@ import {
   repoDirPath,
   repoKey,
 } from "../lib/state.ts";
-import type {
-  AgentUsageRecord,
-  AuditCandidateSummary,
-  CandidateStateRecord,
-  DiscoverResult,
-  KeptDependencyItem,
-  PreviouslyDecidedItem,
-  RepoStateRecord,
-  RunEvent,
-  RunMeta,
-  VerifierRecord,
+import {
+  TERMINAL_CANDIDATE_PHASES,
+  type AgentUsageRecord,
+  type AuditCandidateSummary,
+  type CandidateStateRecord,
+  type DiscoverResult,
+  type KeptDependencyItem,
+  type PreviouslyDecidedItem,
+  type RepoStateRecord,
+  type RunEvent,
+  type RunMeta,
+  type VerifierRecord,
 } from "../lib/types.ts";
 
 export const DASHBOARD_TEMPLATE_PATH = fileURLToPath(
@@ -430,7 +431,7 @@ export function renderReportMarkdown(
   const unverified = entries.filter((e) => e.state.phase === "unverified");
   const failed = entries.filter((e) => e.state.phase === "failed");
   const activePhaseB = entries.filter((e) =>
-    ["queued", "preparing", "working", "verifying", "verified"].includes(e.state.phase),
+    e.state.phase !== "shortlisted" && !TERMINAL_CANDIDATE_PHASES.has(e.state.phase),
   );
 
   if (draftPrs.length > 0 || dryRun.length > 0 || notPursued.length > 0 || unverified.length > 0 || failed.length > 0 || activePhaseB.length > 0) {

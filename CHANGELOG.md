@@ -7,6 +7,13 @@ separately unless they carry `metadata.version` for their own breaking changes.
 ## [Unreleased]
 
 ### Added
+- `prune-dependencies`: the web monitor and `report.html` now have Board, Stage matrix and Waterfall views
+  (gear menu), covering both repository audits (Phase A) and candidates (Phase B), with a "Needs you" list
+  and per-item step detail. Audits record their steps (`emit --repo-phase inventorying | triaging |
+  researching | scanning`, `--progress DONE/TOTAL`), and shortlist items can be emitted as research
+  finishes. `workspace diff-scope` marks a candidate `scoped`, `verify-prepare` logs the verify step, and a
+  persisted `REQUEST_CHANGES` verdict moves the candidate back to `working`. The TUI lists audits in
+  progress, and `monitor --demo` adds a live audit-only run.
 - `prune-dependencies`: promoted from `skills/.experimental/` to `skills/prune-dependencies/`. Periodic,
   stack-agnostic dependency-reduction workflow across one repository or a GitHub owner's fleet (`--audit-only`,
   `--dry-run`, `--mode draft-pr`, and split `--from-audit <runId>` resumption). Bundles a stdlib lockfile weight

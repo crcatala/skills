@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -33,6 +34,7 @@ import {
   type SkillBuild,
   type SpawnRole,
   type VerifierRecord,
+  type VerifierVerdict,
 } from "./types.ts";
 
 const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
@@ -162,6 +164,13 @@ export async function withFileLockAsync<T>(
 
 export function isValidRepoPhase(phase: string): phase is RepoAuditPhase {
   return VALID_REPO_PHASES.has(phase as RepoAuditPhase);
+}
+
+/** The candidate phase a persisted verdict leads to (REJECT stays put until the orchestrator records `not-pursued`). */
+export function phaseAfterVerdict(verdict: VerifierVerdict): "verified" | "working" | undefined {
+  if (verdict === "APPROVE") return "verified";
+  if (verdict === "REQUEST_CHANGES") return "working";
+  return undefined;
 }
 
 export function isValidCandidatePhase(phase: string): phase is CandidatePhase {
@@ -498,6 +507,39 @@ export function upsertCandidateState(
     writeJsonAtomic(p, next);
     return next;
   });
+}
+
+/**
+ * Drop `shortlisted` candidate stubs for `repo` whose slug is not in `keepSlugs`.
+ * Shortlist items can be emitted as research progresses, so the final
+ * `audited` shortlist may no longer contain an earlier item. Only untouched
+ * stubs are removed: anything that reached Phase B keeps its state.
+ */
+export function pruneStaleShortlistedCandidates(
+  runDir: string,
+  repo: string,
+  keepSlugs: ReadonlySet<string>,
+): string[] {
+  const removed: string[] = [];
+  for (const state of listCandidateStates(runDir)) {
+    if (state.repo !== repo || state.phase !== "shortlisted" || keepSlugs.has(state.slug)) continue;
+    const dir = candidateDirPath(runDir, repo, state.slug);
+    const p = join(dir, "state.json");
+    const dropped = withFileLock(`${p}.lock`, () => {
+      const current = readCandidateState(runDir, repo, state.slug);
+      if (!current || current.phase !== "shortlisted") return false;
+      unlinkSync(p);
+      return true;
+    });
+    if (!dropped) continue;
+    removed.push(state.slug);
+    try {
+      if (readdirSync(dir).length === 0) rmdirSync(dir);
+    } catch {
+      // Leave a non-empty or racing directory alone.
+    }
+  }
+  return removed;
 }
 
 export function recordCandidateUsage(

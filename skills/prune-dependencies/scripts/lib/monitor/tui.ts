@@ -2,7 +2,12 @@
  * Zero-dependency ANSI terminal UI renderer for `cli.ts monitor`.
  */
 import { formatRunAgents } from "../run-view.ts";
-import type { CandidatePhase, PruneVerdict } from "../types.ts";
+import {
+  ACTIVE_REPO_AUDIT_PHASES,
+  type CandidatePhase,
+  type PruneVerdict,
+  type RepoAuditPhase,
+} from "../types.ts";
 import {
   buildRunDetail,
   formatElapsed,
@@ -72,6 +77,14 @@ function colorizeVerdict(ansi: boolean, verdict: PruneVerdict | undefined, padde
   }
 }
 
+const AUDIT_STEP_LABEL: Partial<Record<RepoAuditPhase, string>> = {
+  auditing: "preparing",
+  inventorying: "inventory",
+  triaging: "triage",
+  researching: "research",
+  scanning: "OSV scan",
+};
+
 function formatEventTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "--:--:--";
@@ -140,6 +153,27 @@ export function renderTuiFrame(
     ...(agentsLine ? [agentsLine] : []),
     divider,
   ];
+
+  // Repos whose audit is underway, with the audit step each one is on.
+  const auditing = detail.repos.filter((r) => ACTIVE_REPO_AUDIT_PHASES.has(r.state.phase));
+  if (auditing.length > 0) {
+    lines.push(style(ansi, "1", "Auditing"));
+    for (const r of auditing) {
+      const s = r.state;
+      const progress =
+        s.phase === "researching" && s.researchProgress
+          ? ` ${s.researchProgress.done}/${s.researchProgress.total}`
+          : "";
+      const shortlisted = s.shortlist?.length ? ` · ${s.shortlist.length} shortlisted so far` : "";
+      lines.push(
+        truncateCell(
+          `  ${s.repo}  ${AUDIT_STEP_LABEL[s.phase] ?? s.phase}${progress}${shortlisted} · ${formatRelativeTime(s.updatedAt, now)}`,
+          cols,
+        ).trimEnd(),
+      );
+    }
+    lines.push(divider);
+  }
 
   // Phase B Candidates table (or Shortlist table if audit-only / no Phase B candidates)
   const phaseBCandidates = detail.candidates.filter((e) => e.state.phase !== "shortlisted");

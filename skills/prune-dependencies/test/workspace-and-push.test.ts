@@ -11,7 +11,12 @@ import {
   prepareCandidateWorktree,
   prepareVerifyWorktree,
 } from "../scripts/lib/git.ts";
-import { initRun, upsertCandidateState, writeVerifierRecord } from "../scripts/lib/state.ts";
+import {
+  initRun,
+  readCandidateState,
+  upsertCandidateState,
+  writeVerifierRecord,
+} from "../scripts/lib/state.ts";
 import { describeTampering, snapshotVerifierInputs } from "../scripts/lib/verifier-guard.ts";
 
 const CLI_PATH = new URL("../scripts/cli.ts", import.meta.url).pathname;
@@ -155,6 +160,8 @@ describe("prune-dependencies workspace, verifier guard, and push gate", () => {
       const scope = JSON.parse(scopeRes.stdout) as { headSha: string; ledgerOnly: boolean };
       assert.equal(scope.headSha, headSha);
       assert.equal(scope.ledgerOnly, false);
+      // Recording the diff scope ends the work pass: the candidate is now `scoped`.
+      assert.equal(readCandidateState(runDir, "acme/demo", "kleur")?.phase, "scoped");
       rmSync(join(prep.worktreeDir, ".prune-dependencies.json"));
 
       // Mismatched --base-sha is rejected by diff-scope
