@@ -9,11 +9,11 @@ import {
   inspectDiffScope,
   prepareAuditWorktree,
   prepareCandidateWorktree,
-  prepareVerifyWorktree,
 } from "../scripts/lib/git.ts";
 import {
   initRun,
   readCandidateState,
+  readEvents,
   upsertCandidateState,
   writeVerifierRecord,
 } from "../scripts/lib/state.ts";
@@ -182,13 +182,29 @@ describe("prune-dependencies workspace, verifier guard, and push gate", () => {
       assert.notEqual(badBase.status, 0);
       assert.match(badBase.stdout, /does not match prepared baseSha/);
 
-      // 4. Separate detached verify worktree + tamper guard
-      const verify = await prepareVerifyWorktree("acme/demo", {
-        cacheRoot,
-        runId: meta.runId,
-        slug: "kleur",
+      // 4. Separate detached verify worktree (via CLI, which logs the verify step) + tamper guard
+      const verifyCli = runCli([
+        "workspace",
+        "verify-prepare",
+        "--repo",
+        "acme/demo",
+        "--run-id",
+        meta.runId,
+        "--run-dir",
+        runDir,
+        "--slug",
+        "kleur",
+        "--head-sha",
         headSha,
-      });
+        "--cache-root",
+        cacheRoot,
+      ]);
+      assert.equal(verifyCli.status, 0, verifyCli.stdout);
+      const verify = JSON.parse(verifyCli.stdout) as { worktreeDir: string };
+      assert.equal(readCandidateState(runDir, "acme/demo", "kleur")?.phase, "verifying");
+      assert.ok(
+        readEvents(runDir).some((e) => e.type === "candidate-phase" && e.phase === "verifying" && e.slug === "kleur"),
+      );
       const proofDir = join(runDir, "candidates", "acme__demo--kleur", "proof");
       mkdirSync(proofDir, { recursive: true });
       writeFileSync(join(proofDir, "tests.txt"), "20 passed\n");

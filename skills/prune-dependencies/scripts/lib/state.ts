@@ -628,6 +628,8 @@ export function loadAuditCandidates(
   auditMeta: RunMeta;
   repoStates: RepoStateRecord[];
   candidates: Array<{ repo: string; candidate: AuditCandidateSummary }>;
+  /** Repos whose audit never reached `audited`; a partial shortlist from them is not loaded. */
+  unfinishedRepos: string[];
 } {
   if (!SAFE_RUN_ID.test(auditRunId) || auditRunId === "." || auditRunId === "..") {
     throw new Error(`Invalid audit run id: "${auditRunId}"`);
@@ -637,12 +639,18 @@ export function loadAuditCandidates(
   if (!auditMeta) {
     throw new Error(`Audit run "${auditRunId}" not found under ${runsDir(stateRoot)}`);
   }
-  const repoStates = listRepoStates(auditRunDir);
+  // Shortlist items are emitted while research runs, so only a finished audit's
+  // shortlist is final; an interrupted repo's partial one must not reach the gate.
+  const allStates = listRepoStates(auditRunDir);
+  const repoStates = allStates.filter((rs) => rs.phase === "audited");
+  const unfinishedRepos = allStates
+    .filter((rs) => rs.phase !== "audited" && rs.phase !== "repo-busy" && rs.phase !== "skipped")
+    .map((rs) => rs.repo);
   const candidates: Array<{ repo: string; candidate: AuditCandidateSummary }> = [];
   for (const repoState of repoStates) {
     for (const candidate of repoState.shortlist ?? []) {
       candidates.push({ repo: repoState.repo, candidate });
     }
   }
-  return { auditRunDir, auditMeta, repoStates, candidates };
+  return { auditRunDir, auditMeta, repoStates, candidates, unfinishedRepos };
 }

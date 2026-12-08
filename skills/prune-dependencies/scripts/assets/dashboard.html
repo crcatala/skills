@@ -1293,7 +1293,11 @@
         const steps = STEPS.map((meta, i) => {
           const iv = intervals[i];
           let status;
-          if (iv.length) {
+          if (fam.kind === "cand" && meta.id === "publish" && outcome === "dry-run-verified") {
+            // Approved but never pushed: the time after approval is not publishing.
+            iv.length = 0;
+            status = "skipped";
+          } else if (iv.length) {
             status = i === currentIdx && ctx.active ? "running" : "done";
             if (i === lastStep && outcome === "failed") status = "failed";
             if (i === lastStep && outcome === "unverified") status = "held";
@@ -1303,8 +1307,6 @@
             const at = terminalT ?? ctx.t;
             iv.push({ start: at, end: at });
             status = "done";
-          } else if (fam.kind === "cand" && meta.id === "publish" && outcome === "dry-run-verified") {
-            status = "skipped";
           } else if (outcome || i < Math.max(currentIdx, lastStep)) {
             status = i < lastStep || (outcome && fam.success.has(outcome) && lastStep >= 0) ? "skipped" : "notrun";
           } else status = "pending";
@@ -1317,7 +1319,9 @@
         const workStart = steps.reduce((a, st) => (st.start !== null && st.start < a ? st.start : a), Infinity);
         const startT = Number.isFinite(workStart) ? workStart : terminalT ?? firstSeen;
         const endT = outcome && outcome !== "unfinished" ? terminalT ?? (Number.isFinite(updatedT) ? updatedT : ctx.t) : ctx.t;
-        return { steps, startT, endT, firstSeen, terminalT, messages, hasWork: Number.isFinite(workStart) };
+        // When the item entered its current phase: messages before it are stale.
+        const phaseSince = trans.length ? trans[trans.length - 1].t : firstSeen;
+        return { steps, startT, endT, firstSeen, terminalT, messages, phaseSince, hasWork: Number.isFinite(workStart) };
       }
 
       function auditSummary(s) {
@@ -1335,13 +1339,17 @@
         const outcome = fam.terminal.has(s.phase) ? s.phase : !ctx.active ? "unfinished" : null;
         const d = deriveSteps(evs, s, outcome, ctx, fam);
         // Runs recorded before per-step audit events kept the whole audit in `auditing`.
-        if (kind === "audit" && outcome && d.steps[0].intervals.length && d.steps.slice(1).every((st) => !st.intervals.length)) {
-          d.steps[0] = { ...d.steps[0], label: "Audit" };
+        // `--here` audits skip `audit-prepare`, so such runs may have no step at all:
+        // show one finished "Audit" step of unknown length rather than "not run".
+        if (kind === "audit" && outcome && d.steps.slice(1).every((st) => !st.intervals.length)) {
+          if (d.steps[0].intervals.length) d.steps[0] = { ...d.steps[0], label: "Audit" };
+          else if (outcome === "audited") d.steps[0] = { ...d.steps[0], label: "Audit", status: "done" };
         }
         if (Number.isFinite(queuedSince)) d.firstSeen = Math.min(d.firstSeen, queuedSince);
         const outcomeMeta = outcome ? OUTCOMES[kind][outcome] : null;
         const current = outcome ? null : d.steps.find((st) => st.status === "running") || null;
-        const latestMsg = d.messages.length ? d.messages[d.messages.length - 1].text : null;
+        const fresh = d.messages.filter((m) => m.t >= d.phaseSince);
+        const latestMsg = fresh.length ? fresh[fresh.length - 1].text : null;
         const started = d.hasWork || (outcome !== null && fam.success.has(outcome));
         const progress = kind === "audit" && s.phase === "researching" && s.researchProgress ? s.researchProgress : null;
         let message;
@@ -1423,7 +1431,7 @@
           runSteps.push({ id, label, status, start, end: stop, elapsed: start === null ? 0 : Math.max(0, stop - start) });
         };
         if (audits.length) rs("audit", `Audit ${aSpan.done}/${aSpan.total}`, aSpan.start, aSpan.end);
-        if (meta.mode !== "audit-only") rs("execute", cands.length ? `Execute ${cSpan.done}/${cSpan.total}` : "Execute", cSpan.start, cSpan.end);
+        if (meta.mode !== "audit-only" && (cands.length || active)) rs("execute", cands.length ? `Execute ${cSpan.done}/${cSpan.total}` : "Execute", cSpan.start, cSpan.end);
         const lastEnd = Math.max(aSpan.end ?? 0, cSpan.end ?? 0);
         rs("report", "Report", active ? null : lastEnd || ctx.t, active ? null : ctx.t);
         const gate = aSpan.end !== null && cSpan.start !== null && cSpan.start > aSpan.end ? { start: aSpan.end, end: cSpan.start } : null;
@@ -1477,6 +1485,12 @@
       });
       document.addEventListener("click", (e) => {
         if (!e.target.closest(".settings")) toggleMenu(false);
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && $("menu").classList.contains("open")) {
+          toggleMenu(false);
+          $("gear").focus();
+        }
       });
       function writeHash() {
         const p = new URLSearchParams();

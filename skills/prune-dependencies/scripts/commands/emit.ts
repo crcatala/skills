@@ -16,23 +16,29 @@ import {
   phaseAfterVerdict,
   pruneStaleShortlistedCandidates,
   readCandidateState,
+  readRepoState,
   readRunMeta,
   readVerifierRecord,
   upsertCandidateState,
   upsertRepoState,
   writeVerifierRecord,
 } from "../lib/state.ts";
-import type {
-  AuditCandidateSummary,
-  KeptDependencyItem,
-  LedgerRecheckItem,
-  OsvUpgradeAlert,
-  PreviouslyDecidedItem,
-  ProofPath,
-  PruneVerdict,
-  VerifierRecord,
-  VerifierRoundRecord,
+import {
+  ACTIVE_REPO_AUDIT_PHASES,
+  type AuditCandidateSummary,
+  type KeptDependencyItem,
+  type LedgerRecheckItem,
+  type OsvUpgradeAlert,
+  type PreviouslyDecidedItem,
+  type ProofPath,
+  type PruneVerdict,
+  type RepoAuditPhase,
+  type VerifierRecord,
+  type VerifierRoundRecord,
 } from "../lib/types.ts";
+
+/** Repo phases after which no audit step may be emitted in the same run. */
+const CLOSED_REPO_PHASES: ReadonlySet<RepoAuditPhase> = new Set(["audited", "repo-busy", "skipped"]);
 
 export async function cliEmit(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
@@ -112,6 +118,14 @@ export async function cliEmit(argv: string[]): Promise<void> {
   if (repoPhase) {
     if (!isValidRepoPhase(repoPhase)) {
       throw new UsageError(`Invalid --repo-phase "${repoPhase}"`);
+    }
+    // A late audit-step emit (from a second auditor, or a retry) must not reopen
+    // a finished audit or start one on a repo that was set aside.
+    const current = readRepoState(runDir, repo)?.phase;
+    if (current && CLOSED_REPO_PHASES.has(current) && ACTIVE_REPO_AUDIT_PHASES.has(repoPhase)) {
+      throw new UsageError(
+        `Refusing --repo-phase ${repoPhase}: ${repo} is already ${current}. Its audit steps are closed for this run.`,
+      );
     }
     let shortlist: AuditCandidateSummary[] | undefined;
     let osvUpgrades: OsvUpgradeAlert[] | undefined;
@@ -292,7 +306,10 @@ export async function cliEmit(argv: string[]): Promise<void> {
     if (shortlist) {
       for (const item of shortlist) {
         const norm = candidateSlug(item.slug || item.packageName);
-        if (!readCandidateState(runDir, repo, norm)) {
+        const prior = readCandidateState(runDir, repo, norm);
+        // Create the stub, or refresh it from the latest shortlist while it is
+        // still only shortlisted (research may revise an earlier partial entry).
+        if (!prior || prior.phase === "shortlisted") {
           upsertCandidateState(runDir, repo, norm, {
             packageName: item.packageName,
             ecosystem: item.ecosystem,

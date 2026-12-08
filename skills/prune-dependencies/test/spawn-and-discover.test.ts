@@ -266,6 +266,38 @@ printf 'VERDICT: APPROVE\nHEAD_SHA: ${sha2}\nSUMMARY: Verified clean.\n' > "$out
       const finalState = readCandidateState(runDir, "acme/demo", "kleur");
       assert.equal(finalState?.phase, "verified");
       assert.equal(finalState?.message, undefined);
+      assert.ok(evs.some((e) => e.type === "candidate-phase" && e.phase === "verified" && e.slug === "kleur"));
+
+      // 5b. A REQUEST_CHANGES round sends the candidate back to the worker, with a phase event.
+      makeFakeCodex(
+        binDir,
+        `
+out=""
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "-o" ]]; then out="$2"; shift 2; else shift; fi
+done
+printf 'VERDICT: REQUEST_CHANGES\nHEAD_SHA: ${sha2}\nSUMMARY: Timeout error shape differs.\n' > "$out"
+`,
+      );
+      const changes = await runSpawn({
+        role: "verifier",
+        worktreeDir: wt,
+        verifyWorktreeDir: vwt,
+        prompt: "verify",
+        spec: { harness: "codex" },
+        runDir,
+        repo: "acme/demo",
+        slug: "kleur",
+        headSha: sha2,
+        env: baseEnv,
+      });
+      assert.equal(changes.ok, true);
+      assert.equal(changes.verifier?.verdict, "REQUEST_CHANGES");
+      assert.equal(readCandidateState(runDir, "acme/demo", "kleur")?.phase, "working");
+      const lastEv = readEvents(runDir).filter((e) => e.slug === "kleur").at(-1);
+      assert.equal(lastEv?.type, "candidate-phase");
+      assert.equal(lastEv?.phase, "working");
+      assert.match(lastEv?.message ?? "", /Changes requested in round 2/);
 
       // 6. Launch failure (missing binary) marks verifier unverified and worker failed (never stuck on verifying/working)
       const missingEnv = { ...process.env, PATH: join(tmp, "empty-bin") };
