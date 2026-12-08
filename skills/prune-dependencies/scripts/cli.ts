@@ -222,8 +222,10 @@ async function cliInitRun(argv: string[]): Promise<void> {
   let auditCandidates: ReturnType<typeof loadAuditCandidates>["candidates"] | undefined;
   let auditRepoStates: ReturnType<typeof loadAuditCandidates>["repoStates"] | undefined;
   let excludedFromAudit: string[] = [];
+  let unfinishedInAudit: string[] = [];
   if (fromAuditRunId) {
     const loaded = loadAuditCandidates(stateRoot, fromAuditRunId);
+    unfinishedInAudit = loaded.unfinishedRepos;
     const excludeSet = new Set(cfg.scope.exclude_repos.map((r) => r.toLowerCase()));
     const excludedRepos = new Set<string>();
     auditCandidates = loaded.candidates.filter((entry) => {
@@ -382,6 +384,9 @@ async function cliInitRun(argv: string[]): Promise<void> {
           `Loaded ${auditCandidates?.length ?? 0} shortlisted candidate(s) from audit ${fromAuditRunId}` +
             (excludedFromAudit.length > 0
               ? ` (excluded by current config: ${excludedFromAudit.join(", ")})`
+              : "") +
+            (unfinishedInAudit.length > 0
+              ? `. Not loaded, audit unfinished: ${unfinishedInAudit.join(", ")}`
               : ""),
         ]
       : []),
@@ -406,6 +411,7 @@ async function cliInitRun(argv: string[]): Promise<void> {
         monitor: monitorInfo,
         ...(auditCandidates ? { auditCandidates } : {}),
         ...(excludedFromAudit.length > 0 ? { excludedFromAudit } : {}),
+        ...(unfinishedInAudit.length > 0 ? { unfinishedInAudit } : {}),
         meta,
       },
       null,

@@ -24,10 +24,20 @@ export type RubricLevel = "low" | "medium" | "high";
 
 export type ProofPath = "characterization" | "removal" | "differential";
 
+/**
+ * Repo phases in Phase A order. `auditing` is set by `workspace audit-prepare`;
+ * the audit steps after it (`inventorying` → `triaging` → `researching` →
+ * `scanning`) are emitted by the auditing agent as it works, so the monitor can
+ * show where each repo's audit is.
+ */
 export type RepoAuditPhase =
   | "discovered"
   | "repo-busy"
   | "auditing"
+  | "inventorying"
+  | "triaging"
+  | "researching"
+  | "scanning"
   | "audited"
   | "skipped"
   | "failed";
@@ -37,6 +47,7 @@ export type CandidatePhase =
   | "queued"
   | "preparing"
   | "working"
+  | "scoped"
   | "verifying"
   | "verified"
   | "draft-pr-opened"
@@ -49,9 +60,22 @@ export const VALID_REPO_PHASES: ReadonlySet<RepoAuditPhase> = new Set([
   "discovered",
   "repo-busy",
   "auditing",
+  "inventorying",
+  "triaging",
+  "researching",
+  "scanning",
   "audited",
   "skipped",
   "failed",
+]);
+
+/** Repo phases while its audit is underway (worktree ready, not yet `audited`). */
+export const ACTIVE_REPO_AUDIT_PHASES: ReadonlySet<RepoAuditPhase> = new Set([
+  "auditing",
+  "inventorying",
+  "triaging",
+  "researching",
+  "scanning",
 ]);
 
 export const VALID_CANDIDATE_PHASES: ReadonlySet<CandidatePhase> = new Set([
@@ -59,6 +83,7 @@ export const VALID_CANDIDATE_PHASES: ReadonlySet<CandidatePhase> = new Set([
   "queued",
   "preparing",
   "working",
+  "scoped",
   "verifying",
   "verified",
   "draft-pr-opened",
@@ -378,6 +403,8 @@ export interface RepoStateRecord {
   stacks?: string[];
   methodNotes?: string;
   existingPrunePrs?: ExistingPrunePr[];
+  /** Candidates researched so far while `phase === "researching"`. */
+  researchProgress?: { done: number; total: number };
   busyReason?: string;
   error?: string;
   updatedAt: string;

@@ -21,6 +21,9 @@
       --accent: #7448c8; --accent-bg: #ece5f8;
       --teal: #1d7a85; --teal-bg: #e1f1f3;
       --skip: #7a7469; --skip-bg: #ecebe6;
+      --needs: #fbeed9; --now: #c03a2b;
+      --s-a-prepare: #b9b1a2; --s-a-inventory: #8b7cf6; --s-a-triage: #b48ad6; --s-a-research: #6c4fd0; --s-a-osv: #c0567a;
+      --s-c-prepare: #b9b1a2; --s-c-work: #3758d6; --s-c-scope: #2f8f9d; --s-c-verify: #d08a1e; --s-c-publish: #2f7d4f;
       --shadow: 0 1px 0 rgba(35,33,28,.04), 0 1px 3px rgba(35,33,28,.08);
       --shadow-up: 0 8px 24px rgba(35,33,28,.14), 0 1px 3px rgba(35,33,28,.08);
       --sans: "Geist", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -37,6 +40,9 @@
       --accent: #c3a6ff; --accent-bg: rgba(195,166,255,.15);
       --teal: #5bc6d2; --teal-bg: rgba(91,198,210,.14);
       --skip: #9c968b; --skip-bg: rgba(156,150,139,.15);
+      --needs: #2a2218; --now: #f28b7d;
+      --s-a-prepare: #7a7367; --s-a-inventory: #9d90ff; --s-a-triage: #c4a0e6; --s-a-research: #a58cf2; --s-a-osv: #e889a8;
+      --s-c-prepare: #7a7367; --s-c-work: #7088f5; --s-c-scope: #4fb3c1; --s-c-verify: #e8a547; --s-c-publish: #6fcf97;
       --shadow: 0 1px 0 rgba(0,0,0,.2), 0 0 0 1px rgba(255,255,255,.03);
       --shadow-up: 0 12px 30px rgba(0,0,0,.5);
       color-scheme: dark;
@@ -52,6 +58,9 @@
         --accent: #c3a6ff; --accent-bg: rgba(195,166,255,.15);
         --teal: #5bc6d2; --teal-bg: rgba(91,198,210,.14);
         --skip: #9c968b; --skip-bg: rgba(156,150,139,.15);
+        --needs: #2a2218; --now: #f28b7d;
+        --s-a-prepare: #7a7367; --s-a-inventory: #9d90ff; --s-a-triage: #c4a0e6; --s-a-research: #a58cf2; --s-a-osv: #e889a8;
+        --s-c-prepare: #7a7367; --s-c-work: #7088f5; --s-c-scope: #4fb3c1; --s-c-verify: #e8a547; --s-c-publish: #6fcf97;
         --shadow: 0 1px 0 rgba(0,0,0,.2), 0 0 0 1px rgba(255,255,255,.03);
         --shadow-up: 0 12px 30px rgba(0,0,0,.5);
         color-scheme: dark;
@@ -111,13 +120,6 @@
     }
     .pill-btn:hover { color: var(--text); box-shadow: var(--shadow-up); }
     .pill-btn b { color: var(--text); font-weight: 600; }
-    .theme-seg { display: inline-grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 2px; border-radius: 9px; background: var(--col); }
-    .theme-seg button {
-      border: 0; background: transparent; cursor: pointer; padding: 3px 8px;
-      border-radius: 7px; font-size: 11.5px; color: var(--muted);
-    }
-    .theme-seg button.on { background: var(--card); color: var(--text); box-shadow: var(--shadow); font-weight: 500; }
-
     /* Scoreboard & Repo chips */
     .summary-line { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
     .summary-line .big { color: var(--text); font-size: 14px; font-weight: 650; }
@@ -162,21 +164,6 @@
     .b-teal { background: var(--teal-bg); color: var(--teal); }
     .b-skip { background: var(--skip-bg); color: var(--skip); }
 
-    /* Repo progress grid */
-    .repo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
-    .repo-card {
-      background: var(--card-2); border-radius: 11px; padding: 10px 12px;
-      box-shadow: inset 0 0 0 1px var(--line); display: grid; gap: 5px;
-    }
-    .repo-card .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-    .repo-card .nm { font-weight: 600; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .repo-card .meta { color: var(--muted); font-size: 11.5px; display: flex; gap: 8px; flex-wrap: wrap; }
-    .repo-card .inv-link {
-      border: 0; background: var(--col); color: var(--text); font-size: 11px; padding: 2px 7px;
-      border-radius: 6px; cursor: pointer; justify-self: start;
-    }
-    .repo-card .inv-link:hover { background: var(--line-2); }
-
     /* Cross-repo duplicate callout */
     .dup-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
     .dup-card {
@@ -188,25 +175,6 @@
     .dup-card .top { display: flex; align-items: center; gap: 7px; }
     .dup-card .pkg { font-weight: 650; font-size: 13px; }
     .dup-card .repos { font-size: 11.5px; color: var(--muted); }
-
-    /* Phase B execution cards */
-    .filter-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
-    .cand-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 10px; }
-    .cand-card {
-      border: 0; text-align: left; cursor: pointer; background: var(--card-2);
-      border-radius: 12px; padding: 12px 13px; display: grid; gap: 7px;
-      box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow .15s, transform .12s;
-      color: var(--text); align-content: start;
-    }
-    .cand-card:hover { box-shadow: var(--shadow-up); transform: translateY(-1px); }
-    .cand-card .l1 { display: flex; align-items: center; gap: 7px; min-width: 0; }
-    .cand-card .pkg { font-weight: 650; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .cand-card .eco { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
-    .cand-card .l2 { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); flex-wrap: wrap; }
-    .cand-card .delta { font-family: var(--mono); font-size: 11.5px; color: var(--ok); }
-    .cand-card .msg { font-size: 12px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .cand-card .foot { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 7px; margin-top: 2px; }
-    .cand-card .foot .r { margin-left: auto; font-family: var(--mono); }
 
     /* Shortlist table */
     .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
@@ -319,6 +287,240 @@
     .lightbox figcaption { color: #e4e4e7; font-size: 13px; display: flex; justify-content: space-between; gap: 16px; }
     .lightbox .lb-close { border: 0; background: transparent; cursor: pointer; position: fixed; top: 16px; right: 20px; color: #fff; font-size: 13px; font-weight: 600; }
 
+    /* Icons */
+    .ico { display: inline-grid; width: 15px; height: 15px; flex: none; }
+    .ico svg { width: 100%; height: 100%; }
+    .spin svg { animation: spin 1s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } }
+    .ico-done { color: var(--ok); } .ico-running { color: var(--run); } .ico-failed { color: var(--fail); } .ico-held { color: var(--warn); } .ico-waiting { color: var(--accent); }
+    .ico-pending, .ico-skipped, .ico-notrun, .ico-queued, .ico-stalled { color: var(--faint); }
+
+    /* Run flow (header) */
+    .runflow { display: flex; align-items: center; gap: 6px; margin-left: 6px; flex-wrap: wrap; }
+    .rf { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 999px; background: var(--card); box-shadow: var(--shadow); font-weight: 500; font-size: 12px; white-space: nowrap; }
+    .rf .t { color: var(--muted); font-family: var(--mono); font-size: 11px; font-variant-numeric: tabular-nums; }
+    .rf.pending { background: transparent; box-shadow: inset 0 0 0 1px var(--line-2); color: var(--faint); }
+    .rf.running { box-shadow: inset 0 0 0 1.5px var(--run); }
+    .rf-sep { width: 14px; height: 1.5px; background: var(--line-2); }
+
+    /* View & theme menu */
+    .settings { position: relative; }
+    .gear { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 10px 0 8px; border-radius: 9px; background: var(--card); box-shadow: var(--shadow); font-size: 12px; font-weight: 500; }
+    .gear:hover, .gear[aria-expanded="true"] { box-shadow: var(--shadow-up); }
+    .gear:focus-visible { outline: 2px solid var(--run); outline-offset: 2px; }
+    .gear .ico { width: 16px; height: 16px; color: var(--muted); }
+    .gear .chev { width: 12px; height: 12px; transform: rotate(90deg); color: var(--faint); }
+    .menu { position: absolute; right: 0; top: calc(100% + 8px); width: 284px; background: var(--card); border-radius: 14px; box-shadow: 0 18px 50px rgba(0,0,0,.2), 0 0 0 1px var(--line); padding: 8px; display: none; z-index: 40; }
+    .menu.open { display: grid; gap: 4px; animation: drop .14s ease; }
+    @keyframes drop { from { opacity: 0; transform: translateY(-4px); } }
+    .menu h4 { margin: 6px 8px 4px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); font-weight: 600; }
+    .menu .opt { all: unset; cursor: pointer; display: grid; grid-template-columns: 34px 1fr 14px; gap: 10px; align-items: center; padding: 7px 8px; border-radius: 9px; }
+    .menu .opt:hover, .menu .opt:focus-visible { background: var(--col); }
+    .menu .opt .thumb { width: 34px; height: 26px; border-radius: 6px; background: var(--card-2); box-shadow: inset 0 0 0 1px var(--line); display: grid; place-items: center; color: var(--muted); }
+    .menu .opt .thumb svg { width: 22px; height: 16px; }
+    .menu .opt b { font-weight: 600; display: block; font-size: 12.5px; }
+    .menu .opt span { color: var(--muted); font-size: 11.5px; }
+    .menu .opt .check { color: var(--text); opacity: 0; }
+    .menu .opt.on .check { opacity: 1; }
+    .menu .opt.on .thumb { box-shadow: inset 0 0 0 1.5px var(--text); color: var(--text); }
+    .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+    .seg3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 3px; border-radius: 10px; background: var(--col); margin: 0 4px 4px; }
+    .seg3 button { all: unset; cursor: pointer; display: inline-flex; gap: 6px; justify-content: center; align-items: center; height: 28px; border-radius: 8px; font-size: 12px; color: var(--muted); }
+    .seg3 button:focus-visible { outline: 2px solid var(--run); }
+    .seg3 button.on { background: var(--card); color: var(--text); box-shadow: var(--shadow); font-weight: 500; }
+    .seg3 button .ico { width: 14px; height: 14px; }
+
+    /* Progress views (board, stage matrix, waterfall) */
+    #view:empty { display: none; }
+    .view-enter { animation: viewin .22s ease; }
+    @keyframes viewin { from { opacity: 0; transform: translateY(4px); } }
+    .empty-state { padding: 60px 20px; text-align: center; color: var(--muted); }
+    .empty-state b { display: block; color: var(--text); font-size: 15px; margin-bottom: 6px; }
+    .outc { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
+    .oc-ok { background: var(--ok-bg); color: var(--ok); } .oc-ready { background: var(--accent-bg); color: var(--accent); } .oc-held { background: var(--warn-bg); color: var(--warn); }
+    .oc-fail { background: var(--fail-bg); color: var(--fail); } .oc-skip { background: var(--skip-bg); color: var(--skip); } .oc-run { background: var(--run-bg); color: var(--run); } .oc-queued { background: var(--col); color: var(--faint); }
+    .kind { flex: none; font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px; text-transform: uppercase; letter-spacing: .04em; background: var(--col); color: var(--muted); }
+    .kind.audit { background: color-mix(in srgb, var(--s-a-research) 16%, transparent); color: var(--s-a-research); }
+    .sec-h { display: flex; align-items: baseline; gap: 8px; margin: 4px 2px 10px; }
+    .sec-h h2 { margin: 0; font-size: 13px; font-weight: 600; }
+    .sec-h .c { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+    .sec-h .r { margin-left: auto; color: var(--faint); font-size: 12px; }
+    .need-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; margin-bottom: 20px; }
+    .need-empty { color: var(--faint); font-size: 12px; padding: 16px; border: 1.5px dashed var(--line-2); border-radius: 10px; }
+
+    .card { all: unset; box-sizing: border-box; cursor: pointer; display: grid; gap: 7px; padding: 10px 11px; border-radius: 10px; background: var(--card); box-shadow: var(--shadow); height: 124px; align-content: start; position: relative; transition: box-shadow .15s; will-change: transform; }
+    .card:hover { box-shadow: var(--shadow-up); }
+    .card:focus-visible { outline: 2px solid var(--run); outline-offset: 2px; }
+    .card .l1 { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+    .card .dep { font-weight: 600; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .card .ver { font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
+    .card .l2 { display: flex; gap: 6px; align-items: center; color: var(--faint); font-size: 11.5px; min-width: 0; }
+    .card .l2 .repo { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .card .msg { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; margin-top: auto; }
+    .steps i { height: 4px; border-radius: 2px; background: var(--line); position: relative; overflow: hidden; }
+    .steps i.done { background: var(--ok); } .steps i.failed { background: var(--fail); } .steps i.held { background: var(--warn); } .steps i.waiting { background: var(--accent); }
+    .steps i.skipped { background: repeating-linear-gradient(90deg, var(--line-2) 0 2px, transparent 2px 4px); }
+    .steps i.notrun { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
+    .steps i.running { background: var(--run); animation: breathe 1.6s ease-in-out infinite; }
+    @keyframes breathe { 50% { opacity: .45; } }
+    .card .foot { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); }
+    .card .foot .t { margin-left: auto; font-family: var(--mono); font-size: 11px; font-variant-numeric: tabular-nums; }
+    .card .foot .ico { width: 13px; height: 13px; }
+    .card.is-queued { background: var(--card-2); box-shadow: inset 0 0 0 1px var(--line); height: 64px; }
+    .card.mini { height: 40px; align-content: center; grid-template-columns: 15px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 0 10px; }
+    .card.mini .dep { font-size: 12.5px; }
+    .card.need { height: auto; min-height: 112px; }
+    .card.need .why { font-size: 12px; color: var(--text); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .card.need .cta { font-size: 11.5px; font-weight: 600; }
+    .card.need.held .cta { color: var(--warn); } .card.need.fail .cta { color: var(--fail); } .card.need.ready .cta { color: var(--accent); } .card.need.skip .cta { color: var(--muted); }
+    .card.flash { animation: flash 1.1s ease; }
+    @keyframes flash { 0% { box-shadow: 0 0 0 3px var(--run), var(--shadow-up); } 100% { box-shadow: var(--shadow); } }
+
+    .board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(200px, 1fr); gap: 10px; overflow-x: auto; align-items: start; padding-bottom: 4px; }
+    .board.finished { grid-auto-columns: minmax(240px, 460px); }
+    .col { background: var(--col); border-radius: 14px; padding: 8px; min-height: 240px; display: grid; gap: 8px; align-content: start; }
+    .col.needs { background: var(--needs); }
+    .col-h { display: flex; align-items: center; gap: 8px; padding: 4px 6px 2px; font-size: 12px; font-weight: 600; }
+    .col-h .c { color: var(--muted); font-weight: 500; font-family: var(--mono); font-size: 11px; background: var(--card); border-radius: 999px; padding: 1px 7px; }
+    .col-h .tm { margin-left: auto; color: var(--faint); font-family: var(--mono); font-size: 10.5px; font-weight: 400; }
+    .col-h .dot { width: 8px; height: 8px; border-radius: 50%; }
+    .col-body { display: grid; gap: 8px; }
+    .col-body h4 { margin: 6px 4px 0; font-size: 11px; color: var(--muted); font-weight: 500; }
+    .col-empty { color: var(--faint); font-size: 12px; text-align: center; padding: 18px 8px; border: 1.5px dashed var(--line-2); border-radius: 10px; }
+
+    .mx-wrap { overflow-x: auto; padding: 0; margin-bottom: 18px; }
+    .matrix { --stage-w: 92px; min-width: 980px; }
+    .m-row { display: grid; grid-template-columns: minmax(250px, 1.4fr) repeat(5, var(--stage-w)) 104px 112px; align-items: center; height: 48px; border-bottom: 1px solid var(--line); padding: 0 14px; }
+    .m-row:last-child { border-bottom: 0; }
+    .m-head { height: 36px; color: var(--faint); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+    .m-head > div { text-align: center; } .m-head > div:first-child, .m-head > div:nth-last-child(2) { text-align: left; } .m-head > div:last-child { text-align: right; }
+    .m-repo { height: 34px; background: var(--card-2); font-weight: 600; font-size: 12px; }
+    .m-repo .r { display: flex; gap: 10px; align-items: center; grid-column: 1 / -1; }
+    .m-repo .r span { color: var(--muted); font-weight: 400; font-family: var(--mono); font-size: 11px; }
+    .m-repo .r .mini { width: 80px; height: 4px; border-radius: 4px; background: var(--line); overflow: hidden; }
+    .m-repo .r .mini i { display: block; height: 100%; background: var(--ok); transition: width .5s; }
+    .m-item { cursor: pointer; transition: background .12s; }
+    .m-item:hover { background: var(--card-2); }
+    .m-item:focus-visible { outline: 2px solid var(--run); outline-offset: -2px; }
+    .m-item.queued .pr-cell { opacity: .6; }
+    .pr-cell { display: grid; grid-template-columns: 16px 1fr; gap: 0 10px; align-items: center; min-width: 0; padding-right: 12px; }
+    .pr-cell .ico { grid-row: span 2; }
+    .pr-l1 { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+    .pr-l1 b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pr-l1 .ver { color: var(--muted); font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+    .pr-l2 { display: flex; gap: 6px; align-items: center; color: var(--faint); font-size: 11.5px; min-width: 0; }
+    .pr-l2 .msg { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+    .st { position: relative; height: 100%; display: grid; place-items: center; }
+    .st::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 2px; margin-top: -1px; background: var(--line); }
+    .st.first::before { left: 50%; } .st.last::before { right: 50%; }
+    .st.c-done::before, .st.c-running::before { background: color-mix(in srgb, var(--ok) 40%, var(--line)); }
+    .st.c-skipped::before, .st.c-notrun::before { background: repeating-linear-gradient(90deg, var(--line-2) 0 4px, transparent 4px 7px); }
+    .pip { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 4px; height: 24px; min-width: 64px; justify-content: center; padding: 0 7px; border-radius: 999px; font-size: 11.5px; font-weight: 500; font-family: var(--mono); font-variant-numeric: tabular-nums; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); overflow: hidden; }
+    .pip .ico { width: 13px; height: 13px; }
+    .c-done .pip { background: var(--ok-bg); box-shadow: none; color: var(--ok); }
+    .c-running .pip { background: var(--run-bg); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--run) 45%, transparent); color: var(--run); }
+    .c-failed .pip { background: var(--fail-bg); color: var(--fail); box-shadow: none; }
+    .c-held .pip { background: var(--warn-bg); color: var(--warn); box-shadow: none; }
+    .c-stalled .pip { background: var(--col); color: var(--muted); box-shadow: none; }
+    .c-skipped .pip, .c-notrun .pip { min-width: 0; width: 20px; height: 20px; padding: 0; box-shadow: inset 0 0 0 1px var(--line-2); background: var(--card); }
+    .c-notrun .pip { box-shadow: none; background: transparent; }
+    .c-pending .pip { min-width: 0; width: 10px; height: 10px; padding: 0; background: var(--card); box-shadow: inset 0 0 0 2px var(--line-2); }
+    .c-pending .pip > * { display: none; }
+    .hot .pip { box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 55%, transparent); }
+    .tot { display: grid; gap: 4px; justify-items: end; font-family: var(--mono); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+    .tot .tb { width: 92px; height: 4px; border-radius: 4px; background: var(--col); overflow: hidden; display: flex; justify-content: flex-end; }
+    .tot .tb i { display: block; height: 100%; background: var(--muted); opacity: .5; border-radius: 4px; transition: width .45s; }
+    .mx-legend { display: flex; gap: 14px; margin: -8px 4px 0; font-size: 11.5px; color: var(--faint); flex-wrap: wrap; }
+    .mx-legend span { display: inline-flex; gap: 6px; align-items: center; }
+    .mx-legend i { width: 14px; height: 10px; border-radius: 999px; display: inline-block; }
+
+    .twoup { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 14px; margin-bottom: 14px; }
+    @media (max-width: 1000px) { .twoup { grid-template-columns: 1fr; } }
+    .att-list { display: grid; }
+    .att-row { all: unset; box-sizing: border-box; cursor: pointer; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto 14px; gap: 10px; align-items: center; padding: 9px 4px; border-top: 1px solid var(--line); }
+    .att-row:first-child { border-top: 0; }
+    .att-row:hover .t { text-decoration: underline; text-underline-offset: 3px; }
+    .att-row:focus-visible { outline: 2px solid var(--run); }
+    .att-row .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .att-row .t span { color: var(--muted); font-weight: 400; margin-left: 6px; font-size: 12px; }
+    .att-row .chev { color: var(--faint); }
+    .att-row .k { font-size: 11.5px; }
+    .pt-fam + .pt-fam { margin-top: 14px; }
+    .pt-fam h4 { margin: 0 0 6px; font-size: 11px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+    .pt-bar { display: flex; height: 22px; border-radius: 6px; overflow: hidden; gap: 2px; background: var(--col); }
+    .pt-bar i { display: block; min-width: 0; transition: flex-grow .5s; }
+    .pt-rows { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 14px; margin-top: 10px; }
+    .pt-row { display: grid; grid-template-columns: 9px 1fr auto; gap: 7px; align-items: center; font-size: 12px; }
+    .pt-row i { width: 9px; height: 9px; border-radius: 3px; }
+    .pt-row .n { font-family: var(--mono); color: var(--muted); font-size: 11px; }
+    .hot-list { margin-top: 12px; display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+    .hot-list b { color: var(--text); font-weight: 500; }
+    .hot-list .bar { display: inline-block; height: 6px; border-radius: 3px; vertical-align: middle; margin-right: 6px; }
+    .wf { overflow: hidden; padding: 0; }
+    .wf-tools { display: flex; gap: 14px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+    .wf-tools .legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); }
+    .wf-tools .legend span { display: inline-flex; gap: 5px; align-items: center; }
+    .wf-tools .legend i { width: 10px; height: 10px; border-radius: 3px; }
+    .wf-tools .legend .q { background: repeating-linear-gradient(135deg, var(--line-2) 0 2px, transparent 2px 4px); box-shadow: inset 0 0 0 1px var(--line-2); }
+    .wf-tools .legend .sep { width: 1px; height: 12px; background: var(--line-2); }
+    .zoom { margin-left: auto; display: inline-grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 3px; border-radius: 9px; background: var(--col); }
+    .zoom button { all: unset; cursor: pointer; padding: 3px 10px; font-size: 12px; color: var(--muted); border-radius: 7px; }
+    .zoom button.on { background: var(--card); color: var(--text); box-shadow: var(--shadow); font-weight: 500; }
+    .wf-scroll { overflow-x: auto; }
+    .wf-inner { --label-w: 300px; min-width: 980px; position: relative; }
+    .axis, .lane { display: grid; grid-template-columns: var(--label-w) 1fr; }
+    .axis { height: 30px; border-bottom: 1px solid var(--line); }
+    .axis .lab { padding: 8px 14px; color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .07em; font-weight: 600; }
+    .axis .ticks { position: relative; }
+    .tick { position: absolute; top: 0; bottom: 0; font-family: var(--mono); font-size: 10.5px; color: var(--faint); padding: 8px 0 0 4px; border-left: 1px solid var(--line); white-space: nowrap; }
+    .track { position: relative; height: 100%; }
+    .gridlines { position: absolute; inset: 0 0 0 var(--label-w); pointer-events: none; z-index: 0; }
+    .gridlines i { position: absolute; top: 0; bottom: 0; border-left: 1px dashed var(--line); }
+    .nowline { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1.5px solid var(--now); z-index: 4; pointer-events: none; transition: left .45s linear; }
+    .nowline::before { content: attr(data-t); position: absolute; top: 6px; left: 4px; font: 600 10px var(--mono); color: var(--card); background: var(--now); padding: 1px 5px; border-radius: 999px; white-space: nowrap; }
+    .lane { min-height: 36px; border-bottom: 1px solid var(--line); position: relative; z-index: 1; }
+    .lane:last-child { border-bottom: 0; }
+    .lane.repo { background: var(--card-2); min-height: 32px; cursor: pointer; }
+    .lane.repo .lab { font-weight: 600; display: flex; gap: 8px; align-items: center; font-size: 12px; }
+    .lane.repo .lab .chev { color: var(--faint); transition: transform .15s; transform: rotate(90deg); width: 13px; height: 13px; }
+    .lane.repo.collapsed .lab .chev { transform: none; }
+    .lane.repo .lab .n { color: var(--muted); font-weight: 400; font-family: var(--mono); font-size: 11px; }
+    .lab { padding: 0 14px; display: flex; align-items: center; min-width: 0; border-right: 1px solid var(--line); }
+    .lane.item { cursor: pointer; }
+    .lane.item:hover { background: var(--card-2); }
+    .lane.item:focus-visible { outline: 2px solid var(--run); outline-offset: -2px; }
+    .lane.item .lab { gap: 8px; padding-left: 26px; }
+    .lane.item.solo .lab { padding-left: 14px; }
+    .lab-main { min-width: 0; display: flex; gap: 8px; align-items: baseline; flex: 1; }
+    .lab-main b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .lab-main .v { font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
+    .lab-main .kind { margin-left: auto; align-self: center; }
+    .bar-wrap { position: absolute; top: 10px; height: 16px; display: flex; align-items: center; transition: left .45s linear, width .45s linear; }
+    .queue { position: absolute; top: 16px; height: 4px; border-radius: 2px; background: repeating-linear-gradient(135deg, var(--line-2) 0 3px, transparent 3px 6px); }
+    .segs { position: relative; height: 100%; width: 100%; border-radius: 5px; overflow: hidden; background: color-mix(in srgb, var(--line) 50%, transparent); }
+    .seg { position: absolute; top: 0; bottom: 0; min-width: 2px; }
+    .seg.running { animation: breathe 1.6s ease-in-out infinite; }
+    .seg.failed { background: var(--fail) !important; }
+    .seg.held { background: repeating-linear-gradient(135deg, var(--warn) 0 4px, color-mix(in srgb, var(--warn) 55%, transparent) 4px 8px) !important; }
+    .seg.gate { background: repeating-linear-gradient(135deg, var(--line-2) 0 3px, transparent 3px 6px) !important; }
+    .bar-end { position: absolute; left: 100%; margin-left: 6px; display: flex; align-items: center; gap: 5px; white-space: nowrap; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+    .bar-end .ico { width: 13px; height: 13px; }
+    .bar-end .oc { font-family: var(--sans); font-weight: 600; font-size: 11px; }
+    .oc-t-ok { color: var(--ok); } .oc-t-ready { color: var(--accent); } .oc-t-held { color: var(--warn); } .oc-t-fail { color: var(--fail); } .oc-t-skip { color: var(--faint); }
+    .lane.root .lab { font-weight: 600; }
+    .tip { position: fixed; z-index: 60; pointer-events: none; background: var(--text); color: var(--bg); border-radius: 10px; padding: 8px 11px; font-size: 12px; max-width: 320px; box-shadow: 0 10px 30px rgba(0,0,0,.25); opacity: 0; transition: opacity .1s; }
+    .tip.on { opacity: 1; }
+    .tip b { display: block; margin-bottom: 2px; }
+    .tip .m { font-family: var(--mono); font-size: 11px; opacity: .7; }
+    .tip ul { margin: 6px 0 0; padding-left: 14px; opacity: .85; }
+
+    /* Step summary inside detail sheets */
+    .step-list { display: grid; gap: 4px; }
+    .step-row { display: grid; grid-template-columns: 16px 1fr auto; gap: 8px; align-items: center; font-size: 12px; }
+    .step-row .d { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+    .step-row.notrun, .step-row.pending, .step-row.skipped { color: var(--faint); }
+    .results-h { margin: 8px 2px -6px; font-size: 11px; font-weight: 650; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+
     footer.foot-bar { max-width: 1440px; margin: 0 auto; padding: 0 22px 28px; color: var(--faint); font-size: 11.5px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
   </style>
 </head>
@@ -332,6 +534,7 @@
           <div class="sub" id="brand-sub"></div>
         </div>
       </div>
+      <div class="runflow" id="runflow"></div>
       <div class="clock" id="clock" role="status">
         <i class="dot"></i>
         <div class="lbl"><small id="clock-k">Elapsed</small><span id="clock-s">connecting…</span></div>
@@ -339,7 +542,10 @@
       </div>
       <div class="hmeta">
         <button class="pill-btn hidden" id="usage-pill" type="button"></button>
-        <div class="theme-seg" id="theme-seg" role="radiogroup" aria-label="Theme"></div>
+        <div class="settings">
+          <button class="gear" id="gear" type="button" aria-haspopup="true" aria-expanded="false" aria-label="View and theme settings"></button>
+          <div class="menu" id="menu" role="menu"></div>
+        </div>
       </div>
     </div>
     <div class="hrow">
@@ -350,9 +556,9 @@
 
   <main id="main">
     <div class="alerts" id="alerts"></div>
-    <section class="panel" id="sec-repos"></section>
+    <div id="view"></div>
+    <h2 class="results-h" id="results-h">Audit results</h2>
     <section class="panel hidden" id="sec-dups"></section>
-    <section class="panel" id="sec-phaseb"></section>
     <section class="panel" id="sec-shortlist"></section>
     <div class="twocol">
       <section class="panel" id="sec-osv"></section>
@@ -370,6 +576,7 @@
     <div class="sheet" role="dialog" aria-modal="true" id="sheet"></div>
   </div>
   <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" tabindex="-1"></div>
+  <div class="tip" id="tip" aria-hidden="true"></div>
 
   <script>
     (() => {
@@ -409,6 +616,67 @@
       }
 
       const $ = (id) => document.getElementById(id);
+      function setText(node, text) {
+        if (node && node.textContent !== String(text)) node.textContent = String(text);
+      }
+      /** Reorder `parent`'s children to match `list`, reusing existing nodes. */
+      function reconcile(parent, list) {
+        let cur = parent.firstChild;
+        for (const n of list) {
+          if (n !== cur) parent.insertBefore(n, cur);
+          else cur = cur.nextSibling;
+          cur = n.nextSibling;
+        }
+        while (cur) {
+          const next = cur.nextSibling;
+          parent.removeChild(cur);
+          cur = next;
+        }
+      }
+
+      // ── Icons (SVG built with createElementNS) ─────────────────────────────
+      const SVG_NS = "http://www.w3.org/2000/svg";
+      const stroke = (d, w, extra) => ["path", Object.assign({ d, stroke: "currentColor", "stroke-width": w || 1.5, "stroke-linecap": "round", "stroke-linejoin": "round" }, extra || {})];
+      const disc = (r, op) => ["circle", { cx: 8, cy: 8, r, fill: "currentColor", opacity: op }];
+      const ICONS = {
+        done: [disc(7, ".16"), stroke("M4.8 8.3l2.1 2.1 4.3-4.6", 1.8)],
+        running: [["circle", { cx: 8, cy: 8, r: 6, stroke: "currentColor", "stroke-opacity": ".22", "stroke-width": 2 }], stroke("M8 2a6 6 0 0 1 6 6", 2)],
+        pending: [["circle", { cx: 8, cy: 8, r: 5.5, stroke: "currentColor", "stroke-opacity": ".45", "stroke-width": 1.5, "stroke-dasharray": "2.2 2.2" }]],
+        skipped: [["circle", { cx: 8, cy: 8, r: 6, stroke: "currentColor", "stroke-opacity": ".5", "stroke-width": 1.5 }], stroke("M5 11l6-6", 1.5, { "stroke-opacity": ".7" })],
+        notrun: [disc(2, ".35")],
+        failed: [disc(7, ".16"), stroke("M5.5 5.5l5 5m0-5l-5 5", 1.8)],
+        held: [disc(7, ".16"), stroke("M6.3 5v6M9.7 5v6", 1.8)],
+        waiting: [disc(7, ".16"), ["circle", { cx: 8, cy: 6.2, r: 2, stroke: "currentColor", "stroke-width": 1.5 }], stroke("M4.6 12c.6-1.6 1.9-2.4 3.4-2.4s2.8.8 3.4 2.4")],
+        queued: [["circle", { cx: 8, cy: 8, r: 6, stroke: "currentColor", "stroke-opacity": ".5", "stroke-width": 1.5 }], stroke("M8 5v3.2l2 1.3", 1.5, { "stroke-opacity": ".8" })],
+        stalled: [["circle", { cx: 8, cy: 8, r: 6, stroke: "currentColor", "stroke-width": 1.5 }], stroke("M8 5v3.5M8 10.8v.2", 1.7)],
+        chevron: [stroke("M6 4l4 4-4 4", 1.6)],
+        gear: [stroke("M6.9 1.8h2.2l.4 1.7 1.3.6 1.5-.9 1.6 1.6-.9 1.5.6 1.3 1.7.4v2.2l-1.7.4-.6 1.3.9 1.5-1.6 1.6-1.5-.9-1.3.6-.4 1.7H6.9l-.4-1.7-1.3-.6-1.5.9-1.6-1.6.9-1.5-.6-1.3-1.7-.4V6.9l1.7-.4.6-1.3-.9-1.5 1.6-1.6 1.5.9 1.3-.6z", 1.3), ["circle", { cx: 8, cy: 8, r: 2.1, stroke: "currentColor", "stroke-width": 1.3 }]],
+        system: [["rect", { x: 2, y: 3, width: 12, height: 8, rx: 1.5, stroke: "currentColor", "stroke-width": 1.4 }], stroke("M6 13.5h4", 1.4)],
+        light: [["circle", { cx: 8, cy: 8, r: 3, stroke: "currentColor", "stroke-width": 1.4 }], stroke("M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1", 1.4)],
+        dark: [stroke("M13 9.6A5.5 5.5 0 0 1 6.4 3a5.5 5.5 0 1 0 6.6 6.6z", 1.4)],
+      };
+      const VIEW_THUMBS = {
+        board: [["rect", { x: 1, y: 1, width: 5.5, height: 14, rx: 1.5, fill: "currentColor", opacity: ".18" }], ["rect", { x: 8.25, y: 1, width: 5.5, height: 14, rx: 1.5, fill: "currentColor", opacity: ".18" }], ["rect", { x: 15.5, y: 1, width: 5.5, height: 14, rx: 1.5, fill: "currentColor", opacity: ".18" }], ["rect", { x: 2, y: 2.5, width: 3.5, height: 3, rx: 0.8, fill: "currentColor" }], ["rect", { x: 2, y: 6.5, width: 3.5, height: 3, rx: 0.8, fill: "currentColor" }], ["rect", { x: 9.25, y: 2.5, width: 3.5, height: 3, rx: 0.8, fill: "currentColor" }], ["rect", { x: 16.5, y: 2.5, width: 3.5, height: 3, rx: 0.8, fill: "currentColor" }], ["rect", { x: 16.5, y: 6.5, width: 3.5, height: 3, rx: 0.8, fill: "currentColor" }]],
+        matrix: [["path", { d: "M1 4h20M1 8h20M1 12h20", stroke: "currentColor", "stroke-opacity": ".25" }], ["circle", { cx: 6, cy: 4, r: 1.6, fill: "currentColor" }], ["circle", { cx: 11, cy: 4, r: 1.6, fill: "currentColor" }], ["circle", { cx: 16, cy: 4, r: 1.6, fill: "currentColor" }], ["circle", { cx: 6, cy: 8, r: 1.6, fill: "currentColor" }], ["circle", { cx: 11, cy: 8, r: 1.6, fill: "currentColor" }], ["circle", { cx: 6, cy: 12, r: 1.6, fill: "currentColor" }]],
+        waterfall: [["rect", { x: 1, y: 2, width: 8, height: 2.6, rx: 1.3, fill: "currentColor" }], ["rect", { x: 6, y: 6.7, width: 9, height: 2.6, rx: 1.3, fill: "currentColor", opacity: ".7" }], ["rect", { x: 11, y: 11.4, width: 10, height: 2.6, rx: 1.3, fill: "currentColor", opacity: ".45" }]],
+      };
+      function svgFrom(spec, viewBox) {
+        const svg = document.createElementNS(SVG_NS, "svg");
+        svg.setAttribute("viewBox", viewBox);
+        svg.setAttribute("fill", "none");
+        svg.setAttribute("aria-hidden", "true");
+        for (const [tag, attrs] of spec) {
+          const n = document.createElementNS(SVG_NS, tag);
+          for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+          svg.appendChild(n);
+        }
+        return svg;
+      }
+      function icon(name, cls) {
+        const span = el("span", { class: `ico ico-${name}${name === "running" ? " spin" : ""}${cls ? " " + cls : ""}` });
+        span.appendChild(svgFrom(ICONS[name] || ICONS.pending, "0 0 16 16"));
+        return span;
+      }
 
       function safeHttpUrl(raw) {
         if (!raw || typeof raw !== "string") return null;
@@ -446,6 +714,15 @@
         return String(n || 0);
       }
 
+      function fmtClock(sec) {
+        sec = Math.max(0, Math.round(sec || 0));
+        const h = Math.floor(sec / 3600);
+        const m = Math.floor((sec % 3600) / 60);
+        const s = sec % 60;
+        return (h ? h + ":" + String(m).padStart(2, "0") : String(m)) + ":" + String(s).padStart(2, "0");
+      }
+      const fmtWall = (sec) => (Number.isFinite(sec) ? new Date((model ? model.startMs : Date.now()) + sec * 1000).toISOString().slice(11, 16) + "Z" : "—");
+
       function fmtTimeShort(iso) {
         const d = new Date(iso);
         if (Number.isNaN(d.getTime())) return "--:--:--";
@@ -470,42 +747,34 @@
         set(k, v) { try { localStorage.setItem(k, v); } catch {} },
       };
 
+      const hashParams = () => new URLSearchParams(window.location.hash.replace(/^#/, ""));
+      const VIEW_IDS = ["board", "matrix", "waterfall"];
       const state = {
         isStatic: Boolean(STATIC_DATA),
         runs: [],
         runId: null,
         detail: null,
         events: [],
+        seenSeq: new Set(),
         connection: "connecting",
         theme: store.get("prune-monitor.theme") || "system",
+        view: VIEW_IDS.includes(hashParams().get("view")) ? hashParams().get("view") : VIEW_IDS.includes(store.get("prune-monitor.view")) ? store.get("prune-monitor.view") : "board",
+        zoom: "fit",
+        collapsed: new Set(),
         repo: null,
-        phaseBFilter: "all",
         shortlistFilters: { verdict: "", payoff: "", risk: "", search: "" },
-        openModal: null, // { kind: "candidate", candId } | { kind: "usage" } | { kind: "inventory", repoId, repo }
+        openModal: null, // { kind: "candidate", candId } | { kind: "usage" } | { kind: "repo", repoId, repo }
         openModalSig: "",
         activeTab: "verifierMd",
         eventSource: null,
         logSource: null,
       };
 
+      let model = null;
+
       function applyTheme() {
         if (state.theme === "system") delete document.documentElement.dataset.theme;
         else document.documentElement.dataset.theme = state.theme;
-        renderThemeSeg();
-      }
-
-      function renderThemeSeg() {
-        const seg = $("theme-seg");
-        if (!seg) return;
-        put(seg, [["system", "Auto"], ["light", "Light"], ["dark", "Dark"]].map(([id, label]) =>
-          el("button", {
-            type: "button",
-            class: state.theme === id ? "on" : "",
-            "aria-checked": String(state.theme === id),
-            text: label,
-            onclick: () => { state.theme = id; store.set("prune-monitor.theme", id); applyTheme(); },
-          }),
-        ));
       }
       applyTheme();
 
@@ -518,7 +787,7 @@
 
       function phaseTone(p) {
         if (p === "draft-pr-opened" || p === "dry-run-verified" || p === "verified") return "b-ok";
-        if (p === "working" || p === "preparing" || p === "verifying") return "b-run";
+        if (p === "working" || p === "preparing" || p === "scoped" || p === "verifying") return "b-run";
         if (p === "not-pursued" || p === "unverified") return "b-warn";
         if (p === "failed") return "b-fail";
         return "b-skip";
@@ -526,7 +795,7 @@
 
       function repoPhaseTone(p) {
         if (p === "audited") return "b-ok";
-        if (p === "auditing") return "b-run";
+        if (["auditing", "inventorying", "triaging", "researching", "scanning"].includes(p)) return "b-run";
         if (p === "repo-busy") return "b-warn";
         if (p === "failed") return "b-fail";
         return "b-skip";
@@ -544,6 +813,7 @@
         document.title = runId ? `Prune Dependencies · ${runId}${state.isStatic ? " — report" : ""}` : "Prune Dependencies — Monitor";
 
         const sub = $("brand-sub");
+        const subSig = [runId, state.runs.map((r) => r.runId + r.active).join(), meta.mode, meta.fromAuditRunId, d && d.view && d.view.agents].join("|");
         const subItems = [];
         if (!state.isStatic && state.runs.length > 1) {
           const sel = el("select", { class: "run-select", "aria-label": "Select run", onchange: (e) => selectRun(e.target.value) },
@@ -560,7 +830,23 @@
         if (meta.mode) subItems.push(el("span", { class: "badge " + (meta.mode === "draft-pr" ? "b-accent" : meta.mode === "dry-run" ? "b-teal" : "b-skip"), text: meta.mode }));
         if (meta.fromAuditRunId) subItems.push(el("span", { class: "mono", text: `from-audit ${meta.fromAuditRunId}` }));
         if (d && d.view && d.view.agents) subItems.push(el("span", { text: d.view.agents }));
-        put(sub, subItems);
+        if (sub._sig !== subSig) {
+          sub._sig = subSig;
+          put(sub, subItems);
+        }
+
+        const rf = $("runflow");
+        const rsig = model ? model.runSteps.map((r) => r.status + r.label + Math.round(r.elapsed)).join() : "";
+        if (rf._sig !== rsig) {
+          rf._sig = rsig;
+          clear(rf);
+          if (model) {
+            model.runSteps.forEach((r, i) => {
+              if (i) rf.appendChild(el("i", { class: "rf-sep" }));
+              rf.appendChild(el("span", { class: "rf " + r.status }, icon(stepIcon(r.status)), r.label, r.status !== "pending" ? el("span", { class: "t", text: fmtDur(r.elapsed) }) : null));
+            });
+          }
+        }
 
         const clock = $("clock");
         const conn = state.isStatic ? "static" : !d ? state.connection : d.active ? state.connection : "finished";
@@ -603,7 +889,11 @@
           add(c.failed, "n-fail", "failed");
           add(c.osvUpgradeAlerts, "n-warn", "OSV upgrades");
           add(c.ledgerRecheckHits, "n-warn", "ledger re-checks");
-          const big = `${c.reposAudited || 0}/${c.reposTotal || 0} repos audited` + (c.reposBusy ? ` (${c.reposBusy} busy)` : "");
+          const mc = model ? model.counts : null;
+          const live = mc && model.active
+            ? [mc.auditing ? `${mc.auditing} auditing` : "", mc.working ? `${mc.working} in Phase B` : "", mc.queued ? `${mc.queued} queued` : ""].filter(Boolean).join(", ")
+            : "";
+          const big = live || `${c.reposAudited || 0}/${c.reposTotal || 0} repos audited` + (c.reposBusy ? ` (${c.reposBusy} busy)` : "");
           put(sl, el("span", { class: "big", text: big }), bits);
         }
 
@@ -618,12 +908,12 @@
           put(rc);
         } else {
           put(rc,
-            el("button", { type: "button", class: "chip" + (state.repo ? "" : " on"), text: "All repos", onclick: () => { state.repo = null; renderBody(); renderHeader(); } }),
+            el("button", { type: "button", class: "chip" + (state.repo ? "" : " on"), text: "All repos", onclick: () => { state.repo = null; renderBody(); render(); } }),
             repoNames.map((r) => el("button", {
               type: "button",
               class: "chip" + (state.repo === r ? " on" : ""),
               title: r,
-              onclick: () => { state.repo = state.repo === r ? null : r; renderBody(); renderHeader(); },
+              onclick: () => { state.repo = state.repo === r ? null : r; renderBody(); render(); },
             }, r.split("/")[1] || r, el("i", { text: (d.shortlist || []).filter((s) => s.repo === r).length }))),
           );
         }
@@ -643,36 +933,7 @@
         }
         put(alertsRoot, alertNodes);
 
-        // 2. Repo Audit Progress
-        const reposRoot = $("sec-repos");
-        const repos = (d.repos || []).filter((r) => repoFilter(r.state.repo));
-        put(reposRoot,
-          el("div", { class: "sec-head" },
-            el("h2", { text: "Repository Audit Progress" }),
-            el("span", { class: "cnt", text: repos.length }),
-            el("span", { class: "sub", text: `${d.counts.directDepsTotal || 0} direct deps inventoried` }),
-          ),
-          repos.length === 0
-            ? el("div", { class: "empty-box", text: "No repositories audited yet." })
-            : el("div", { class: "repo-grid" }, repos.map((r) => {
-                const s = r.state;
-                const metaParts = [];
-                if (s.stacks && s.stacks.length) metaParts.push(s.stacks.join(", "));
-                if (s.directDepsCount !== undefined) metaParts.push(`${s.directDepsCount} direct deps`);
-                if (s.shortlist) metaParts.push(`${s.shortlist.length} shortlisted`);
-                if (s.existingPrunePrs && s.existingPrunePrs.length) metaParts.push(`${s.existingPrunePrs.length} existing prune PR`);
-                return el("div", { class: "repo-card" },
-                  el("div", { class: "top" },
-                    el("span", { class: "nm", text: s.repo, title: s.repo }),
-                    el("span", { class: "badge " + repoPhaseTone(s.phase), text: s.phase }),
-                  ),
-                  el("div", { class: "meta", text: metaParts.join(" · ") || (s.busyReason || s.error || "—") }),
-                  r.hasInventory ? el("button", { type: "button", class: "inv-link", text: "View inventory.md", onclick: () => openInventoryModal(r.repoId, s.repo) }) : null,
-                );
-              })),
-        );
-
-        // 3. Cross-Repo Duplicate Opportunities
+        // 2. Cross-Repo Duplicate Opportunities
         const dupsRoot = $("sec-dups");
         const dups = (d.crossRepoOpportunities || []).filter((g) => !state.repo || g.repos.includes(state.repo));
         dupsRoot.classList.toggle("hidden", dups.length === 0);
@@ -703,78 +964,10 @@
           );
         }
 
-        // 4. Phase B Execution Cards
-        const phaseBRoot = $("sec-phaseb");
-        const allPhaseB = (d.candidates || []).filter((c) => c.state.phase !== "shortlisted" && repoFilter(c.state.repo));
-        const filterDefs = [
-          ["all", "All", allPhaseB.length],
-          ["active", "Active", allPhaseB.filter((c) => ["queued", "preparing", "working", "verifying", "verified"].includes(c.state.phase)).length],
-          ["draft-pr-opened", "Draft PRs", allPhaseB.filter((c) => c.state.phase === "draft-pr-opened").length],
-          ["dry-run-verified", "Dry-Run", allPhaseB.filter((c) => c.state.phase === "dry-run-verified").length],
-          ["not-pursued", "Not Pursued", allPhaseB.filter((c) => c.state.phase === "not-pursued").length],
-          ["unverified", "Unverified", allPhaseB.filter((c) => c.state.phase === "unverified").length],
-          ["failed", "Failed", allPhaseB.filter((c) => c.state.phase === "failed").length],
-        ];
-        const visiblePhaseB = allPhaseB.filter((c) => {
-          if (state.phaseBFilter === "all") return true;
-          if (state.phaseBFilter === "active") return ["queued", "preparing", "working", "verifying", "verified"].includes(c.state.phase);
-          return c.state.phase === state.phaseBFilter;
-        });
-
-        put(phaseBRoot,
-          el("div", { class: "sec-head" },
-            el("h2", { text: "Phase B Execution" }),
-            el("span", { class: "cnt", text: allPhaseB.length }),
-            el("span", { class: "sub", text: "Click any card for step timeline, proofs, verifier rounds, and logs" }),
-          ),
-          allPhaseB.length === 0
-            ? el("div", { class: "empty-box", text: d.meta && d.meta.mode === "audit-only" ? "Audit-only run — resume with --from-audit to execute selected candidates." : "No Phase B candidates started yet." })
-            : [
-                el("div", { class: "filter-row" }, filterDefs.filter((f) => f[0] === "all" || f[2] > 0).map(([id, label, count]) =>
-                  el("button", {
-                    type: "button",
-                    class: "chip" + (state.phaseBFilter === id ? " on" : ""),
-                    onclick: () => { state.phaseBFilter = id; renderBody(); },
-                  }, label, el("i", { text: count })),
-                )),
-                el("div", { class: "cand-grid" }, visiblePhaseB.map((entry) => {
-                  const s = entry.state;
-                  const v = entry.verifier;
-                  const warnBadge = entry.view.warningCount > 0 ? el("span", { class: "badge b-warn", text: `${entry.view.warningCount} warn` }) : null;
-                  const blkBadge = entry.view.blockingCount > 0 ? el("span", { class: "badge b-fail", text: `${entry.view.blockingCount} blocking` }) : null;
-                  return el("button", {
-                    type: "button",
-                    class: "cand-card",
-                    onclick: () => openCandidateModal(entry.candId),
-                  },
-                    el("div", { class: "l1" },
-                      el("span", { class: "pkg", text: s.packageName || s.slug }),
-                      s.ecosystem ? el("span", { class: "eco", text: s.ecosystem }) : null,
-                      el("span", { class: "badge " + phaseTone(s.phase), style: { marginLeft: "auto" }, text: s.phase }),
-                    ),
-                    el("div", { class: "l2" },
-                      el("span", { text: s.repo }),
-                      s.verdict ? el("span", { class: "badge " + verdictTone(s.verdict), text: s.verdict }) : null,
-                      s.proofPath ? el("span", { class: "badge b-skip", text: s.proofPath }) : null,
-                      s.prNumber ? el("span", { class: "badge b-accent", text: `Draft PR #${s.prNumber}` }) : null,
-                    ),
-                    s.metricDelta ? el("div", { class: "delta", text: s.metricDelta }) : null,
-                    el("div", { class: "msg", text: s.message || s.reason || "—" }),
-                    el("div", { class: "foot" },
-                      el("span", { text: v ? `Verifier: ${v.verdict} (r${v.round})` : `Verifier: ${entry.view.verifierLabel}` }),
-                      warnBadge,
-                      blkBadge,
-                      entry.proofs.length ? el("span", { class: "r", text: `${entry.proofs.length} proof${entry.proofs.length === 1 ? "" : "s"}` }) : null,
-                    ),
-                  );
-                })),
-              ],
-        );
-
-        // 5. Recommended Shortlist
+        // 3. Recommended Shortlist
         renderShortlist();
 
-        // 6. Out of Scope: OSV Upgrades
+        // 4. Out of Scope: OSV Upgrades
         const osvRoot = $("sec-osv");
         const osvItems = (d.osvUpgrades || []).filter((x) => repoFilter(x.repo));
         put(osvRoot,
@@ -795,7 +988,7 @@
               ))),
         );
 
-        // 7. Ledger Re-checks & Previously Decided
+        // 5. Ledger Re-checks & Previously Decided
         const ledRoot = $("sec-ledger");
         const ledItems = (d.ledgerRechecks || []).filter((x) => repoFilter(x.repo));
         const prevItems = (d.previouslyDecided || []).filter((x) => repoFilter(x.repo));
@@ -827,7 +1020,7 @@
               ),
         );
 
-        // 8. Kept Dependencies (collapsed) & Suggested Guardrails
+        // 6. Kept Dependencies (collapsed) & Suggested Guardrails
         const keptRoot = $("sec-kept");
         const keptItems = (d.keptDeps || []).filter((x) => repoFilter(x.repo));
         put(keptRoot,
@@ -1001,6 +1194,838 @@
         );
       }
 
+      // ── Domain: steps, outcomes, per-item timelines ─────────────────────────
+      // Two kinds of item move through a run: a repository audit (Phase A) and a
+      // candidate (Phase B). Each has five steps keyed by the phase that starts it.
+      const AUDIT_STEPS = [
+        { id: "prepare", phase: "auditing", label: "Prepare", color: "var(--s-a-prepare)" },
+        { id: "inventory", phase: "inventorying", label: "Inventory", color: "var(--s-a-inventory)" },
+        { id: "triage", phase: "triaging", label: "Triage", color: "var(--s-a-triage)" },
+        { id: "research", phase: "researching", label: "Research", color: "var(--s-a-research)" },
+        { id: "osv", phase: "scanning", label: "OSV scan", color: "var(--s-a-osv)" },
+      ];
+      const CAND_STEPS = [
+        { id: "prepare", phase: "preparing", label: "Prepare", color: "var(--s-c-prepare)" },
+        { id: "work", phase: "working", label: "Work", color: "var(--s-c-work)" },
+        { id: "scope", phase: "scoped", label: "Scope", color: "var(--s-c-scope)" },
+        { id: "verify", phase: "verifying", label: "Verify", color: "var(--s-c-verify)" },
+        { id: "publish", phase: "verified", label: "Publish", color: "var(--s-c-publish)" },
+      ];
+      const FAMILY = {
+        audit: {
+          kind: "audit", label: "Repository audits", steps: AUDIT_STEPS, eventType: "repo-phase",
+          terminal: new Set(["audited", "repo-busy", "skipped", "failed"]),
+          success: new Set(["audited"]),
+        },
+        cand: {
+          kind: "cand", label: "Candidates", steps: CAND_STEPS, eventType: "candidate-phase",
+          terminal: new Set(["draft-pr-opened", "dry-run-verified", "not-pursued", "unverified", "failed"]),
+          success: new Set(["draft-pr-opened", "dry-run-verified"]),
+        },
+      };
+      const OUTCOMES = {
+        audit: {
+          audited: { label: "Audited", short: "Audited", tone: "ok", needs: false },
+          "repo-busy": { label: "Skipped: repo busy", short: "Busy", tone: "skip", needs: false },
+          skipped: { label: "Skipped", short: "Skipped", tone: "skip", needs: false },
+          failed: { label: "Audit failed", short: "Failed", tone: "fail", needs: true, cta: "See what failed →" },
+          unfinished: { label: "Unfinished", short: "Unfinished", tone: "skip", needs: true, cta: "See where it stopped →" },
+        },
+        cand: {
+          "draft-pr-opened": { label: "Draft PR opened", short: "Draft PR", tone: "ready", needs: true, cta: "Review the draft PR →" },
+          "dry-run-verified": { label: "Verified (dry run)", short: "Verified", tone: "ok", needs: false },
+          "not-pursued": { label: "Not pursued", short: "Not pursued", tone: "skip", needs: false },
+          unverified: { label: "Unverified: no fresh-context verifier", short: "Unverified", tone: "held", needs: true, cta: "Choose a verifier →" },
+          failed: { label: "Failed", short: "Failed", tone: "fail", needs: true, cta: "See what failed →" },
+          unfinished: { label: "Unfinished", short: "Unfinished", tone: "skip", needs: true, cta: "See where it stopped →" },
+        },
+      };
+      const NEED_RANK = { failed: 0, unverified: 1, unfinished: 2, "draft-pr-opened": 3 };
+      const stepIcon = (st) => ({ done: "done", running: "running", pending: "pending", skipped: "skipped", notrun: "notrun", failed: "failed", held: "held", waiting: "waiting", stalled: "stalled" })[st] || "pending";
+      const itemIcon = (p) => (!p.finished ? (p.started ? "running" : "queued") : { ok: "done", ready: "waiting", held: "held", fail: "failed", skip: p.outcome === "unfinished" ? "stalled" : "skipped" }[p.outcomeMeta.tone]);
+      const itemTone = (p) => (!p.finished ? (p.started ? "run" : "queued") : p.outcomeMeta.tone);
+      const needRank = (p) => (NEED_RANK[p.outcome] ?? 9);
+      const sinceStart = (iso, startMs) => {
+        const ms = Date.parse(iso);
+        return Number.isFinite(ms) ? (ms - startMs) / 1000 : NaN;
+      };
+
+      /**
+       * Phase events give every step's intervals (a step can repeat, e.g. work →
+       * scope → verify → work after REQUEST_CHANGES). Other events with a message
+       * (verifier verdicts, diff scope, push) become notes on the step they fall in.
+       */
+      function deriveSteps(evs, s, outcome, ctx, fam) {
+        const STEPS = fam.steps;
+        const byPhase = Object.fromEntries(STEPS.map((st, i) => [st.phase, i]));
+        const trans = [];
+        const messages = [];
+        let firstSeen = null;
+        for (const e of evs) {
+          const t = sinceStart(e.ts, ctx.startMs);
+          if (!Number.isFinite(t)) continue;
+          const isPhase = e.type === fam.eventType && typeof e.phase === "string" && e.phase !== "shortlisted";
+          if (e.message) messages.push({ t, phase: isPhase ? e.phase : null, text: e.message, type: e.type });
+          if (!isPhase) continue;
+          if (firstSeen === null) firstSeen = t;
+          if (!trans.length || trans[trans.length - 1].phase !== e.phase) trans.push({ phase: e.phase, t });
+        }
+        const updatedT = sinceStart(s.updatedAt, ctx.startMs);
+        if (s.phase && s.phase !== "shortlisted" && (!trans.length || trans[trans.length - 1].phase !== s.phase)) {
+          trans.push({ phase: s.phase, t: Number.isFinite(updatedT) ? updatedT : ctx.t });
+        }
+        if (firstSeen === null) firstSeen = trans.length ? trans[0].t : ctx.t;
+        // Only the item's current phase ends it: an unverified or failed item can be resumed.
+        const terminalIdx = trans.length && fam.terminal.has(trans[trans.length - 1].phase) ? trans.length - 1 : -1;
+        const terminalT = terminalIdx >= 0 ? trans[terminalIdx].t : null;
+        const intervals = STEPS.map(() => []);
+        let lastStep = -1;
+        trans.forEach((tr, i) => {
+          const idx = byPhase[tr.phase];
+          if (idx === undefined || (terminalIdx >= 0 && i > terminalIdx)) return;
+          const next = trans[i + 1];
+          // An item left mid-step when the run ended was in that step until the end.
+          const end = next ? next.t : outcome && outcome !== "unfinished" ? (Number.isFinite(updatedT) ? Math.max(tr.t, updatedT) : tr.t) : ctx.t;
+          intervals[idx].push({ start: tr.t, end: Math.max(tr.t, end) });
+          lastStep = idx;
+        });
+        const currentIdx = outcome ? -1 : byPhase[s.phase] ?? -1;
+        const steps = STEPS.map((meta, i) => {
+          const iv = intervals[i];
+          let status;
+          if (fam.kind === "cand" && meta.id === "publish" && outcome === "dry-run-verified") {
+            // Approved but never pushed: the time after approval is not publishing.
+            iv.length = 0;
+            status = "skipped";
+          } else if (iv.length) {
+            status = i === currentIdx && ctx.active ? "running" : "done";
+            if (i === lastStep && outcome === "failed") status = "failed";
+            if (i === lastStep && outcome === "unverified") status = "held";
+            if (i === lastStep && outcome === "unfinished") status = "stalled";
+          } else if (fam.kind === "cand" && meta.id === "publish" && outcome === "draft-pr-opened") {
+            // The PR was opened straight after the approving verdict.
+            const at = terminalT ?? ctx.t;
+            iv.push({ start: at, end: at });
+            status = "done";
+          } else if (outcome || i < Math.max(currentIdx, lastStep)) {
+            status = i < lastStep || (outcome && fam.success.has(outcome) && lastStep >= 0) ? "skipped" : "notrun";
+          } else status = "pending";
+          const duration = iv.reduce((a, x) => a + (x.end - x.start), 0);
+          const start = iv.length ? iv[0].start : null;
+          const end = iv.length ? iv[iv.length - 1].end : null;
+          const msgs = messages.filter((m) => m.phase === meta.phase || (!m.phase && iv.some((x) => m.t >= x.start && m.t <= x.end)));
+          return { ...meta, status, intervals: iv, start, end, duration, messages: msgs };
+        });
+        const workStart = steps.reduce((a, st) => (st.start !== null && st.start < a ? st.start : a), Infinity);
+        const startT = Number.isFinite(workStart) ? workStart : terminalT ?? firstSeen;
+        const endT = outcome && outcome !== "unfinished" ? terminalT ?? (Number.isFinite(updatedT) ? updatedT : ctx.t) : ctx.t;
+        // When the item entered its current phase: messages before it are stale.
+        const phaseSince = trans.length ? trans[trans.length - 1].t : firstSeen;
+        return { steps, startT, endT, firstSeen, terminalT, messages, phaseSince, hasWork: Number.isFinite(workStart) };
+      }
+
+      function auditSummary(s) {
+        const bits = [];
+        bits.push(`${(s.shortlist || []).length} shortlisted`);
+        if (typeof s.directDepsCount === "number") bits.push(`${s.directDepsCount} direct deps`);
+        const osv = (s.osvUpgrades || []).length || s.osvUpgradeAlerts || 0;
+        if (osv) bits.push(`${osv} OSV upgrade${osv === 1 ? "" : "s"}`);
+        return bits.join(" · ");
+      }
+
+      function makeItem(kind, id, entry, evs, ctx, queuedSince) {
+        const fam = FAMILY[kind];
+        const s = entry.state || {};
+        const outcome = fam.terminal.has(s.phase) ? s.phase : !ctx.active ? "unfinished" : null;
+        const d = deriveSteps(evs, s, outcome, ctx, fam);
+        // Runs recorded before per-step audit events kept the whole audit in `auditing`.
+        // `--here` audits skip `audit-prepare`, so such runs may have no step at all:
+        // show one finished "Audit" step of unknown length rather than "not run".
+        if (kind === "audit" && outcome && d.steps.slice(1).every((st) => !st.intervals.length)) {
+          if (d.steps[0].intervals.length) d.steps[0] = { ...d.steps[0], label: "Audit" };
+          else if (outcome === "audited") d.steps[0] = { ...d.steps[0], label: "Audit", status: "done" };
+        }
+        if (Number.isFinite(queuedSince)) d.firstSeen = Math.min(d.firstSeen, queuedSince);
+        const outcomeMeta = outcome ? OUTCOMES[kind][outcome] : null;
+        const current = outcome ? null : d.steps.find((st) => st.status === "running") || null;
+        const fresh = d.messages.filter((m) => m.t >= d.phaseSince);
+        const latestMsg = fresh.length ? fresh[fresh.length - 1].text : null;
+        const started = d.hasWork || (outcome !== null && fam.success.has(outcome));
+        const progress = kind === "audit" && s.phase === "researching" && s.researchProgress ? s.researchProgress : null;
+        let message;
+        if (kind === "audit") {
+          if (outcome === "repo-busy") message = s.busyReason || "Lease held by another run";
+          else if (outcome === "failed") message = s.error || latestMsg || "Audit failed";
+          else if (outcome === "audited") message = auditSummary(s);
+          else if (outcome) message = latestMsg || outcomeMeta.label;
+          else if (!started) message = "Waiting to be audited";
+          else message = latestMsg || (current ? `${current.label}…` : "Auditing…");
+        } else {
+          if (outcome === "draft-pr-opened") message = s.metricDelta || s.message || latestMsg || outcomeMeta.label;
+          else if (outcome) message = s.reason || s.message || latestMsg || outcomeMeta.label;
+          else if (!started) message = s.message || "Queued";
+          else message = s.message || latestMsg || (current ? `${current.label}…` : "Working…");
+        }
+        const elapsed = started ? Math.max(0, d.endT - d.startT) : 0;
+        return {
+          id, kind, fam, entry, state: s, repo: s.repo, phase: s.phase,
+          name: kind === "audit" ? s.repo : s.packageName || s.slug,
+          sub: kind === "audit" ? (s.stacks || []).join(", ") : s.verdict || "",
+          outcome, outcomeMeta, finished: outcome !== null, started,
+          running: !outcome && d.hasWork, startT: d.startT, endT: d.endT, elapsed,
+          firstSeen: d.firstSeen, currentStep: current, steps: d.steps, messages: d.messages, message, progress,
+        };
+      }
+
+      function buildModel(detail, events, nowMs) {
+        const meta = detail.meta || {};
+        const firstEventMs = events.length ? Date.parse(events[0].ts) : NaN;
+        const startMs = Date.parse(meta.startedAt) || firstEventMs || nowMs;
+        const finishedMs = meta.finishedAt ? Date.parse(meta.finishedAt) : NaN;
+        const active = Boolean(detail.active);
+        const endMs = active ? nowMs : Number.isFinite(finishedMs) ? finishedMs : nowMs;
+        const ctx = { startMs, t: Math.max(0, (endMs - startMs) / 1000), active };
+        const repoEvs = new Map();
+        const candEvs = new Map();
+        const push = (m, k, e) => { if (!m.has(k)) m.set(k, []); m.get(k).push(e); };
+        for (const e of events) {
+          if (!e || typeof e.repo !== "string") continue;
+          if (e.slug) push(candEvs, `${e.repo}\u0000${e.slug}`, e);
+          else push(repoEvs, e.repo, e);
+        }
+        const sorted = (list) => (list || []).slice().sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+        const fromAudit = Boolean(meta.fromAuditRunId);
+        const discoveredT = detail.discovery && detail.discovery.discoveredAt ? sinceStart(detail.discovery.discoveredAt, startMs) : NaN;
+        const items = [];
+        for (const r of detail.repos || []) {
+          const s = r.state || {};
+          const evs = sorted(repoEvs.get(s.repo));
+          // A --from-audit run carries the saved audit's repo state; it was not audited here.
+          if (fromAudit && !evs.some((e) => e.type === "repo-phase")) continue;
+          items.push(makeItem("audit", "repo:" + r.repoId, r, evs, ctx, discoveredT));
+        }
+        for (const c of detail.candidates || []) {
+          const s = c.state || {};
+          if (!s.phase || s.phase === "shortlisted") continue;
+          items.push(makeItem("cand", c.candId, c, sorted(candEvs.get(`${s.repo}\u0000${s.slug}`)), ctx));
+        }
+        const repos = [];
+        for (const r of meta.repos || []) if (!repos.includes(r)) repos.push(r);
+        for (const p of items) if (p.repo && !repos.includes(p.repo)) repos.push(p.repo);
+
+        const audits = items.filter((p) => p.kind === "audit");
+        const cands = items.filter((p) => p.kind === "cand");
+        const spanOf = (list) => {
+          const begun = list.filter((p) => p.started);
+          const start = begun.length ? Math.min(...begun.map((p) => p.startT)) : null;
+          const done = list.filter((p) => p.finished && p.outcome !== "unfinished").length;
+          const end = list.length && done === list.length ? Math.max(0, ...list.map((p) => p.endT)) : null;
+          return { start, end, done, total: list.length };
+        };
+        const aSpan = spanOf(audits);
+        const cSpan = spanOf(cands);
+        const runSteps = [];
+        const rs = (id, label, start, end) => {
+          const status = start === null ? "pending" : end !== null ? "done" : active ? "running" : "done";
+          const stop = end !== null ? end : ctx.t;
+          runSteps.push({ id, label, status, start, end: stop, elapsed: start === null ? 0 : Math.max(0, stop - start) });
+        };
+        if (audits.length) rs("audit", `Audit ${aSpan.done}/${aSpan.total}`, aSpan.start, aSpan.end);
+        if (meta.mode !== "audit-only" && (cands.length || active)) rs("execute", cands.length ? `Execute ${cSpan.done}/${cSpan.total}` : "Execute", cSpan.start, cSpan.end);
+        const lastEnd = Math.max(aSpan.end ?? 0, cSpan.end ?? 0);
+        rs("report", "Report", active ? null : lastEnd || ctx.t, active ? null : ctx.t);
+        const gate = aSpan.end !== null && cSpan.start !== null && cSpan.start > aSpan.end ? { start: aSpan.end, end: cSpan.start } : null;
+
+        const counts = { auditing: 0, working: 0, queued: 0, needs: 0, done: 0 };
+        for (const p of items) {
+          if (!p.finished) counts[p.started ? (p.kind === "audit" ? "auditing" : "working") : "queued"] += 1;
+          else if (p.outcomeMeta.needs) counts.needs += 1;
+          else counts.done += 1;
+        }
+        return { startMs, t: ctx.t, active, meta, detail, items, audits, cands, repos, runSteps, gate, counts };
+      }
+
+      // ── View & theme menu ──────────────────────────────────────────────────
+      const VIEW_DEFS = [
+        { id: "board", label: "Board", sub: "Cards flow through stages" },
+        { id: "matrix", label: "Stage matrix", sub: "Every step’s duration per item" },
+        { id: "waterfall", label: "Waterfall", sub: "Audits and candidates on one time axis" },
+      ];
+      const THEME_DEFS = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
+      function renderGear() {
+        const v = VIEW_DEFS.find((x) => x.id === state.view) || VIEW_DEFS[0];
+        put($("gear"), icon("gear"), v.label, icon("chevron", "chev"));
+      }
+      function renderMenu() {
+        put($("menu"), el("h4", { text: "View" }),
+          VIEW_DEFS.map((v) => {
+            const thumb = el("span", { class: "thumb" });
+            thumb.appendChild(svgFrom(VIEW_THUMBS[v.id], "0 0 22 16"));
+            return el("button", { class: "opt" + (state.view === v.id ? " on" : ""), type: "button", role: "menuitemradio", "aria-checked": String(state.view === v.id), onclick: () => { setView(v.id); renderMenu(); } },
+              thumb, el("div", null, el("b", { text: v.label }), el("span", { text: v.sub })), icon("done", "check"));
+          }),
+          el("hr"), el("h4", { text: "Theme" }),
+          el("div", { class: "seg3", role: "radiogroup", "aria-label": "Theme" }, THEME_DEFS.map(([id, label]) =>
+            el("button", { type: "button", role: "radio", "aria-checked": String(state.theme === id), class: state.theme === id ? "on" : "", onclick: () => { state.theme = id; store.set("prune-monitor.theme", id); applyTheme(); renderMenu(); } }, icon(id), label))));
+      }
+      function toggleMenu(open) {
+        const m = $("menu");
+        const isOpen = open !== undefined ? open : !m.classList.contains("open");
+        m.classList.toggle("open", isOpen);
+        $("gear").setAttribute("aria-expanded", String(isOpen));
+        if (isOpen) {
+          renderMenu();
+          const on = m.querySelector(".opt.on");
+          if (on) on.focus();
+        }
+      }
+      $("gear").addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleMenu();
+      });
+      document.addEventListener("click", (e) => {
+        if (!e.target.closest(".settings")) toggleMenu(false);
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && $("menu").classList.contains("open")) {
+          toggleMenu(false);
+          $("gear").focus();
+        }
+      });
+      function writeHash() {
+        const p = new URLSearchParams();
+        if (!state.isStatic && state.runId) p.set("run", state.runId);
+        p.set("view", state.view);
+        history.replaceState(null, "", "#" + p.toString());
+      }
+      function setView(id) {
+        if (state.view === id) return;
+        state.view = id;
+        store.set("prune-monitor.view", id);
+        writeHash();
+        renderGear();
+        mountView();
+      }
+
+      // ── Views ──────────────────────────────────────────────────────────────
+      const visible = (p) => !state.repo || p.repo === state.repo;
+      const visibleRepos = () => model.repos.filter((r) => !state.repo || r === state.repo);
+      const views = {};
+      function openItem(p) {
+        if (p.kind === "audit") openRepoModal(p.entry.repoId, p.repo);
+        else openCandidateModal(p.id);
+      }
+      function mountView() {
+        const root = $("view");
+        if (!model) {
+          put(root);
+          return;
+        }
+        if (!model.items.length) {
+          const audit = model.meta.mode === "audit-only" || !model.meta.fromAuditRunId;
+          put(root, el("div", { class: "panel empty-state" }, el("b", { text: model.active ? "Nothing started yet" : "Nothing ran in this run" }),
+            model.active ? (audit ? "Repository audits appear here as soon as they start." : "Candidates appear here once their worktrees are prepared.") : ""));
+          return;
+        }
+        const v = views[state.view] || (views[state.view] = VIEW_FACTORIES[state.view]());
+        if (root.firstChild !== v.root) {
+          put(root, v.root);
+          v.root.classList.remove("view-enter");
+          void v.root.offsetWidth;
+          v.root.classList.add("view-enter");
+        }
+        v.render();
+      }
+      const needsHint = () => (model.meta.mode === "audit-only" ? "Failed or unfinished audits land here" : "Draft PRs to review and failed or unverified items land here");
+      const kindTag = (p) => (p.kind === "audit" ? el("span", { class: "kind audit", text: "Audit" }) : null);
+      const progressText = (p) => (p.progress ? ` ${p.progress.done}/${p.progress.total}` : "");
+      function needCard(p) {
+        const tone = itemTone(p);
+        const cta = p.outcomeMeta.cta || "Open →";
+        const where = p.outcome === "unfinished" ? `Stopped at ${p.phase}` : p.message;
+        return el("button", { type: "button", class: "card need " + tone, onclick: () => openItem(p) },
+          el("div", { class: "l1" }, el("span", { class: "dep", text: p.name, title: p.name }), el("span", { class: "ver", text: p.sub })),
+          el("div", { class: "l2" }, p.kind === "audit" ? kindTag(p) : el("span", { class: "repo", text: p.repo }), el("span", { class: "outc oc-" + tone, text: p.outcomeMeta.short })),
+          el("div", { class: "why", text: where }),
+          el("span", { class: "cta", text: cta }));
+      }
+      const legendFor = (fam) => fam.steps.map((st) => el("span", null, el("i", { style: { background: st.color } }), st.label));
+      const famsPresent = () => [FAMILY.audit, FAMILY.cand].filter((f) => model.items.some((p) => p.kind === f.kind));
+
+      // ===== Board =====
+      function BoardView() {
+        const root = el("div", { class: "board" });
+        const cards = new Map();
+        const colEls = new Map();
+        const stepIdOf = (p) => (p.currentStep ? p.currentStep.id : (p.fam.steps.find((st) => st.phase === p.phase) || p.fam.steps[0]).id);
+        const COLS = [
+          { id: "queued", label: "Queued", dot: "var(--faint)", live: true, test: (p) => !p.finished && !p.started },
+          { id: "audit", label: "Auditing", dot: "var(--s-a-research)", live: true, kind: "audit", test: (p) => p.kind === "audit" && !p.finished && p.started },
+          { id: "work", label: "Prepare, work & scope", dot: "var(--s-c-work)", live: true, kind: "cand", test: (p) => p.kind === "cand" && !p.finished && p.started && !["verify", "publish"].includes(stepIdOf(p)) },
+          { id: "verify", label: "Verify & publish", dot: "var(--s-c-verify)", live: true, kind: "cand", test: (p) => p.kind === "cand" && !p.finished && p.started && ["verify", "publish"].includes(stepIdOf(p)) },
+          { id: "done", label: "Done", dot: "var(--ok)", test: (p) => p.finished && !p.outcomeMeta.needs },
+          { id: "needs", label: "Needs you", dot: "var(--warn)", test: (p) => p.finished && p.outcomeMeta.needs },
+        ];
+        function cardFor(p, mode) {
+          let c = cards.get(p.id);
+          if (!c) {
+            c = el("button", { type: "button", class: "card", onclick: () => openItem(p) });
+            cards.set(p.id, c);
+          }
+          const sig = [mode, p.phase, p.message, p.steps.map((x) => x.status).join(), Math.round(p.elapsed), p.name, progressText(p)].join("|");
+          if (c._sig === sig) return c;
+          c._sig = sig;
+          if (mode === "mini") {
+            c.className = "card mini";
+            c.title = `${p.kind === "audit" ? "Audit · " : p.repo + " · "}${p.outcomeMeta.label}`;
+            put(c, icon(itemIcon(p)), el("span", { class: "dep", text: p.name }), el("span", { class: "outc oc-" + itemTone(p), text: p.outcomeMeta.tone === "skip" || !p.elapsed ? p.outcomeMeta.short : fmtDur(p.elapsed) }));
+            return c;
+          }
+          if (mode === "need") {
+            const n = needCard(p);
+            c.className = n.className;
+            c.title = "";
+            put(c, Array.from(n.childNodes));
+            return c;
+          }
+          c.className = "card" + (p.started ? "" : " is-queued");
+          c.title = p.name;
+          const st = p.currentStep;
+          put(c,
+            el("div", { class: "l1" }, el("span", { class: "dep", text: p.name }), el("span", { class: "ver", text: p.sub })),
+            el("div", { class: "l2" }, kindTag(p), p.kind === "cand" ? el("span", { class: "repo", text: p.repo }) : null),
+            p.started ? el("div", { class: "msg", text: p.message, title: p.message }) : null,
+            p.started ? el("div", { class: "steps" }, p.steps.map((x) => el("i", { class: x.status, title: `${x.label} · ${x.status}` }))) : null,
+            p.started ? el("div", { class: "foot" }, icon("running"), el("span", { text: (st ? st.label : p.phase) + progressText(p) }),
+              el("span", { class: "t", title: "Total " + fmtDur(p.elapsed), text: fmtDur(currentSpell(st)) })) : null);
+          return c;
+        }
+        /** Time in the current pass of the running step (a step can run more than once). */
+        function currentSpell(st) {
+          const iv = st && st.intervals[st.intervals.length - 1];
+          return iv ? iv.end - iv.start : 0;
+        }
+        function render() {
+          const items = model.items.filter(visible);
+          const first = new Map();
+          for (const [id, c] of cards) if (c.isConnected) first.set(id, c.getBoundingClientRect());
+          const list = [];
+          for (const col of COLS) {
+            // Hide a stage column the run never reaches (no audits in --from-audit; no Phase B in audit-only).
+            if (col.kind === "audit" && !model.audits.length) continue;
+            if (col.kind === "cand" && (model.meta.mode === "audit-only" || (!model.cands.length && !model.active))) continue;
+            let colEl = colEls.get(col.id);
+            if (!colEl) {
+              colEl = el("section", { class: "col" + (col.id === "needs" ? " needs" : ""), "aria-label": col.label }, el("div", { class: "col-h" }), el("div", { class: "col-body" }));
+              colEls.set(col.id, colEl);
+            }
+            const inCol = items.filter(col.test).sort((a, b) => (col.id === "done" || col.id === "needs" ? b.endT - a.endT : a.firstSeen - b.firstSeen || a.name.localeCompare(b.name)));
+            if (col.live && !model.active && inCol.length === 0) continue;
+            list.push(colEl);
+            const time = inCol.reduce((a, p) => a + (p.currentStep ? p.currentStep.duration : 0), 0);
+            const head = colEl.children[0];
+            const hsig = inCol.length + ":" + Math.round(time / 5);
+            if (head._sig !== hsig) {
+              head._sig = hsig;
+              put(head, el("span", { class: "dot", style: { background: col.dot } }), col.label, el("span", { class: "c", text: inCol.length }),
+                col.live && col.id !== "queued" && inCol.length ? el("span", { class: "tm", text: fmtDur(time) }) : null);
+            }
+            const nodes = [];
+            if (col.id === "done") {
+              const main = inCol.filter((p) => p.outcomeMeta.tone !== "skip");
+              const skipped = inCol.filter((p) => p.outcomeMeta.tone === "skip");
+              main.forEach((p) => nodes.push(cardFor(p, "mini")));
+              if (skipped.length) {
+                const g = colEl._skipH || (colEl._skipH = el("h4"));
+                setText(g, `Skipped or not pursued · ${skipped.length}`);
+                nodes.push(g);
+                skipped.forEach((p) => nodes.push(cardFor(p, "mini")));
+              }
+            } else if (col.id === "needs") {
+              inCol.sort((a, b) => needRank(a) - needRank(b)).forEach((p) => nodes.push(cardFor(p, "need")));
+            } else inCol.forEach((p) => nodes.push(cardFor(p, "full")));
+            if (!nodes.length) {
+              const e = colEl._empty || (colEl._empty = el("div", { class: "col-empty" }));
+              setText(e, col.id === "needs" ? (model.active ? needsHint() : "Nothing needs you") : col.id === "queued" ? "Nothing waiting" : col.id === "done" ? "Nothing finished yet" : "—");
+              nodes.push(e);
+            }
+            nodes.forEach((n) => {
+              if (n.classList && n.classList.contains("card")) {
+                n._moved = Boolean(n._col && n._col !== col.id);
+                n._col = col.id;
+              }
+            });
+            reconcile(colEl.children[1], nodes);
+          }
+          root.classList.toggle("finished", !model.active);
+          reconcile(root, list);
+          for (const [id, c] of cards) {
+            if (!c.isConnected || !first.has(id)) continue;
+            const a = first.get(id);
+            const b = c.getBoundingClientRect();
+            const dx = a.left - b.left;
+            const dy = a.top - b.top;
+            if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+            if (c.animate) c.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration: 520, easing: "cubic-bezier(.2,.8,.2,1)" });
+            if (c._moved) {
+              c.classList.remove("flash");
+              void c.offsetWidth;
+              c.classList.add("flash");
+              c._moved = false;
+            }
+          }
+        }
+        return { root, render };
+      }
+
+      // ===== Stage matrix =====
+      function MatrixView() {
+        const root = el("div");
+        const strip = el("div", { class: "need-strip" });
+        const needCount = el("span", { class: "c" });
+        const sections = el("div");
+        root.append(
+          el("div", { class: "sec-h" }, el("h2", { text: "Needs you" }), needCount), strip, sections,
+          el("div", { class: "mx-legend" },
+            el("span", null, el("i", { style: { background: "var(--ok-bg)", boxShadow: "inset 0 0 0 1px var(--ok)" } }), "done"),
+            el("span", null, el("i", { style: { background: "var(--run-bg)", boxShadow: "inset 0 0 0 1px var(--run)" } }), "running"),
+            el("span", null, el("i", { style: { background: "var(--card)", boxShadow: "0 0 0 2px color-mix(in srgb, var(--warn) 55%, transparent)" } }), "slowest step of a finished item"),
+            el("span", null, el("i", { style: { background: "repeating-linear-gradient(90deg, var(--line-2) 0 3px, transparent 3px 6px)" } }), "skipped")));
+        const fams = {};
+        function famSection(fam) {
+          if (fams[fam.kind]) return fams[fam.kind];
+          const count = el("span", { class: "c" });
+          const mx = el("div", { class: "matrix", role: "table", "aria-label": fam.label + " by step" });
+          mx.appendChild(el("div", { class: "m-row m-head", role: "row" }, el("div", { text: fam.kind === "audit" ? "Repository" : "Candidate" }), fam.steps.map((st) => el("div", { text: st.label })), el("div", { text: "Outcome" }), el("div", { text: "Time" })));
+          const node = el("section", null, el("div", { class: "sec-h" }, el("h2", { text: fam.label }), count, el("span", { class: "r", text: "click a row for details" })), el("div", { class: "panel mx-wrap" }, mx));
+          fams[fam.kind] = { node, count, mx, rows: new Map() };
+          return fams[fam.kind];
+        }
+        function updateRow(row, p, maxDur) {
+          const sig = [p.phase, p.message, p.name, p.steps.map((x) => x.status + Math.round(x.duration) + x.label).join(), Math.round(maxDur / 10), progressText(p)].join("|");
+          if (row._sig === sig) return;
+          row._sig = sig;
+          row.classList.toggle("queued", !p.started && !p.finished);
+          const cells = row.children;
+          put(cells[0], icon(itemIcon(p)),
+            el("div", { class: "pr-l1" }, el("b", { text: p.name, title: p.name }), el("span", { class: "ver", text: p.sub })),
+            el("div", { class: "pr-l2" }, el("span", { class: "msg", text: p.message + progressText(p), title: p.message })));
+          const longest = p.steps.reduce((a, b) => (b.status === "done" && b.duration > (a ? a.duration : 0) ? b : a), null);
+          const n = p.steps.length;
+          p.steps.forEach((st, i) => {
+            const cell = cells[1 + i];
+            cell.className = "st c-" + st.status + (i === 0 ? " first" : "") + (i === n - 1 ? " last" : "") + (p.finished && longest === st && st.duration > 120 ? " hot" : "");
+            const shown = ["done", "running", "failed", "held", "stalled"].includes(st.status) && st.duration > 0;
+            const label = shown ? fmtDur(st.duration) : "";
+            cell.title = `${st.label}: ${st.status}${label ? " · " + label : ""}${st.intervals.length > 1 ? ` (${st.intervals.length} passes)` : ""}`;
+            put(cell, el("span", { class: "pip" }, st.status === "pending" ? null : icon(stepIcon(st.status)), label ? el("span", { text: label }) : null));
+          });
+          put(cells[1 + n], el("span", { class: "outc oc-" + itemTone(p), text: p.finished ? p.outcomeMeta.short : p.started ? "Running" : "Queued" }));
+          put(cells[2 + n], el("span", { text: p.started ? fmtDur(p.elapsed) : "—" }), el("span", { class: "tb" }, el("i", { style: { width: Math.min(100, (p.elapsed / maxDur) * 100) + "%" } })));
+        }
+        function rowFor(sec, p) {
+          let row = sec.rows.get(p.id);
+          if (!row) {
+            row = el("div", { class: "m-row m-item", role: "row", tabindex: "0", onclick: () => openItem(p), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openItem(p); } } },
+              el("div", { class: "pr-cell" }), p.fam.steps.map(() => el("div", { class: "st" })), el("div"), el("div", { class: "tot" }));
+            sec.rows.set(p.id, row);
+          }
+          return row;
+        }
+        function render() {
+          const needs = model.items.filter((p) => visible(p) && p.finished && p.outcomeMeta.needs).sort((a, b) => needRank(a) - needRank(b));
+          setText(needCount, needs.length || "");
+          const nsig = needs.map((p) => p.id + p.message).join();
+          if (strip._sig !== nsig) {
+            strip._sig = nsig;
+            put(strip, needs.length ? needs.map(needCard) : el("div", { class: "need-empty", text: model.active ? `Nothing yet. ${needsHint()}.` : "Nothing needs you." }));
+          }
+          const maxDur = Math.max(1, ...model.items.map((p) => p.elapsed));
+          const secNodes = [];
+          for (const fam of famsPresent()) {
+            const sec = famSection(fam);
+            const list = [sec.mx.firstChild];
+            let n = 0;
+            if (fam.kind === "audit") {
+              for (const p of model.audits.filter(visible).sort((a, b) => a.repo.localeCompare(b.repo))) {
+                const row = rowFor(sec, p);
+                updateRow(row, p, maxDur);
+                list.push(row);
+                n += 1;
+              }
+            } else {
+              for (const repo of visibleRepos()) {
+                const ps = model.cands.filter((p) => p.repo === repo).sort((a, b) => a.firstSeen - b.firstSeen || a.name.localeCompare(b.name));
+                if (!ps.length) continue;
+                const done = ps.filter((p) => p.finished).length;
+                const work = ps.reduce((a, p) => a + p.elapsed, 0);
+                let gh = sec.rows.get("repo:" + repo);
+                if (!gh) {
+                  gh = el("div", { class: "m-row m-repo", role: "row" }, el("div", { class: "r" }));
+                  sec.rows.set("repo:" + repo, gh);
+                }
+                const gsig = done + "/" + ps.length + "/" + Math.round(work / 10);
+                if (gh._sig !== gsig) {
+                  gh._sig = gsig;
+                  put(gh.firstChild, repo, el("span", { text: `${done}/${ps.length} done` }), el("span", { class: "mini" }, el("i", { style: { width: (done / ps.length) * 100 + "%" } })), el("span", { text: fmtDur(work) + " of work" }));
+                }
+                list.push(gh);
+                for (const p of ps) {
+                  const row = rowFor(sec, p);
+                  updateRow(row, p, maxDur);
+                  list.push(row);
+                  n += 1;
+                }
+              }
+            }
+            setText(sec.count, `${n}`);
+            reconcile(sec.mx, list);
+            if (n) secNodes.push(sec.node);
+          }
+          reconcile(sections, secNodes);
+        }
+        return { root, render };
+      }
+
+      // ===== Waterfall =====
+      function WaterfallView() {
+        const root = el("div");
+        const att = el("div", { class: "att-list" });
+        const attCount = el("span", { class: "c" });
+        const pt = el("div");
+        const ptCount = el("span", { class: "c" });
+        const gridlines = el("div", { class: "gridlines" });
+        const ticks = el("div", { class: "ticks" });
+        const lanes = el("div");
+        const now = el("div", { class: "nowline" });
+        const legend = el("div", { class: "legend" });
+        const zoom = el("div", { class: "zoom" });
+        const zb = (id, label) => el("button", { type: "button", class: state.zoom === id ? "on" : "", text: label, onclick: () => { state.zoom = id; for (const b of zoom.children) b.classList.toggle("on", b.textContent === label); render(); } });
+        zoom.append(zb("fit", "Fit to now"), zb("full", "Full run"));
+        root.append(
+          el("div", { class: "twoup" },
+            el("section", { class: "panel" }, el("div", { class: "sec-h" }, el("h2", { text: "Needs attention" }), attCount), att),
+            el("section", { class: "panel" }, el("div", { class: "sec-h" }, el("h2", { text: "Where the time went" }), ptCount), pt)),
+          el("section", { class: "panel wf" },
+            el("div", { class: "wf-tools" }, legend, zoom),
+            el("div", { class: "wf-scroll" }, el("div", { class: "wf-inner" }, gridlines, el("div", { class: "axis" }, el("div", { class: "lab", text: "Repository / item" }), ticks), lanes, now))));
+        const nodes = new Map();
+        const pct = (v, end) => (v / end) * 100 + "%";
+        function renderLegend() {
+          const fams = famsPresent();
+          const sig = fams.map((f) => f.kind).join();
+          if (legend._sig === sig) return;
+          legend._sig = sig;
+          const parts = [];
+          fams.forEach((f, i) => {
+            if (i) parts.push(el("span", { class: "sep" }));
+            parts.push(legendFor(f));
+          });
+          parts.push(el("span", { class: "sep" }), el("span", null, el("i", { class: "q" }), "Queued / waiting for you at the gate"));
+          put(legend, parts);
+        }
+        function renderAtt() {
+          const items = model.items.filter((p) => visible(p) && p.finished && p.outcomeMeta.needs).sort((a, b) => needRank(a) - needRank(b));
+          setText(attCount, items.length || "");
+          const sig = items.map((p) => p.id + p.outcome).join();
+          if (att._sig === sig) return;
+          att._sig = sig;
+          if (!items.length) {
+            put(att, el("div", { style: { padding: "8px 4px", color: "var(--faint)" }, text: model.active ? "Nothing yet." : "Nothing needs you." }));
+            return;
+          }
+          put(att, items.map((p) => {
+            const tone = { held: "var(--warn)", fail: "var(--fail)", skip: "var(--muted)", ready: "var(--accent)" }[p.outcomeMeta.tone] || "var(--muted)";
+            return el("button", { class: "att-row", type: "button", onclick: () => openItem(p) }, icon(itemIcon(p)),
+              el("span", { class: "t" }, p.kind === "audit" ? `Audit ${p.repo}` : p.name, el("span", { text: p.kind === "audit" ? p.message : p.repo })),
+              el("span", { class: "k", style: { color: tone }, text: (p.outcomeMeta.cta || "open").replace(/\s*→$/, "").toLowerCase() }), icon("chevron", "chev"));
+          }));
+        }
+        function renderPt() {
+          const fams = famsPresent();
+          let total = 0;
+          const famRows = fams.map((fam) => {
+            const tot = Object.fromEntries(fam.steps.map((st) => [st.id, 0]));
+            for (const p of model.items.filter((x) => visible(x) && x.kind === fam.kind)) for (const st of p.steps) tot[st.id] += st.duration || 0;
+            const sum = Object.values(tot).reduce((a, b) => a + b, 0);
+            total += sum;
+            return { fam, tot, sum };
+          });
+          setText(ptCount, total ? `${fmtDur(total)} of agent work` : "");
+          const sig = state.repo + famRows.map((r) => r.fam.kind + r.fam.steps.map((st) => Math.round(r.tot[st.id] / 5)).join()).join("|");
+          if (pt._sig === sig) return;
+          pt._sig = sig;
+          const all = model.items.filter(visible).flatMap((p) => p.steps.filter((x) => x.duration > 0).map((x) => ({ p, x })));
+          all.sort((a, b) => b.x.duration - a.x.duration);
+          const max = all[0] ? all[0].x.duration : 1;
+          put(pt,
+            famRows.map(({ fam, tot, sum }) => el("div", { class: "pt-fam" },
+              famRows.length > 1 ? el("h4", { text: fam.label }) : null,
+              el("div", { class: "pt-bar" }, fam.steps.map((st) => el("i", { title: `${st.label}: ${fmtDur(tot[st.id])}`, style: { background: st.color, flexGrow: String(sum ? tot[st.id] / sum : 0) } }))),
+              el("div", { class: "pt-rows" }, fam.steps.map((st) => el("div", { class: "pt-row" }, el("i", { style: { background: st.color } }), el("span", { text: st.label }), el("span", { class: "n", text: sum ? Math.round((tot[st.id] / sum) * 100) + "%" : "—" })))))),
+            el("div", { class: "hot-list" }, all.length ? el("div", { text: "Longest steps" }) : null, all.slice(0, 3).map(({ p, x }) =>
+              el("div", null, el("span", { class: "bar", style: { width: Math.max(6, (x.duration / max) * 90) + "px", background: x.color } }), el("b", { text: fmtDur(x.duration) }), ` ${x.label} · ${p.kind === "audit" ? "audit" : p.name} `, el("span", { text: p.repo })))));
+        }
+        function lane(p) {
+          let ln = nodes.get(p.id);
+          if (!ln) {
+            ln = el("div", { class: "lane item", role: "button", tabindex: "0", onclick: () => openItem(p), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openItem(p); } } },
+              el("div", { class: "lab" }), el("div", { class: "track" }, el("div", { class: "queue" }), el("div", { class: "bar-wrap" }, el("div", { class: "segs" }), el("div", { class: "bar-end" }))));
+            nodes.set(p.id, ln);
+          }
+          return ln;
+        }
+        /** `solo`: a repo with only its audit gets one lane, named after the repo. */
+        function updateLane(ln, p, end, solo) {
+          const [lab, track] = ln.children;
+          ln.classList.toggle("solo", Boolean(solo));
+          const lsig = itemIcon(p) + p.name + p.sub + Boolean(solo);
+          if (lab._sig !== lsig) {
+            lab._sig = lsig;
+            put(lab, icon(itemIcon(p)), el("div", { class: "lab-main", title: p.name },
+              el("b", { text: p.kind === "audit" && !solo ? "Audit" : p.name }), solo ? kindTag(p) : el("span", { class: "v", text: p.sub })));
+          }
+          const [q, wrap] = track.children;
+          const qStart = Math.max(0, p.firstSeen);
+          const qEnd = p.started ? p.startT : p.finished ? p.endT : model.t;
+          q.style.display = qEnd - qStart > 5 ? "" : "none";
+          q.style.left = pct(qStart, end);
+          q.style.width = pct(Math.max(0, qEnd - qStart), end);
+          const showBar = p.started;
+          wrap.style.display = showBar ? "" : "none";
+          if (!showBar) return;
+          const span = Math.max(1, p.endT - p.startT);
+          wrap.style.left = pct(p.startT, end);
+          wrap.style.width = `max(3px, ${pct(span, end)})`;
+          const segs = wrap.children[0];
+          const want = [];
+          for (const st of p.steps) for (const iv of st.intervals) if (iv.end > iv.start) want.push({ st, iv });
+          while (segs.children.length < want.length) segs.appendChild(el("div", { class: "seg" }));
+          while (segs.children.length > want.length) segs.removeChild(segs.lastChild);
+          want.forEach(({ st, iv }, i) => {
+            const seg = segs.children[i];
+            seg.className = "seg " + st.status;
+            seg.style.background = st.color;
+            seg.style.left = ((iv.start - p.startT) / span) * 100 + "%";
+            seg.style.width = `max(2px, ${((iv.end - iv.start) / span) * 100}%)`;
+            seg.dataset.item = p.id;
+            seg.dataset.step = st.id;
+          });
+          const endLbl = wrap.children[1];
+          const esig = itemIcon(p) + fmtDur(p.elapsed) + (p.currentStep ? p.currentStep.id : "") + progressText(p);
+          if (endLbl._sig === esig) return;
+          endLbl._sig = esig;
+          if (p.finished) put(endLbl, icon(itemIcon(p)), el("span", { class: "oc oc-t-" + itemTone(p), text: p.outcomeMeta.short }), el("span", { text: fmtDur(p.elapsed) }));
+          else put(endLbl, el("span", { text: fmtDur(p.elapsed) }), el("span", { text: "· " + (p.currentStep ? p.currentStep.label.toLowerCase() : "") + progressText(p) }));
+        }
+        function render() {
+          renderLegend();
+          renderAtt();
+          renderPt();
+          const end = Math.max(60, state.zoom === "fit" && model.active ? model.t * 1.25 : model.t);
+          const step = [30, 60, 120, 300, 600, 900, 1200, 1800, 3600, 7200, 14400].find((o) => end / o <= 9) || 28800;
+          const tsig = step + ":" + Math.round(end / 5);
+          if (ticks._sig !== tsig) {
+            ticks._sig = tsig;
+            clear(ticks);
+            clear(gridlines);
+            for (let x = 0; x <= end; x += step) {
+              ticks.appendChild(el("div", { class: "tick", style: { left: pct(x, end) }, text: x === 0 ? fmtWall(0) : "+" + fmtDur(x) }));
+              gridlines.appendChild(el("i", { style: { left: pct(x, end) } }));
+            }
+          }
+          now.classList.toggle("hidden", !model.active);
+          zoom.classList.toggle("hidden", !model.active);
+          now.style.left = `calc(var(--label-w) + (100% - var(--label-w)) * ${model.t / end})`;
+          now.dataset.t = fmtClock(model.t);
+          const list = [];
+          let rootLane = nodes.get("root");
+          if (!rootLane) {
+            rootLane = el("div", { class: "lane root" }, el("div", { class: "lab", text: "Run" }), el("div", { class: "track" }));
+            nodes.set("root", rootLane);
+          }
+          const cols = { audit: "var(--s-a-research)", execute: "var(--s-c-work)", report: "var(--ok)" };
+          const bars = model.runSteps.filter((r) => r.status !== "pending").map((r) =>
+            el("div", { class: "bar-wrap", style: { left: pct(r.start, end), width: `max(3px, ${pct(r.elapsed, end)})` }, title: `${r.label} · ${fmtDur(r.elapsed)}` },
+              el("div", { class: "segs" }, el("div", { class: "seg" + (r.status === "running" ? " running" : ""), style: { left: "0", width: "100%", background: cols[r.id], opacity: r.id === "execute" ? ".55" : "1" } }))));
+          if (model.gate) {
+            const g = model.gate;
+            bars.push(el("div", { class: "bar-wrap", style: { left: pct(g.start, end), width: `max(3px, ${pct(g.end - g.start, end)})` }, title: `Gate: waiting for you to pick candidates · ${fmtDur(g.end - g.start)}` },
+              el("div", { class: "segs" }, el("div", { class: "seg gate", style: { left: "0", width: "100%" } }))));
+          }
+          put(rootLane.children[1], bars);
+          list.push(rootLane);
+          for (const repo of visibleRepos()) {
+            const ps = model.items.filter((p) => p.repo === repo).sort((a, b) => (a.kind === b.kind ? a.firstSeen - b.firstSeen || a.name.localeCompare(b.name) : a.kind === "audit" ? -1 : 1));
+            if (!ps.length) continue;
+            if (ps.length === 1 && ps[0].kind === "audit") {
+              const ln = lane(ps[0]);
+              updateLane(ln, ps[0], end, true);
+              list.push(ln);
+              continue;
+            }
+            let rl = nodes.get("repo:" + repo);
+            if (!rl) {
+              rl = el("div", { class: "lane repo", role: "button", tabindex: "0", "aria-label": `Toggle ${repo}`, onclick: () => toggleRepo(repo), onkeydown: (e) => { if (e.key === "Enter") toggleRepo(repo); } }, el("div", { class: "lab" }), el("div", { class: "track" }));
+              nodes.set("repo:" + repo, rl);
+            }
+            rl.classList.toggle("collapsed", state.collapsed.has(repo));
+            const done = ps.filter((p) => p.finished).length;
+            const rsig = done + "/" + ps.length + state.collapsed.has(repo);
+            if (rl._sig !== rsig) {
+              rl._sig = rsig;
+              put(rl.children[0], icon("chevron", "chev"), repo, el("span", { class: "n", text: `${done}/${ps.length}` }));
+            }
+            list.push(rl);
+            if (state.collapsed.has(repo)) continue;
+            for (const p of ps) {
+              const ln = lane(p);
+              updateLane(ln, p, end);
+              list.push(ln);
+            }
+          }
+          reconcile(lanes, list);
+        }
+        function toggleRepo(repo) {
+          if (state.collapsed.has(repo)) state.collapsed.delete(repo);
+          else state.collapsed.add(repo);
+          render();
+        }
+        const tip = $("tip");
+        root.addEventListener("mousemove", (e) => {
+          const seg = e.target.closest && e.target.closest(".seg[data-item]");
+          if (!seg || !model) {
+            tip.classList.remove("on");
+            return;
+          }
+          const p = model.items.find((x) => x.id === seg.dataset.item);
+          const st = p && p.steps.find((x) => x.id === seg.dataset.step);
+          if (!st) return;
+          put(tip, el("b", { text: `${st.label} · ${fmtDur(st.duration)}${st.intervals.length > 1 ? ` in ${st.intervals.length} passes` : ""}` }),
+            el("div", { class: "m", text: `${p.kind === "audit" ? "audit " + p.repo : p.name} · ${fmtWall(st.start)} → ${st.status === "running" ? "now" : fmtWall(st.end)}` }),
+            st.messages.length ? el("ul", null, st.messages.slice(-4).map((m) => el("li", { text: m.text }))) : null);
+          tip.classList.add("on");
+          tip.style.left = Math.min(window.innerWidth - tip.offsetWidth - 12, e.clientX + 14) + "px";
+          tip.style.top = e.clientY + 16 + "px";
+        });
+        root.addEventListener("mouseleave", () => tip.classList.remove("on"));
+        return { root, render };
+      }
+      const VIEW_FACTORIES = { board: BoardView, matrix: MatrixView, waterfall: WaterfallView };
+
+      /** Step list for a detail sheet: status, label and time spent per step. */
+      function stepListSection(p) {
+        if (!p) return null;
+        return el("div", { class: "sh-sec" },
+          el("h3", { text: `Steps · ${p.finished ? p.outcomeMeta.label : p.started ? "running" : "queued"}${p.started ? " · " + fmtDur(p.elapsed) : ""}` }),
+          el("div", { class: "step-list" }, p.steps.map((st) => el("div", { class: "step-row " + st.status },
+            icon(stepIcon(st.status)),
+            el("span", { text: st.label + (st.intervals.length > 1 ? ` (${st.intervals.length} passes)` : "") + (p.progress && st.status === "running" && st.id === "research" ? ` ${p.progress.done}/${p.progress.total}` : "") }),
+            el("span", { class: "d", text: st.duration > 0 ? fmtDur(st.duration) : st.status }),
+          ))));
+      }
+      const itemById = (id) => (model ? model.items.find((p) => p.id === id) : null);
+
       // ── Modals ──────────────────────────────────────────────────────────────
       function closeModal() {
         if (state.logSource) { state.logSource.close(); state.logSource = null; }
@@ -1011,8 +2036,7 @@
       function openCandidateModal(candId) {
         if (state.logSource) { state.logSource.close(); state.logSource = null; }
         state.openModal = { kind: "candidate", candId };
-        const cur = state.detail && (state.detail.candidates || []).find((c) => c.candId === candId);
-        state.openModalSig = cur ? JSON.stringify({ state: cur.state, verifier: cur.verifier, proofs: cur.proofs }) : "";
+        state.openModalSig = modalSig();
         renderModal();
         $("modal").classList.add("open");
       }
@@ -1024,9 +2048,10 @@
         $("modal").classList.add("open");
       }
 
-      function openInventoryModal(repoId, repo) {
+      function openRepoModal(repoId, repo) {
         if (state.logSource) { state.logSource.close(); state.logSource = null; }
-        state.openModal = { kind: "inventory", repoId, repo };
+        state.openModal = { kind: "repo", repoId, repo };
+        state.openModalSig = modalSig();
         renderModal();
         $("modal").classList.add("open");
       }
@@ -1071,26 +2096,71 @@
           return;
         }
 
-        if (state.openModal.kind === "inventory") {
+        if (state.openModal.kind === "repo") {
           const { repoId, repo } = state.openModal;
-          const pre = el("pre", { class: "log-box", text: "Loading inventory.md…" });
+          const repoEntry = (d.repos || []).find((r) => r.repoId === repoId);
+          const rs = (repoEntry && repoEntry.state) || { repo };
+          const item = itemById("repo:" + repoId);
+          const repoEvents = (state.events.length ? state.events : d.recentEvents || []).filter((ev) => ev && ev.repo === repo && !ev.slug);
+          const shortlisted = (d.shortlist || []).filter((x) => x.repo === repo);
+          const pre = el("pre", { class: "log-box", text: repoEntry && repoEntry.hasInventory ? "Loading inventory.md…" : "No inventory.md written yet." });
+          const facts = [
+            ["Phase", rs.phase || "—"],
+            ["Stacks", (rs.stacks || []).join(", ") || "—"],
+            ["Direct deps", typeof rs.directDepsCount === "number" ? String(rs.directDepsCount) : "—"],
+            ["Shortlisted", String(shortlisted.length)],
+            ["OSV upgrades", String((rs.osvUpgrades || []).length || rs.osvUpgradeAlerts || 0)],
+            ["Ledger hits", String((rs.ledgerRechecks || []).length || rs.ledgerRecheckHits || 0)],
+            ["Prune PRs", (rs.existingPrunePrs || []).length ? `${rs.existingPrunePrs.length} existing` : "None"],
+          ];
+          if (rs.busyReason) facts.push(["Busy", rs.busyReason]);
+          if (rs.error) facts.push(["Error", rs.error]);
           put(sheet,
             el("div", { class: "sh-head" },
-              el("div", null, el("h2", { text: `Inventory · ${repo}` }), el("div", { class: "sub", text: "Phase A dependency inventory" })),
+              el("div", null,
+                el("h2", null, el("span", { text: repo }), el("span", { class: "badge " + repoPhaseTone(rs.phase), text: rs.phase || "—" })),
+                el("div", { class: "sub" }, el("span", { text: "Phase A repository audit" }), rs.defaultBranch ? el("span", { class: "mono", text: rs.defaultBranch }) : null, rs.auditHeadSha ? el("span", { class: "mono", text: rs.auditHeadSha.slice(0, 8) }) : null),
+              ),
               el("button", { type: "button", class: "close-btn", text: "✕", "aria-label": "Close", onclick: closeModal }),
             ),
-            el("div", { class: "sh-body single" }, el("div", { class: "sh-right" }, pre)),
+            el("div", { class: "sh-body" },
+              el("div", { class: "sh-left" },
+                stepListSection(item),
+                el("div", { class: "sh-sec" }, el("h3", { text: "Audit" }), el("dl", { class: "facts" }, facts.map(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]))),
+                el("div", { class: "sh-sec" },
+                  el("h3", { text: `Events (${repoEvents.length})` }),
+                  repoEvents.length === 0
+                    ? el("div", { class: "empty-box", text: "No audit events recorded." })
+                    : el("div", { class: "timeline" }, repoEvents.map((ev) => el("div", { class: "tl-row" },
+                        el("span", { class: "tm", text: fmtTimeShort(ev.ts) }),
+                        el("div", null, el("b", { text: ev.phase || ev.type }), ev.message ? [" — ", el("span", { style: { color: "var(--muted)" }, text: ev.message })] : null),
+                      ))),
+                ),
+              ),
+              el("div", { class: "sh-right" },
+                el("div", { class: "sh-sec" },
+                  el("h3", { text: `Shortlisted here (${shortlisted.length})` }),
+                  shortlisted.length === 0
+                    ? el("div", { class: "empty-box", text: "Nothing shortlisted (yet)." })
+                    : el("div", { class: "item-list" }, shortlisted.map((x) => el("div", { class: "item-row" },
+                        el("div", { class: "top" }, el("b", { text: x.packageName }), el("span", { class: "badge " + verdictTone(x.verdict), text: x.verdict }),
+                          el("span", { class: "rubric " + rubricClass(x.payoff, true), text: `payoff ${x.payoff}` }), el("span", { class: "rubric " + rubricClass(x.risk, false), text: `risk ${x.risk}` })),
+                        el("div", { class: "note", text: x.reason }),
+                      ))),
+                ),
+                el("div", { class: "sh-sec" }, el("h3", { text: "inventory.md" }), pre),
+              ),
+            ),
           );
-          const repoEntry = (d.repos || []).find((r) => r.repoId === repoId);
-          if (state.isStatic && repoEntry && repoEntry.embeddedInventory) {
-            pre.textContent = repoEntry.embeddedInventory;
-          } else if (!state.isStatic) {
-            fetch(`/api/runs/${encodeURIComponent(d.runId)}/repos/${encodeURIComponent(repoId)}/inventory`)
-              .then((r) => (r.ok ? r.text() : `Unavailable (${r.status})`))
-              .then((txt) => { pre.textContent = txt; })
-              .catch(() => { pre.textContent = "Failed to load inventory.md"; });
-          } else {
-            pre.textContent = "Inventory file not embedded in offline report.";
+          if (repoEntry && repoEntry.hasInventory) {
+            if (state.isStatic) {
+              pre.textContent = repoEntry.embeddedInventory || "Inventory file not embedded in offline report.";
+            } else {
+              fetch(`/api/runs/${encodeURIComponent(d.runId)}/repos/${encodeURIComponent(repoId)}/inventory`)
+                .then((r) => (r.ok ? r.text() : `Unavailable (${r.status})`))
+                .then((txt) => { pre.textContent = txt; })
+                .catch(() => { pre.textContent = "Failed to load inventory.md"; });
+            }
           }
           return;
         }
@@ -1107,8 +2177,8 @@
           (ev) => ev && ev.repo === s.repo && ev.slug === s.slug,
         );
 
-        // Left pane: Timeline + Diff Scope + Usage
-        const leftChildren = [];
+        // Left pane: Steps + Timeline + Diff Scope + Usage
+        const leftChildren = [stepListSection(itemById(entry.candId))];
         leftChildren.push(el("div", { class: "sh-sec" },
           el("h3", { text: `Step Timeline (${candEvents.length})` }),
           candEvents.length === 0
@@ -1345,41 +2415,83 @@
         }
       });
 
+      // ── Render loop ────────────────────────────────────────────────────────
+      let raf = 0;
+      function render() {
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => {
+          // A report is a snapshot: its clock stops when it was written.
+          const nowMs = state.isStatic ? Date.parse(STATIC_DATA.generatedAt) || Date.now() : Date.now();
+          const evs = state.events.length ? state.events : (state.detail && state.detail.recentEvents) || [];
+          model = state.detail ? buildModel(state.detail, evs, nowMs) : null;
+          renderHeader();
+          mountView();
+        });
+      }
+
+      function modalSig() {
+        const d = state.detail;
+        const m = state.openModal;
+        if (!d || !m) return "";
+        if (m.kind === "candidate") {
+          const cur = (d.candidates || []).find((c) => c.candId === m.candId);
+          return cur ? JSON.stringify({ state: cur.state, verifier: cur.verifier, proofs: cur.proofs }) : "";
+        }
+        if (m.kind === "repo") {
+          const cur = (d.repos || []).find((r) => r.repoId === m.repoId);
+          return cur ? JSON.stringify(cur.state) + (d.shortlist || []).filter((x) => x.repo === m.repo).length : "";
+        }
+        return "";
+      }
+      /** Re-render an open detail sheet only when what it shows changed (keeps scroll and log streams). */
+      function refreshOpenModal() {
+        if (!state.openModal || state.openModal.kind === "usage") return;
+        const sig = modalSig();
+        if (sig !== state.openModalSig) {
+          state.openModalSig = sig;
+          // Steps come from the model: rebuild it first so the sheet shows the new phase.
+          const nowMs = state.isStatic ? Date.parse(STATIC_DATA.generatedAt) || Date.now() : Date.now();
+          model = state.detail ? buildModel(state.detail, state.events.length ? state.events : state.detail.recentEvents || [], nowMs) : null;
+          renderModal();
+        }
+      }
+
       // ── Live SSE + Run Switching ────────────────────────────────────────────
       function selectRun(runId) {
         if (!runId) return;
         state.runId = runId;
         state.events = [];
+        state.seenSeq = new Set();
+        state.repo = null;
+        // Item ids repeat across runs: start every view from fresh DOM.
+        for (const k of Object.keys(views)) delete views[k];
+        if (state.openModal) closeModal();
         if (state.eventSource) { state.eventSource.close(); state.eventSource = null; }
-        history.replaceState(null, "", `#run=${encodeURIComponent(runId)}`);
+        writeHash();
         state.connection = "connecting";
-        renderHeader();
+        render();
 
         const es = new EventSource(`/api/runs/${encodeURIComponent(runId)}/events`);
         state.eventSource = es;
-        es.onopen = () => { state.connection = "live"; renderHeader(); };
-        es.onerror = () => { state.connection = "connecting"; renderHeader(); };
+        es.onopen = () => { state.connection = "live"; render(); };
+        es.onerror = () => { state.connection = "connecting"; render(); };
         es.addEventListener("snapshot", (ev) => {
           try {
             state.detail = JSON.parse(ev.data);
             state.connection = "live";
-            renderHeader();
             renderBody();
-            if (state.openModal && state.openModal.kind === "candidate") {
-              const cur = (state.detail.candidates || []).find((c) => c.candId === state.openModal.candId);
-              const sig = cur ? JSON.stringify({ state: cur.state, verifier: cur.verifier, proofs: cur.proofs }) : "";
-              if (sig !== state.openModalSig) {
-                state.openModalSig = sig;
-                renderModal();
-              }
-            }
+            refreshOpenModal();
+            render();
           } catch {}
         });
         es.addEventListener("run-event", (ev) => {
           try {
-            const parsed = JSON.parse(ev.data);
-            state.events.push(parsed);
-            if (state.events.length > 5000) state.events = state.events.slice(-5000);
+            const seq = ev.lastEventId;
+            if (seq && state.seenSeq.has(seq)) return;
+            if (seq) state.seenSeq.add(seq);
+            state.events.push(JSON.parse(ev.data));
+            if (state.events.length > 20000) state.events.splice(0, state.events.length - 20000);
+            render();
           } catch {}
         });
       }
@@ -1390,23 +2502,24 @@
           if (!resp.ok) throw new Error(String(resp.status));
           const data = await resp.json();
           state.runs = data.runs || [];
-          const hashRun = new URLSearchParams(window.location.hash.replace(/^#/, "")).get("run");
+          const hashRun = hashParams().get("run");
           const chosen = (hashRun && state.runs.some((r) => r.runId === hashRun)) ? hashRun : data.defaultRunId;
           if (chosen) selectRun(chosen);
-          else { state.connection = "live"; renderHeader(); }
+          else { state.connection = "live"; render(); }
         } catch {
           state.connection = "error";
-          renderHeader();
+          render();
         }
-        setInterval(() => { if (state.detail && state.detail.active) renderHeader(); }, 1000);
+        setInterval(() => { if (state.detail && state.detail.active) render(); }, 1000);
       }
 
+      renderGear();
       if (state.isStatic && STATIC_DATA && STATIC_DATA.detail) {
         state.detail = STATIC_DATA.detail;
         state.runId = STATIC_DATA.detail.runId;
         state.events = STATIC_DATA.events || [];
-        renderHeader();
         renderBody();
+        render();
       } else {
         bootLive();
       }

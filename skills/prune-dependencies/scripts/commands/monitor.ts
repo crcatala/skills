@@ -83,7 +83,10 @@ export async function cliMonitor(argv: string[]): Promise<void> {
   let demoTempDir: string | null = null;
   let stopSim: (() => void) | null = null;
   let demoActiveRunDir: string | null = null;
-  let startDemoSimulationFn: ((runDir: string) => () => void) | null = null;
+  let demoAuditRunDir: string | undefined;
+  let startDemoSimulationFn:
+    | ((runDir: string, intervalMs?: number, auditRunDir?: string) => () => void)
+    | null = null;
   if (demoMode) {
     // Lazily load demo fixtures only when --demo is requested.
     const demo = await import("../lib/demo-fixture.ts");
@@ -91,6 +94,7 @@ export async function cliMonitor(argv: string[]): Promise<void> {
     stateRoot = demoTempDir;
     const seeded = demo.seedDemoState(demoTempDir);
     demoActiveRunDir = seeded.activeRunDir;
+    demoAuditRunDir = seeded.auditRunDir;
     startDemoSimulationFn = demo.startDemoSimulation;
     if (!runIdFlag) runIdFlag = seeded.activeRunId;
   }
@@ -131,7 +135,7 @@ export async function cliMonitor(argv: string[]): Promise<void> {
           `Demo mode: synthetic multi-repo fleet fixture in ${stateRoot}${simEnabled ? " (live simulation active; pass --no-sim for static)" : " (static snapshot)"}`,
         );
         if (simEnabled && demoActiveRunDir && startDemoSimulationFn) {
-          stopSim = startDemoSimulationFn(demoActiveRunDir);
+          stopSim = startDemoSimulationFn(demoActiveRunDir, undefined, demoAuditRunDir);
         }
       } else {
         console.log(`API base: ${handle.url}/api/runs (bound strictly to 127.0.0.1)`);
@@ -198,7 +202,7 @@ export async function cliMonitor(argv: string[]): Promise<void> {
       refreshMs,
       onStartLive: () => {
         if (demoMode && simEnabled && demoActiveRunDir && startDemoSimulationFn) {
-          stopSim = startDemoSimulationFn(demoActiveRunDir);
+          stopSim = startDemoSimulationFn(demoActiveRunDir, undefined, demoAuditRunDir);
         }
       },
     });

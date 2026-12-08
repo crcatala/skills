@@ -38,8 +38,9 @@ node {baseDir}/scripts/cli.ts spawn --check [--probe] [--role worker|verifier] [
     attributed. Never silently run `native` workers inline in the orchestrator
     session—reserve inline execution strictly for `--worker self`.
   - Before starting a `native` or `self` worker, emit `--phase working` so live
-    `monitor` reflects active work; before starting a `native` verifier, emit
-    `--phase verifying`.
+    `monitor` reflects active work (`workspace verify-prepare` already marks the
+    candidate `verifying` for the verifier). Pass `--message "<what it is doing>"`
+    on emits; the monitor shows it on the candidate's card.
   - For a native Blind Verifier, write its reply to
     `<runDir>/candidates/<candKey>/verifier.md` (it must include both `VERDICT:`
     and the exact 40-char `HEAD_SHA:` line) and persist it via:

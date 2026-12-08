@@ -16,6 +16,7 @@ import {
 import { formatSkillBuild } from "./skill-build.ts";
 import { candidateKey, candidateSlug } from "./state.ts";
 import {
+  ACTIVE_REPO_AUDIT_PHASES,
   TERMINAL_CANDIDATE_PHASES,
   type AgentSessionStats,
   type AgentUsageRecord,
@@ -898,7 +899,7 @@ export function computePruneScoreboardCounts(
   for (const rs of repoStates) {
     repoNames.add(rs.repo);
     if (rs.phase === "audited") reposAudited += 1;
-    else if (rs.phase === "auditing") reposAuditing += 1;
+    else if (ACTIVE_REPO_AUDIT_PHASES.has(rs.phase)) reposAuditing += 1;
     else if (rs.phase === "repo-busy") reposBusy += 1;
     else if (rs.phase === "failed") reposFailed += 1;
     if (typeof rs.directDepsCount === "number") directDepsTotal += rs.directDepsCount;

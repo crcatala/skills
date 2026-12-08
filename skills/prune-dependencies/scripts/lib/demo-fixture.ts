@@ -19,6 +19,8 @@ import type {
   AuditCandidateSummary,
   CandidatePhase,
   CandidateStateRecord,
+  RepoAuditPhase,
+  RepoStateRecord,
   VerifierRecord,
 } from "./types.ts";
 
@@ -104,11 +106,62 @@ function replayCandidatePhases(
   }
 }
 
+/**
+ * Replays one repository audit through the Phase A steps between `start` and
+ * `end` (fractions of the span per step), with research progress ticks, and
+ * logs the final `audited` event at `end`. The caller writes the audited state.
+ */
+function replayAuditSteps(
+  runDir: string,
+  repo: string,
+  start: Date,
+  end: Date,
+  researchTotal: number,
+  options: { stopAt?: RepoAuditPhase; researchDone?: number } = {},
+): void {
+  const span = end.getTime() - start.getTime();
+  const at = (f: number) => new Date(start.getTime() + Math.round(span * f));
+  const emit = (phase: RepoAuditPhase, ts: Date, message: string, progress?: { done: number; total: number }) => {
+    upsertRepoState(runDir, repo, { phase, ...(progress ? { researchProgress: progress } : {}) }, ts);
+    appendEvent(runDir, {
+      ts: ts.toISOString(),
+      type: "repo-phase",
+      repo,
+      phase,
+      message,
+      ...(progress ? { data: { progress } } : {}),
+    });
+  };
+  const plan: Array<[RepoAuditPhase, number, string]> = [
+    ["auditing", 0, "Audit worktree ready at main"],
+    ["inventorying", 0.06, "Reading manifests and lockfiles; computing lockfile weight"],
+    ["triaging", 0.3, "Classifying direct dependencies against the rubric"],
+    ["researching", 0.42, `Researching ${researchTotal} ambiguous candidates`],
+    ["scanning", 0.88, "OSV querybatch across lockfiles"],
+  ];
+  for (const [phase, f, message] of plan) {
+    if (phase === "researching") {
+      const done = options.stopAt === "researching" ? (options.researchDone ?? 0) : researchTotal;
+      emit(phase, at(f), message, { done: 0, total: researchTotal });
+      for (let i = 1; i <= done; i += 1) {
+        emit(phase, at(f + ((0.88 - f) * i) / (researchTotal + 1)), `Researched candidate ${i}/${researchTotal}`, { done: i, total: researchTotal });
+      }
+    } else {
+      emit(phase, at(f), message);
+    }
+    if (phase === options.stopAt) return;
+  }
+  appendEvent(runDir, { ts: end.toISOString(), type: "repo-phase", repo, phase: "audited", message: "Audit complete" });
+}
+
 export interface DemoStateResult {
   activeRunId: string;
   activeRunDir: string;
   historicalRunId: string;
   historicalRunDir: string;
+  /** A live audit-only fleet run caught mid-Phase A (pick it in the run selector). */
+  auditRunId: string;
+  auditRunDir: string;
 }
 
 const WEB_APP_SHORTLIST: AuditCandidateSummary[] = [
@@ -357,6 +410,11 @@ export function seedDemoState(
     },
   });
 
+  // Three audits ran in parallel (max_parallel_repos = 3), each step logged.
+  const hAt = (sec: number) => new Date(histStart.getTime() + sec * 1000);
+  replayAuditSteps(historicalRunDir, "acme/web-app", hAt(15), hAt(250), WEB_APP_SHORTLIST.length + 2);
+  replayAuditSteps(historicalRunDir, "acme/cli-tool", hAt(20), hAt(200), CLI_TOOL_SHORTLIST.length + 1);
+  replayAuditSteps(historicalRunDir, "acme/data-sync", hAt(26), hAt(310), DATA_SYNC_SHORTLIST.length + 2);
   upsertRepoState(
     historicalRunDir,
     "acme/web-app",
@@ -370,7 +428,7 @@ export function seedDemoState(
       ledgerRecheckHits: 1,
       stacks: ["TypeScript (pnpm)"],
     },
-    new Date(histStart.getTime() + 120_000),
+    hAt(250),
   );
   upsertRepoState(
     historicalRunDir,
@@ -385,7 +443,7 @@ export function seedDemoState(
       ledgerRecheckHits: 0,
       stacks: ["TypeScript (npm)"],
     },
-    new Date(histStart.getTime() + 210_000),
+    hAt(200),
   );
   upsertRepoState(
     historicalRunDir,
@@ -400,9 +458,67 @@ export function seedDemoState(
       ledgerRecheckHits: 0,
       stacks: ["Python (uv)"],
     },
-    new Date(histStart.getTime() + 310_000),
+    hAt(310),
   );
   finishRun(historicalRunDir, histEnd);
+
+  // ── 2. Live audit-only fleet run, mid-Phase A ──────────────────────────────
+  const auditStart = new Date(now.getTime() - 6 * 60 * 1000);
+  const auditRunId = "20261205-125500-demo03";
+  const ago = (sec: number) => new Date(now.getTime() - sec * 1000);
+  const { runDir: auditRunDir } = initRun({
+    stateRoot,
+    mode: "audit-only",
+    repos: fleetRepos,
+    owner: "acme",
+    configSources: ["~/.config/prune-dependencies/config.json (demo)"],
+    keepRuns: 20,
+    runId: auditRunId,
+    now: auditStart,
+    skill: { id: "demo3a9f10c2", path: "skills/prune-dependencies", files: 34 },
+  });
+  writeDiscoveryResult(auditRunDir, {
+    runId: auditRunId,
+    discoveredAt: ago(345).toISOString(),
+    scope: { owner: "acme", repos: fleetRepos },
+    repos: fleetRepos
+      .filter((r) => r !== "acme/legacy-worker")
+      .map((repo) => ({ repo, defaultBranch: "main", existingPrunePrs: [] })),
+    skippedBusy: [{ repo: "acme/legacy-worker", reason: "Lease held by run 20261205-124000-other1 (pid 48210)" }],
+    excludedRepos: [],
+    warnings: [],
+  });
+  for (const repo of ["acme/billing-rails", "acme/edge-proxy"]) {
+    upsertRepoState(auditRunDir, repo, { phase: "discovered", defaultBranch: "main" }, ago(345));
+  }
+  upsertRepoState(
+    auditRunDir,
+    "acme/legacy-worker",
+    { phase: "repo-busy", busyReason: "Lease held by run 20261205-124000-other1 (pid 48210)" },
+    ago(345),
+  );
+  replayAuditSteps(auditRunDir, "acme/web-app", ago(335), ago(110), WEB_APP_SHORTLIST.length + 1);
+  upsertRepoState(
+    auditRunDir,
+    "acme/web-app",
+    {
+      phase: "audited",
+      defaultBranch: "main",
+      directDepsCount: 48,
+      candidatesCount: WEB_APP_SHORTLIST.length,
+      shortlist: WEB_APP_SHORTLIST,
+      stacks: ["TypeScript (pnpm)"],
+    },
+    ago(110),
+  );
+  replayAuditSteps(auditRunDir, "acme/cli-tool", ago(325), ago(25), 4, { stopAt: "researching", researchDone: 2 });
+  upsertRepoState(
+    auditRunDir,
+    "acme/cli-tool",
+    { directDepsCount: 19, shortlist: CLI_TOOL_SHORTLIST.slice(0, 1), stacks: ["TypeScript (npm)"] },
+    ago(140),
+  );
+  replayAuditSteps(auditRunDir, "acme/data-sync", ago(70), ago(-130), 3, { stopAt: "inventorying" });
 
   // ── 2. Active multi-repo draft-pr fleet run (default selected run) ─────────
   const activeRunId = "20261205-130000-demo02";
@@ -684,8 +800,10 @@ export function seedDemoState(
     ["preparing", 1500, "Created worktree on branch prune-deps/node-fetch"],
     ["working", 1470, "Commit 1: added 12 characterization tests against node-fetch@3.3.2"],
     ["working", 1290, "Commit 2: replaced node-fetch with native global fetch + AbortSignal.timeout"],
+    ["scoped", 1235, "Diff scope clean: 5 files changed, 71 insertions(+), 40 deletions(-)"],
     ["verifying", 1220, "Round 1 Blind Verifier (codex/gpt-6.2-sol · guarded)"],
     ["working", 1040, "Fixing Round 1 finding: preserve FetchTimeoutError code on AbortError"],
+    ["scoped", 912, "Diff scope clean: 5 files changed, 78 insertions(+), 42 deletions(-)"],
     ["verifying", 900, "Round 2 Blind Verifier (codex/gpt-6.2-sol · guarded)"],
     ["verified", 780, "Round 2 APPROVE with 1 non-blocking warning"],
   ]);
@@ -878,6 +996,7 @@ export function seedDemoState(
     ["shortlisted", 1780, "Shortlisted: replace-native (util.styleText)"],
     ["preparing", 1360, "Created worktree on branch prune-deps/chalk"],
     ["working", 1320, "Characterized ANSI output in PTY & replaced chalk with node:util styleText"],
+    ["scoped", 1132, "Diff scope clean: 6 files changed"],
     ["verifying", 1120, "Round 1 Blind Verifier (codex/gpt-6.2-sol · guarded)"],
     ["verified", 1020, "Round 1 APPROVE"],
   ]);
@@ -1005,6 +1124,7 @@ export function seedDemoState(
     ["shortlisted", 1730, "Shortlisted: remove (0 imports, -4 transitive wheels)"],
     ["preparing", 1200, "Created worktree on branch prune-deps/requests"],
     ["working", 1140, "Removed unused requests from pyproject.toml and regenerated uv.lock"],
+    ["scoped", 992, "Diff scope clean: 3 files changed"],
     ["verifying", 980, "Round 1 Blind Verifier (codex/gpt-6.2-sol · guarded)"],
     ["verified", 880, "Round 1 APPROVE"],
   ]);
@@ -1091,6 +1211,7 @@ export function seedDemoState(
     ["shortlisted", 1800, "Shortlisted: inline (chunk, uniqBy, mergeWith)"],
     ["preparing", 720, "Created worktree on branch prune-deps/lodash"],
     ["working", 680, "Attempted inlining chunk, uniqBy, and mergeWith"],
+    ["scoped", 492, "Diff scope clean: 7 files changed"],
     ["verifying", 480, "Round 1 Blind Verifier (codex/gpt-6.2-sol · guarded)"],
   ]);
   writeVerifierRecord(activeRunDir, "acme/web-app", "lodash", {
@@ -1267,6 +1388,7 @@ export function seedDemoState(
     ["shortlisted", 1620, "Shortlisted: replace-native (fmt.Errorf / errors.Is)"],
     ["preparing", 260, "Created worktree on branch prune-deps/github.com-pkg-errors"],
     ["working", 210, "Replaced 9 Wrapf/Cause sites and ran go mod tidy + go test ./..."],
+    ["scoped", 92, "Diff scope clean: 11 files changed"],
     ["verifying", 80, "Round 1 Blind Verifier running in detached verify worktree (codex/gpt-6.2-sol)"],
   ]);
   upsertCandidateState(
@@ -1377,15 +1499,61 @@ export function seedDemoState(
     },
   });
 
-  return { activeRunId, activeRunDir, historicalRunId, historicalRunDir };
+  return { activeRunId, activeRunDir, historicalRunId, historicalRunDir, auditRunId, auditRunDir };
 }
 
 /**
  * Periodically advances the active demo candidates so SSE live updates and
  * TUI redraws can be observed in `--demo` mode.
  */
-export function startDemoSimulation(runDir: string, intervalMs = 3500): () => void {
-  const steps: Array<() => void> = [
+export function startDemoSimulation(
+  runDir: string,
+  intervalMs = 3500,
+  auditRunDir?: string,
+): () => void {
+  const repoStep = (repo: string, phase: RepoAuditPhase, message: string, extra: Partial<RepoStateRecord> = {}) => () => {
+    if (!auditRunDir) return;
+    const now = new Date();
+    upsertRepoState(auditRunDir, repo, { phase, ...extra }, now);
+    appendEvent(auditRunDir, {
+      ts: now.toISOString(),
+      type: "repo-phase",
+      repo,
+      phase,
+      message,
+      ...(extra.researchProgress ? { data: { progress: extra.researchProgress } } : {}),
+    });
+  };
+  const auditSteps: Array<() => void> = [
+    repoStep("acme/cli-tool", "researching", "Researched candidate 3/4", { researchProgress: { done: 3, total: 4 }, shortlist: CLI_TOOL_SHORTLIST.slice(0, 2) }),
+    repoStep("acme/data-sync", "triaging", "Classifying direct dependencies against the rubric"),
+    repoStep("acme/edge-proxy", "auditing", "Audit worktree ready at main"),
+    repoStep("acme/cli-tool", "researching", "Researched candidate 4/4", { researchProgress: { done: 4, total: 4 }, shortlist: CLI_TOOL_SHORTLIST }),
+    repoStep("acme/edge-proxy", "inventorying", "Reading go.mod and go.sum"),
+    repoStep("acme/cli-tool", "scanning", "OSV querybatch across lockfiles"),
+    repoStep("acme/data-sync", "researching", "Researching 3 ambiguous candidates", { researchProgress: { done: 0, total: 3 } }),
+    repoStep("acme/cli-tool", "audited", "Audit complete", { candidatesCount: CLI_TOOL_SHORTLIST.length }),
+    repoStep("acme/billing-rails", "auditing", "Audit worktree ready at main"),
+  ];
+  const candidateSteps: Array<() => void> = [
+    () => {
+      const now = new Date();
+      upsertCandidateState(
+        runDir,
+        "acme/billing-rails",
+        "rails-unused-frameworks",
+        { phase: "scoped", message: "Diff scope clean: 4 files changed" },
+        now,
+      );
+      appendEvent(runDir, {
+        ts: now.toISOString(),
+        type: "candidate-phase",
+        repo: "acme/billing-rails",
+        slug: "rails-unused-frameworks",
+        phase: "scoped",
+        message: "Diff scope clean: 4 files changed",
+      });
+    },
     () => {
       const now = new Date();
       upsertCandidateState(
@@ -1484,6 +1652,12 @@ export function startDemoSimulation(runDir: string, intervalMs = 3500): () => vo
       });
     },
   ];
+  // Interleave both runs so whichever one is open in the dashboard keeps moving.
+  const steps: Array<() => void> = [];
+  for (let i = 0; i < Math.max(candidateSteps.length, auditSteps.length); i += 1) {
+    if (i < auditSteps.length && auditRunDir) steps.push(auditSteps[i]);
+    if (i < candidateSteps.length) steps.push(candidateSteps[i]);
+  }
 
   let idx = 0;
   const timer = setInterval(() => {

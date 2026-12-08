@@ -114,7 +114,18 @@ read lockfiles by hand (`references/ecosystems.md`). Never install system packag
 
 ## Phase A: Audit (read-only; skip when `--from-audit` is used)
 
-For each non-busy repo (up to `max_parallel_repos` in parallel for fleet runs):
+For each non-busy repo (up to `max_parallel_repos` in parallel for fleet runs).
+Mark each audit step as you start it so the live monitor shows where every repo
+is (whoever audits the repo, orchestrator or audit subagent, emits these):
+
+```bash
+node {baseDir}/scripts/cli.ts emit --run-dir <runDir> --repo <repo> \
+  --repo-phase <inventorying|triaging|researching|scanning> [--progress <done>/<total>] \
+  [--audit-json <runDir>/repos/<repoKey>/audit.json] [--message "<what you are doing>"]
+```
+
+During `researching`, re-emit after each candidate with `--progress` and the
+`audit.json` written so far, so shortlist items appear as they are decided.
 
 1. **Prepare audit worktree** (skip if `--here`, reading cwd read-only instead):
 
@@ -126,7 +137,7 @@ For each non-busy repo (up to `max_parallel_repos` in parallel for fleet runs):
    Read existing ledger files (`docs/dependency-decisions/` or `--ledger-dir`).
    Note any open/recent `prune-deps/*` PRs from `discovery.json` so they are not
    silently re-proposed.
-2. **Inventory** (`references/ecosystems.md`): find manifests and lockfiles,
+2. **Inventory** (emit `inventorying`; `references/ecosystems.md`): find manifests and lockfiles,
    group direct deps by role, compute weights with the bundled stdlib helper:
 
    ```bash
@@ -140,7 +151,8 @@ For each non-busy repo (up to `max_parallel_repos` in parallel for fleet runs):
    usage, `git log -S` rationale for unused/unclear deps, framework components,
    and audit-safe accelerator evidence. Write `inventory.md` under
    `<runDir>/repos/<repoKey>/`.
-3. **Triage, research & OSV scan** (`references/classification.md`): set aside
+3. **Triage, research & OSV scan** (emit `triaging`, then `researching`, then
+   `scanning`; `references/classification.md`): set aside
    obvious `keep`/`keep-core` deps, classify candidates with the rubric, research
    ambiguous ones up to `max_candidates`, re-check `inline`/`vendor` ledger
    entries for new advisories, and run OSV `querybatch` per lockfile using
@@ -220,8 +232,9 @@ candidates touching the same files or manifest section in one repo):
      --run-dir <runDir> --repo <repo> --slug <slug>
    ```
 
-   If `forbiddenTouches` or unexpected `lifecycleScriptAdditions` are non-empty,
-   send back to the worker to fix or record `not-pursued`.
+   This marks the candidate `scoped`. If `forbiddenTouches` or unexpected
+   `lifecycleScriptAdditions` are non-empty, send it back to the worker (emit
+   `--phase working --message "<why>"`) or record `not-pursued`.
 4. **Guarded Blind Verifier** (`references/verifier-playbook.md`, `references/agents.md`):
    create its separate detached worktree:
 
@@ -235,7 +248,8 @@ candidates touching the same files or manifest section in one repo):
    - External CLI: `cli.ts spawn --role verifier --worktree <workerWorktree> --verify-worktree <verifyWorktree> --prompt-file <file> --head-sha <headSha> --run-dir <runDir> --repo <repo> --slug <slug>`.
    - Native subagent: write reply to `<runDir>/candidates/<candKey>/verifier.md`,
      then persist with `cli.ts emit --phase verifying --head-sha <headSha> --verifier-file <file>`.
-   - On `REQUEST_CHANGES`: return findings to the worker, re-run `diff-scope`,
+   - On `REQUEST_CHANGES` (the candidate moves back to `working` when the
+     verdict is persisted): return findings to the worker, re-run `diff-scope`,
      and re-verify (max `max_review_rounds` fix cycles; setup errors do not
      consume a round). On `REJECT`: emit `--phase not-pursued` and skip step 5.
    - If no fresh-context reviewer can run, never self-verify: emit `--phase unverified`.
@@ -262,7 +276,8 @@ candidates touching the same files or manifest section in one repo):
 If the user opted into a ledger PR at the gate, prepare a worktree on
 `prune-deps/ledger-<date>`, commit only the researched `keep`/`not-pursued`
 ledger files, run `workspace diff-scope`, push via `workspace push --ledger-only`,
-open the draft PR, and clean up the worktree.
+open the draft PR, emit `--slug ledger-<date> --phase draft-pr-opened --pr-url <url>
+--pr-number <n>`, and clean up the worktree.
 
 Finalize the run (sweeps leftover worktree processes, releases repo leases,
 records usage totals, and renders executive `report.md` + offline `report.html`):

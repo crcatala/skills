@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -33,6 +34,7 @@ import {
   type SkillBuild,
   type SpawnRole,
   type VerifierRecord,
+  type VerifierVerdict,
 } from "./types.ts";
 
 const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
@@ -162,6 +164,13 @@ export async function withFileLockAsync<T>(
 
 export function isValidRepoPhase(phase: string): phase is RepoAuditPhase {
   return VALID_REPO_PHASES.has(phase as RepoAuditPhase);
+}
+
+/** The candidate phase a persisted verdict leads to (REJECT stays put until the orchestrator records `not-pursued`). */
+export function phaseAfterVerdict(verdict: VerifierVerdict): "verified" | "working" | undefined {
+  if (verdict === "APPROVE") return "verified";
+  if (verdict === "REQUEST_CHANGES") return "working";
+  return undefined;
 }
 
 export function isValidCandidatePhase(phase: string): phase is CandidatePhase {
@@ -500,6 +509,39 @@ export function upsertCandidateState(
   });
 }
 
+/**
+ * Drop `shortlisted` candidate stubs for `repo` whose slug is not in `keepSlugs`.
+ * Shortlist items can be emitted as research progresses, so the final
+ * `audited` shortlist may no longer contain an earlier item. Only untouched
+ * stubs are removed: anything that reached Phase B keeps its state.
+ */
+export function pruneStaleShortlistedCandidates(
+  runDir: string,
+  repo: string,
+  keepSlugs: ReadonlySet<string>,
+): string[] {
+  const removed: string[] = [];
+  for (const state of listCandidateStates(runDir)) {
+    if (state.repo !== repo || state.phase !== "shortlisted" || keepSlugs.has(state.slug)) continue;
+    const dir = candidateDirPath(runDir, repo, state.slug);
+    const p = join(dir, "state.json");
+    const dropped = withFileLock(`${p}.lock`, () => {
+      const current = readCandidateState(runDir, repo, state.slug);
+      if (!current || current.phase !== "shortlisted") return false;
+      unlinkSync(p);
+      return true;
+    });
+    if (!dropped) continue;
+    removed.push(state.slug);
+    try {
+      if (readdirSync(dir).length === 0) rmdirSync(dir);
+    } catch {
+      // Leave a non-empty or racing directory alone.
+    }
+  }
+  return removed;
+}
+
 export function recordCandidateUsage(
   runDir: string,
   repo: string,
@@ -586,6 +628,8 @@ export function loadAuditCandidates(
   auditMeta: RunMeta;
   repoStates: RepoStateRecord[];
   candidates: Array<{ repo: string; candidate: AuditCandidateSummary }>;
+  /** Repos whose audit never reached `audited`; a partial shortlist from them is not loaded. */
+  unfinishedRepos: string[];
 } {
   if (!SAFE_RUN_ID.test(auditRunId) || auditRunId === "." || auditRunId === "..") {
     throw new Error(`Invalid audit run id: "${auditRunId}"`);
@@ -595,12 +639,18 @@ export function loadAuditCandidates(
   if (!auditMeta) {
     throw new Error(`Audit run "${auditRunId}" not found under ${runsDir(stateRoot)}`);
   }
-  const repoStates = listRepoStates(auditRunDir);
+  // Shortlist items are emitted while research runs, so only a finished audit's
+  // shortlist is final; an interrupted repo's partial one must not reach the gate.
+  const allStates = listRepoStates(auditRunDir);
+  const repoStates = allStates.filter((rs) => rs.phase === "audited");
+  const unfinishedRepos = allStates
+    .filter((rs) => rs.phase !== "audited" && rs.phase !== "repo-busy" && rs.phase !== "skipped")
+    .map((rs) => rs.repo);
   const candidates: Array<{ repo: string; candidate: AuditCandidateSummary }> = [];
   for (const repoState of repoStates) {
     for (const candidate of repoState.shortlist ?? []) {
       candidates.push({ repo: repoState.repo, candidate });
     }
   }
-  return { auditRunDir, auditMeta, repoStates, candidates };
+  return { auditRunDir, auditMeta, repoStates, candidates, unfinishedRepos };
 }

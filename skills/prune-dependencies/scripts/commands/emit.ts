@@ -13,24 +13,32 @@ import {
   candidateSlug,
   isValidCandidatePhase,
   isValidRepoPhase,
+  phaseAfterVerdict,
+  pruneStaleShortlistedCandidates,
   readCandidateState,
+  readRepoState,
   readRunMeta,
   readVerifierRecord,
   upsertCandidateState,
   upsertRepoState,
   writeVerifierRecord,
 } from "../lib/state.ts";
-import type {
-  AuditCandidateSummary,
-  KeptDependencyItem,
-  LedgerRecheckItem,
-  OsvUpgradeAlert,
-  PreviouslyDecidedItem,
-  ProofPath,
-  PruneVerdict,
-  VerifierRecord,
-  VerifierRoundRecord,
+import {
+  ACTIVE_REPO_AUDIT_PHASES,
+  type AuditCandidateSummary,
+  type KeptDependencyItem,
+  type LedgerRecheckItem,
+  type OsvUpgradeAlert,
+  type PreviouslyDecidedItem,
+  type ProofPath,
+  type PruneVerdict,
+  type RepoAuditPhase,
+  type VerifierRecord,
+  type VerifierRoundRecord,
 } from "../lib/types.ts";
+
+/** Repo phases after which no audit step may be emitted in the same run. */
+const CLOSED_REPO_PHASES: ReadonlySet<RepoAuditPhase> = new Set(["audited", "repo-busy", "skipped"]);
 
 export async function cliEmit(argv: string[]): Promise<void> {
   const { flags } = parseArgs(argv, {
@@ -45,6 +53,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
       "candidates",
       "osv-alerts",
       "ledger-hits",
+      "progress",
       "slug",
       "phase",
       "package",
@@ -69,11 +78,14 @@ export async function cliEmit(argv: string[]): Promise<void> {
       [
         "Usage:",
         "  Repo audit update:",
-        "    cli.ts emit --run-dir <dir> --repo <o/r> --repo-phase <discovered|auditing|audited|skipped|failed>",
+        "    cli.ts emit --run-dir <dir> --repo <o/r> --repo-phase <phase>",
         "                [--audit-json <audit.json>] [--direct-deps N] [--candidates N]",
-        "                [--osv-alerts N] [--ledger-hits N] [--message <text>]",
+        "                [--osv-alerts N] [--ledger-hits N] [--progress DONE/TOTAL] [--message <text>]",
+        "    Phases: discovered | auditing | inventorying | triaging | researching | scanning | audited | skipped | failed",
         "    Note: --audit-json accepts either a shortlist array or an object:",
         "          { shortlist, osvUpgrades?, ledgerRechecks?, previouslyDecided?, keptDeps?, suggestedGuardrails?, stacks?, methodNotes? }",
+        "          It may be passed on any audit step (a partial shortlist shows up live);",
+        "          on `audited`, shortlisted stubs missing from the final shortlist are dropped.",
         "",
         "  Candidate execution update:",
         "    cli.ts emit --run-dir <dir> --repo <o/r> --slug <slug> --phase <phase>",
@@ -106,6 +118,14 @@ export async function cliEmit(argv: string[]): Promise<void> {
   if (repoPhase) {
     if (!isValidRepoPhase(repoPhase)) {
       throw new UsageError(`Invalid --repo-phase "${repoPhase}"`);
+    }
+    // A late audit-step emit (from a second auditor, or a retry) must not reopen
+    // a finished audit or start one on a repo that was set aside.
+    const current = readRepoState(runDir, repo)?.phase;
+    if (current && CLOSED_REPO_PHASES.has(current) && ACTIVE_REPO_AUDIT_PHASES.has(repoPhase)) {
+      throw new UsageError(
+        `Refusing --repo-phase ${repoPhase}: ${repo} is already ${current}. Its audit steps are closed for this run.`,
+      );
     }
     let shortlist: AuditCandidateSummary[] | undefined;
     let osvUpgrades: OsvUpgradeAlert[] | undefined;
@@ -255,6 +275,15 @@ export async function cliEmit(argv: string[]): Promise<void> {
     const osvUpgradeAlerts = getNumberFlag(flags, "osv-alerts") ?? osvUpgrades?.length;
     const ledgerRecheckHits = getNumberFlag(flags, "ledger-hits") ?? ledgerRechecks?.length;
     const reason = getStringFlag(flags, "reason");
+    const progressRaw = getStringFlag(flags, "progress");
+    let researchProgress: { done: number; total: number } | undefined;
+    if (progressRaw !== undefined) {
+      const m = /^(\d+)\s*\/\s*(\d+)$/.exec(progressRaw.trim());
+      if (!m || Number(m[1]) > Number(m[2])) {
+        throw new UsageError(`--progress must be DONE/TOTAL with DONE <= TOTAL (got "${progressRaw}")`);
+      }
+      researchProgress = { done: Number(m[1]), total: Number(m[2]) };
+    }
 
     const updated = upsertRepoState(runDir, repo, {
       phase: repoPhase,
@@ -270,13 +299,17 @@ export async function cliEmit(argv: string[]): Promise<void> {
       ...(suggestedGuardrails ? { suggestedGuardrails } : {}),
       ...(stacks ? { stacks } : {}),
       ...(methodNotes ? { methodNotes } : {}),
+      ...(researchProgress ? { researchProgress } : {}),
       ...(reason && repoPhase === "failed" ? { error: reason } : {}),
     });
 
     if (shortlist) {
       for (const item of shortlist) {
         const norm = candidateSlug(item.slug || item.packageName);
-        if (!readCandidateState(runDir, repo, norm)) {
+        const prior = readCandidateState(runDir, repo, norm);
+        // Create the stub, or refresh it from the latest shortlist while it is
+        // still only shortlisted (research may revise an earlier partial entry).
+        if (!prior || prior.phase === "shortlisted") {
           upsertCandidateState(runDir, repo, norm, {
             packageName: item.packageName,
             ecosystem: item.ecosystem,
@@ -286,6 +319,13 @@ export async function cliEmit(argv: string[]): Promise<void> {
           });
         }
       }
+      if (repoPhase === "audited") {
+        pruneStaleShortlistedCandidates(
+          runDir,
+          repo,
+          new Set(shortlist.map((item) => candidateSlug(item.slug || item.packageName))),
+        );
+      }
     }
 
     appendEvent(runDir, {
@@ -294,6 +334,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
       repo,
       phase: repoPhase,
       ...(message ? { message } : {}),
+      ...(researchProgress ? { data: { progress: researchProgress } } : {}),
     });
     console.log(JSON.stringify(updated, null, 2));
     return;
@@ -392,11 +433,13 @@ export async function cliEmit(argv: string[]): Promise<void> {
       ? Array.from(new Set([...(existing?.proofPaths ?? []), ...newProofs]))
       : undefined;
 
-  // When persisting an APPROVE verdict, promote `--phase verifying` (or omitted
-  // phase) to `verified` so state matches external `cli.ts spawn`.
+  // When persisting a verdict with `--phase verifying` (or omitted phase), move
+  // the candidate to the step that follows, as `cli.ts spawn` does: APPROVE →
+  // `verified`, REQUEST_CHANGES → back to `working` for the fix round.
+  const verdictPhase = persistedVerifier ? phaseAfterVerdict(persistedVerifier.verdict) : undefined;
   const effectivePhase =
-    persistedVerifier?.verdict === "APPROVE" && (!phaseRaw || phaseRaw === "verifying")
-      ? "verified"
+    verdictPhase && (!phaseRaw || phaseRaw === "verifying")
+      ? verdictPhase
       : (phaseRaw ?? existing?.phase ?? "working");
 
   const updated = upsertCandidateState(runDir, repo, normSlug, {
@@ -419,16 +462,24 @@ export async function cliEmit(argv: string[]): Promise<void> {
       : {}),
     ...(mergedProofs ? { proofPaths: mergedProofs } : {}),
     ...(getStringFlag(flags, "reason") ? { reason: getStringFlag(flags, "reason") } : {}),
+    // `message` is "what it is doing now": replace it on every phase change.
+    ...(message || effectivePhase !== existing?.phase ? { message } : {}),
   });
 
-  if (!verifierFile || message) {
+  // A verdict-only update already logged a `verifier` event; also log the phase
+  // change it caused so the monitor's step timeline stays complete.
+  const autoMessage =
+    persistedVerifier?.verdict === "REQUEST_CHANGES" && updated.phase === "working"
+      ? `Changes requested in round ${persistedVerifier.round}; back to the worker`
+      : undefined;
+  if (!verifierFile || message || updated.phase !== existing?.phase) {
     appendEvent(runDir, {
       ts: nowIso,
       type: "candidate-phase",
       repo,
       slug: normSlug,
       phase: updated.phase,
-      ...(message ? { message } : {}),
+      ...(message || autoMessage ? { message: message ?? autoMessage } : {}),
     });
   }
 

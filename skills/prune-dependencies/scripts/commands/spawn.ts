@@ -25,6 +25,7 @@ import {
   candidateDirPath,
   candidateProofDir,
   candidateSlug,
+  phaseAfterVerdict,
   readVerifierRecord,
   recordCandidateUsage,
   upsertCandidateState,
@@ -497,8 +498,9 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
 
   if (options.runDir && options.repo && options.slug) {
     writeVerifierRecord(options.runDir, options.repo, options.slug, record);
+    const nextPhase = phaseAfterVerdict(parsed.verdict) ?? "verifying";
     upsertCandidateState(options.runDir, options.repo, options.slug, {
-      phase: parsed.verdict === "APPROVE" ? "verified" : "verifying",
+      phase: nextPhase,
       headSha: record.headSha,
       message: undefined,
     });
@@ -510,6 +512,19 @@ export async function runSpawn(options: RunSpawnOptions): Promise<{
       phase: parsed.verdict,
       message: `Round ${roundNumber}: ${parsed.verdict} at ${record.headSha.slice(0, 8)}${parsed.summary ? ` — ${parsed.summary}` : ""}`,
     });
+    if (nextPhase !== "verifying") {
+      // Log the step change too, so the monitor's timeline sees the verify step end.
+      appendEvent(options.runDir, {
+        ts: nowIso,
+        type: "candidate-phase",
+        repo: options.repo,
+        slug: candidateSlug(options.slug),
+        phase: nextPhase,
+        ...(nextPhase === "working"
+          ? { message: `Changes requested in round ${roundNumber}; back to the worker` }
+          : {}),
+      });
+    }
   }
 
   return {
