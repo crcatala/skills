@@ -22,7 +22,9 @@ separately unless they carry `metadata.version` for their own breaking changes.
   Reference area, empty sections are left out, and `Excl` / `Runtime Δ` are explained. Shortlist items take an
   optional one-line `summary`; group candidates get a short label. A `--from-audit` run shows the pick wait as
   the gate and labels its repo count as carried over; the `ledger-<date>` PR is no longer counted as a
-  dependency draft PR.
+  dependency draft PR. Every category label (tiers, verdicts, ratings, statuses, changes, steps, modes) shows a
+  plain-language popover on hover, and a "What the labels mean" glossary (the ? button or the ? key) lists them
+  all; it can open over a detail sheet, and Esc closes the top layer first.
 - `prune-dependencies`: promoted from `skills/.experimental/` to `skills/prune-dependencies/`. Periodic,
   stack-agnostic dependency-reduction workflow across one repository or a GitHub owner's fleet (`--audit-only`,
   `--dry-run`, `--mode draft-pr`, and split `--from-audit <runId>` resumption). Bundles a stdlib lockfile weight

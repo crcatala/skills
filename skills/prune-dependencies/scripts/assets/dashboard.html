@@ -534,6 +534,52 @@
     .lane.root .lab { font-weight: 600; }
     .tip { position: fixed; z-index: 60; pointer-events: none; background: var(--text); color: var(--bg); border-radius: 10px; padding: 8px 11px; font-size: 12px; max-width: 320px; box-shadow: 0 10px 30px rgba(0,0,0,.25); opacity: 0; transition: opacity .1s; }
     .tip.on { opacity: 1; }
+
+    /* Glossary: hover popovers on labels, and the "What the labels mean" sheet */
+    [data-term] { cursor: help; }
+    .badge[data-term], .outc[data-term] { text-decoration: none; }
+    th [data-term], th[data-term], .tier-h h3[data-term], .rf[data-term] { text-decoration: underline dotted; text-underline-offset: 3px; text-decoration-color: var(--faint); }
+    .gtip {
+      position: fixed; z-index: 80; pointer-events: none; width: max-content; max-width: min(340px, calc(100vw - 24px));
+      background: var(--card); color: var(--text); border-radius: 12px; padding: 10px 12px 9px;
+      box-shadow: 0 0 0 1px var(--line-2), 0 14px 36px rgba(0,0,0,.22); font-size: 12.5px; line-height: 1.45;
+      opacity: 0; transform: translateY(3px); transition: opacity .12s, transform .12s;
+    }
+    .gtip.on { opacity: 1; transform: none; }
+    .gtip .gt-h { display: flex; gap: 8px; align-items: center; margin-bottom: 5px; flex-wrap: wrap; }
+    .gtip .gt-g { font-size: 10.5px; text-transform: uppercase; letter-spacing: .07em; color: var(--faint); font-weight: 650; }
+    .gtip .gt-v { margin-top: 6px; font-size: 12px; color: var(--muted); }
+    .gtip .gt-v b { color: var(--text); }
+    .gtip .gt-f { margin-top: 7px; padding-top: 6px; border-top: 1px solid var(--line); font-size: 11px; color: var(--faint); }
+    .gtip kbd, .gloss kbd { font: 600 11.5px var(--mono); color: var(--text); padding: 0 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line-2); background: var(--card-2); }
+    .help-btn {
+      all: unset; cursor: pointer; width: 30px; height: 30px; border-radius: 9px; display: inline-grid; place-items: center;
+      background: var(--card); box-shadow: var(--shadow); font-weight: 650; font-size: 13px; color: var(--muted);
+    }
+    .help-btn:hover { color: var(--text); box-shadow: var(--shadow-up); }
+    .help-btn:focus-visible, .help-link:focus-visible { outline: 2px solid var(--run); outline-offset: 2px; }
+    .help-link { border: 0; background: none; padding: 0; cursor: pointer; font: inherit; font-size: 12px; color: var(--run); }
+    .help-link:hover { text-decoration: underline; }
+    .sh-head .head-btns { display: flex; gap: 6px; align-items: start; }
+    .modal.gloss { z-index: 65; }
+    .gloss .sheet { width: min(880px, 100%); }
+    .gloss .sh-body { grid-template-columns: 190px minmax(0, 1fr); }
+    @media (max-width: 760px) { .gloss .sh-body { grid-template-columns: 1fr; } .gloss .sh-left { display: none; } }
+    .gloss-nav { display: grid; gap: 2px; }
+    .gloss-nav button { all: unset; cursor: pointer; padding: 5px 8px; border-radius: 7px; font-size: 12.5px; color: var(--muted); }
+    .gloss-nav button:hover, .gloss-nav button:focus-visible { background: var(--col); color: var(--text); }
+    .gloss-search { width: 100%; box-sizing: border-box; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--card-2); color: var(--text); font-size: 12.5px; }
+    .gloss-grp { display: grid; gap: 8px; scroll-margin-top: 8px; }
+    .gloss-grp h3 { margin: 0; font-size: 13.5px; font-weight: 650; text-transform: none; letter-spacing: 0; color: var(--text); }
+    .gloss-grp .intro { margin: 0; font-size: 12.5px; color: var(--muted); }
+    .gloss-row { display: grid; grid-template-columns: 22px 150px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 7px 8px; border-radius: 9px; font-size: 12.5px; line-height: 1.5; scroll-margin-top: 8px; }
+    .gloss-row:nth-child(odd) { background: var(--card-2); }
+    .gloss-row .rk { font: 11px var(--mono); color: var(--faint); text-align: right; }
+    .gloss-row .tm { justify-self: start; }
+    .gloss-row .scale { display: block; margin-top: 2px; font-size: 11.5px; color: var(--muted); }
+    .gloss-row.hit { box-shadow: inset 0 0 0 1.5px var(--accent); }
+    .gl-code { font: 11.5px var(--mono); color: var(--text); white-space: nowrap; padding: 0 4px; border-radius: 4px; background: var(--col); }
+    @media (max-width: 560px) { .gloss-row { grid-template-columns: 22px minmax(0, 1fr); } .gloss-row .tx { grid-column: 2; } }
     .tip b { display: block; margin-bottom: 2px; }
     .tip .m { font-family: var(--mono); font-size: 11px; opacity: .7; }
     .tip ul { margin: 6px 0 0; padding-left: 14px; opacity: .85; }
@@ -566,6 +612,7 @@
       </div>
       <div class="hmeta">
         <button class="pill-btn hidden" id="usage-pill" type="button"></button>
+        <button class="help-btn" id="help-btn" type="button" aria-label="What the labels mean (press ?)" title="What the labels mean (?)">?</button>
         <div class="settings">
           <button class="gear" id="gear" type="button" aria-haspopup="true" aria-expanded="false" aria-label="View and theme settings"></button>
           <div class="menu" id="menu" role="menu"></div>
@@ -597,6 +644,10 @@
   </div>
   <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" tabindex="-1"></div>
   <div class="tip" id="tip" aria-hidden="true"></div>
+  <div class="modal gloss" id="gloss">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="gloss-h" id="gloss-sheet"></div>
+  </div>
+  <div class="gtip" id="gtip" role="tooltip"></div>
 
   <script>
     (() => {
@@ -847,7 +898,7 @@
         } else if (runId) {
           subItems.push(el("span", { class: "mono", text: runId }));
         }
-        if (meta.mode) subItems.push(el("span", { class: "badge " + (meta.mode === "draft-pr" ? "b-accent" : meta.mode === "dry-run" ? "b-teal" : "b-skip"), text: meta.mode }));
+        if (meta.mode) subItems.push(el("span", { class: "badge " + (meta.mode === "draft-pr" ? "b-accent" : meta.mode === "dry-run" ? "b-teal" : "b-skip"), text: meta.mode, ...term("mode", meta.mode) }));
         if (meta.fromAuditRunId) subItems.push(el("span", { class: "mono", text: `from-audit ${meta.fromAuditRunId}` }));
         if (d && d.view && d.view.agents) subItems.push(el("span", { text: d.view.agents }));
         if (sub._sig !== subSig) {
@@ -863,7 +914,7 @@
           if (model) {
             model.runSteps.forEach((r, i) => {
               if (i) rf.appendChild(el("i", { class: "rf-sep" }));
-              rf.appendChild(el("span", { class: "rf " + r.status }, icon(stepIcon(r.status)), r.label, r.status !== "pending" ? el("span", { class: "t", text: fmtDur(r.elapsed) }) : null));
+              rf.appendChild(el("span", { class: "rf " + r.status, ...term("step", r.id) }, icon(stepIcon(r.status)), r.label, r.status !== "pending" ? el("span", { class: "t", text: fmtDur(r.elapsed) }) : null));
             });
           }
         }
@@ -1010,7 +1061,6 @@
           put(root);
           return;
         }
-        const help = dv.metricHelp || {};
         let resume = null;
         if (dv.resumeRunId && d.active) {
           resume = el("div", { class: "resume" }, "When the run finishes, resume with ", el("code", { text: `--from-audit ${dv.resumeRunId}` }), " to pursue any of these.");
@@ -1027,7 +1077,7 @@
             el("span", { text: "then pick them by number at the gate. Use --mode draft-pr instead of --dry-run to open draft PRs." }));
         }
         const rubric = (g) => [["payoff", true], ["effort", false], ["risk", false], ["confidence", true]].map(([k, up]) =>
-          el("span", null, k === "confidence" ? "conf. " : k + " ", el("b", { class: "rubric " + rubricClass(g[k], up), text: g[k] })));
+          el("span", term("rating", k, g[k]), k === "confidence" ? "conf. " : k + " ", el("b", { class: "rubric " + rubricClass(g[k], up), text: g[k] })));
         const card = (g) => el("button", {
           type: "button",
           class: "dec-card",
@@ -1037,25 +1087,26 @@
           el("div", { class: "top" },
             el("span", { class: "num", text: fmtNumbers(g.numbers) }),
             el("span", { class: "pkg", text: g.label }),
-            el("span", { class: "badge " + verdictTone(g.verdict), text: g.verdict }),
-            g.change ? el("span", { class: "badge " + (g.change === "new" ? "b-accent" : "b-skip"), text: g.change === "new" ? "new" : "still open", title: g.newIn ? `New in ${g.newIn.join(", ")}` : g.change === "new" ? "Not in the last audit" : "Also in the last audit" }) : null,
-            g.previousVerdict ? el("span", { class: "badge b-skip", text: `was ${g.previousVerdict}` }) : null),
+            el("span", { class: "badge " + verdictTone(g.verdict), text: g.verdict, ...term("verdict", g.verdict) }),
+            g.change ? el("span", { class: "badge " + (g.change === "new" ? "b-accent" : "b-skip"), text: g.change === "new" ? "new" : g.newIn ? `still open · new in ${g.newIn.map(shortRepo).join(", ")}` : "still open", ...term("change", g.change) }) : null,
+            g.previousVerdict ? el("span", { class: "badge b-skip", text: `was ${g.previousVerdict}`, ...term("change", "was") }) : null),
           el("div", { class: "repos", text: (g.repos.length > 1 ? `${g.repos.length} repos: ` : "") + g.repos.map(shortRepo).join(", "), title: g.repos.join(", ") }),
           g.summary ? el("div", { class: "why", text: g.summary }) : null,
           el("div", { class: "facts" },
-            g.runtimeClosureDelta !== undefined ? el("span", { class: "metric", title: help.runtime }, "Runtime Δ ", el("b", { text: fmtDelta(g.runtimeClosureDelta) })) : null,
-            g.exclusivePackages ? el("span", { class: "metric", title: help.excl }, "Excl ", el("b", { text: `-${g.exclusivePackages}` })) : null,
+            g.runtimeClosureDelta !== undefined ? el("span", { class: "metric", ...term("metric", "runtime") }, "Runtime Δ ", el("b", { text: fmtDelta(g.runtimeClosureDelta) })) : null,
+            g.exclusivePackages ? el("span", { class: "metric", ...term("metric", "excl") }, "Excl ", el("b", { text: `-${g.exclusivePackages}` })) : null,
             rubric(g)),
         );
         put(root,
           el("div", { class: "sec-head" },
             el("h2", { id: "decide-h", text: "Decide" }),
             el("span", { class: "cnt", text: total }),
+            helpLink("tier", "What do the tiers mean?"),
             el("span", { class: "sub", text: "One card per package and verdict across repos" + (dv.picked ? ` · ${dv.picked} already taken into Phase B` : "") }),
           ),
           resume,
           tiers.filter((t) => t.groups.length).map((t) => el("div", { class: "tier " + t.id },
-            el("div", { class: "tier-h" }, el("h3", { text: `${t.label} (${t.groups.length})` }), el("span", { class: "hint", text: t.hint })),
+            el("div", { class: "tier-h" }, el("h3", { text: `${t.label} (${t.groups.length})`, ...term("tier", t.id) }), el("span", { class: "hint", text: t.hint })),
             el("div", { class: "dec-grid" }, t.groups.map(card)))),
         );
       }
@@ -1074,12 +1125,13 @@
         put(root,
           el("div", { class: "sec-head" },
             el("h2", { text: "Since the last audit" }),
+            helpLink("change"),
             el("span", { class: "sub", text: `Compared with ${c.previousRunId}${when} for ${c.comparedRepos.length} repo${c.comparedRepos.length === 1 ? "" : "s"}` }),
           ),
           el("div", { class: "chg-line" },
-            el("span", { class: "badge b-accent", text: `${c.newCount} new` }),
-            el("span", { class: "badge b-skip", text: `${c.stillOpenCount} still open` }),
-            el("span", { class: "badge b-ok", text: `${c.resolved.length} resolved` }),
+            el("span", { class: "badge b-accent", text: `${c.newCount} new`, ...term("change", "new") }),
+            el("span", { class: "badge b-skip", text: `${c.stillOpenCount} still open`, ...term("change", "still-open") }),
+            el("span", { class: "badge b-ok", text: `${c.resolved.length} resolved`, ...term("change", "resolved") }),
             c.firstAuditRepos.length ? el("span", { text: `First audit for ${c.firstAuditRepos.map(shortRepo).join(", ")}.` }) : null,
           ),
           resolved.length
@@ -1087,7 +1139,7 @@
                 el("div", { class: "top" },
                   el("b", { text: r.label || r.packageName, title: r.packageName }),
                   el("span", { class: "badge b-skip", text: r.repo }),
-                  el("span", { class: "badge " + verdictTone(r.verdict), text: `was ${r.verdict}` }),
+                  el("span", { class: "badge " + verdictTone(r.verdict), text: `was ${r.verdict}`, ...term("verdict", r.verdict) }),
                 ),
                 el("div", { class: "note", text: r.outcome }),
               )))
@@ -1127,7 +1179,7 @@
               ...ledItems.map((l) => row([
                 el("b", { text: l.sourceVersion ? `${l.packageName}@${l.sourceVersion}` : l.packageName }),
                 el("span", { class: "badge b-skip", text: l.repo }),
-                l.verdict ? el("span", { class: "badge " + verdictTone(l.verdict), text: l.verdict }) : null,
+                l.verdict ? el("span", { class: "badge " + verdictTone(l.verdict), text: l.verdict, ...term("verdict", l.verdict) }) : null,
                 ...(l.advisories || []).map((id) => el("span", { class: "badge b-fail", text: id })),
               ], l.note)),
               ...prevItems.map((pd) => row([
@@ -1208,6 +1260,7 @@
           el("div", { class: "sec-head" },
             el("h2", { text: "All shortlisted candidates" }),
             el("span", { class: "cnt", text: `${filteredCount}/${all.length}` }),
+            helpLink("verdict", "What do the columns mean?"),
             el("span", { class: "sub", text: "Numbered as the selection gate numbers them · sorted by payoff vs effort + risk" }),
           ),
           el("div", { class: "controls" },
@@ -1249,7 +1302,6 @@
         }
 
         const d = state.detail;
-        const help = (d.decide && d.decide.metricHelp) || {};
         const numberOf = new Map((d.shortlist || []).map((item, i) => [item.candId, i + 1]));
         const tbody = el("tbody", null, rows.map((item) => {
           const clickable = candSet.has(item.candId);
@@ -1266,14 +1318,14 @@
               item.crossRepoCount > 1 ? [" ", el("span", { class: "badge b-accent", text: `×${item.crossRepoCount} repos` })] : null,
             ),
             el("td", { class: "mono", text: item.repo }),
-            el("td", { text: item.role }),
-            el("td", null, el("span", { class: "badge " + verdictTone(item.verdict), text: item.verdict })),
-            el("td", null, el("span", { class: "rubric " + rubricClass(item.payoff, true), text: item.payoff })),
-            el("td", null, el("span", { class: "rubric " + rubricClass(item.effort, false), text: item.effort })),
-            el("td", null, el("span", { class: "rubric " + rubricClass(item.risk, false), text: item.risk })),
+            el("td", null, el("span", { text: item.role, ...term("role", item.role) })),
+            el("td", null, el("span", { class: "badge " + verdictTone(item.verdict), text: item.verdict, ...term("verdict", item.verdict) })),
+            el("td", null, el("span", { class: "rubric " + rubricClass(item.payoff, true), text: item.payoff, ...term("rating", "payoff", item.payoff) })),
+            el("td", null, el("span", { class: "rubric " + rubricClass(item.effort, false), text: item.effort, ...term("rating", "effort", item.effort) })),
+            el("td", null, el("span", { class: "rubric " + rubricClass(item.risk, false), text: item.risk, ...term("rating", "risk", item.risk) })),
             el("td", { class: "mono", text: item.exclusivePackages !== undefined ? `-${item.exclusivePackages}` : "—" }),
             el("td", { class: "mono", text: item.runtimeClosureDelta !== undefined ? (item.runtimeClosureDelta > 0 ? `+${item.runtimeClosureDelta}` : String(item.runtimeClosureDelta)) : "—" }),
-            el("td", null, item.candidatePhase ? el("span", { class: "badge " + phaseTone(item.candidatePhase), text: item.candidatePhase }) : el("span", { style: { color: "var(--faint)" }, text: "shortlisted" })),
+            el("td", null, item.candidatePhase ? el("span", { class: "badge " + phaseTone(item.candidatePhase), text: item.candidatePhase, ...term("status", item.candidatePhase) }) : el("span", { style: { color: "var(--faint)" }, text: "shortlisted", ...term("status", "shortlisted") })),
             el("td", { text: item.reason }),
           );
         }));
@@ -1281,10 +1333,12 @@
         put(container,
           el("table", { class: "tbl" },
             el("thead", null, el("tr", null,
-              ["#", "Package", "Repo", "Role", "Verdict", "Payoff", "Effort", "Risk", "Excl", "Runtime Δ", "Status", "Why"].map((h) =>
-                h === "Excl" || h === "Runtime Δ"
-                  ? el("th", null, el("span", { class: "metric", title: h === "Excl" ? help.excl : help.runtime, text: h }))
-                  : el("th", { text: h })),
+              ["#", "Package", "Repo", "Role", "Verdict", "Payoff", "Effort", "Risk", "Excl", "Runtime Δ", "Status", "Why"].map((h) => {
+                const key = { Role: ["role", "runtime"], Payoff: ["rating", "payoff"], Effort: ["rating", "effort"], Risk: ["rating", "risk"], Excl: ["metric", "excl"], "Runtime Δ": ["metric", "runtime"] }[h];
+                if (key) return el("th", null, el("span", { text: h, ...term(key[0], key[1]) }));
+                if (h === "Verdict" || h === "Status") return el("th", null, el("button", { type: "button", class: "help-link", style: { color: "inherit", fontSize: "inherit", textTransform: "inherit", letterSpacing: "inherit", textDecoration: "underline dotted" }, text: h, title: "Open the glossary", onclick: () => openGlossary(h === "Verdict" ? "verdict" : "status") }));
+                return el("th", { text: h });
+              }),
             )),
             tbody,
           ),
@@ -1684,11 +1738,11 @@
         const where = p.outcome === "unfinished" ? `Stopped at ${p.phase}` : p.message;
         return el("button", { type: "button", class: "card need " + tone, onclick: () => openItem(p) },
           el("div", { class: "l1" }, el("span", { class: "dep", text: p.name, title: p.fullName || p.name }), el("span", { class: "ver", text: p.sub })),
-          el("div", { class: "l2" }, p.kind === "audit" ? kindTag(p) : el("span", { class: "repo", text: p.repo }), el("span", { class: "outc oc-" + tone, text: p.outcomeMeta.short })),
+          el("div", { class: "l2" }, p.kind === "audit" ? kindTag(p) : el("span", { class: "repo", text: p.repo }), el("span", { class: "outc oc-" + tone, text: p.outcomeMeta.short, ...outcomeTerm(p) })),
           el("div", { class: "why", text: where }),
           el("span", { class: "cta", text: cta }));
       }
-      const legendFor = (fam) => fam.steps.map((st) => el("span", null, el("i", { style: { background: st.color } }), st.label));
+      const legendFor = (fam) => fam.steps.map((st) => el("span", term("step", STEP_TERM[st.id]), el("i", { style: { background: st.color } }), st.label));
       const famsPresent = () => [FAMILY.audit, FAMILY.cand].filter((f) => model.items.some((p) => p.kind === f.kind));
 
       // ===== Board =====
@@ -1717,7 +1771,7 @@
           if (mode === "mini") {
             c.className = "card mini";
             c.title = `${p.kind === "audit" ? "Audit · " : p.repo + " · "}${p.outcomeMeta.label}`;
-            put(c, icon(itemIcon(p)), el("span", { class: "dep", text: p.name }), el("span", { class: "outc oc-" + itemTone(p), text: p.outcomeMeta.tone === "skip" || !p.elapsed ? p.outcomeMeta.short : fmtDur(p.elapsed) }));
+            put(c, icon(itemIcon(p)), el("span", { class: "dep", text: p.name }), el("span", { class: "outc oc-" + itemTone(p), text: p.outcomeMeta.tone === "skip" || !p.elapsed ? p.outcomeMeta.short : fmtDur(p.elapsed), ...outcomeTerm(p) }));
             return c;
           }
           if (mode === "need") {
@@ -1859,7 +1913,7 @@
             cell.title = `${st.label}: ${st.status}${label ? " · " + label : ""}${st.intervals.length > 1 ? ` (${st.intervals.length} passes)` : ""}`;
             put(cell, el("span", { class: "pip" }, st.status === "pending" ? null : icon(stepIcon(st.status)), label ? el("span", { text: label }) : null));
           });
-          put(cells[1 + n], el("span", { class: "outc oc-" + itemTone(p), text: p.finished ? p.outcomeMeta.short : p.started ? "Running" : "Queued" }));
+          put(cells[1 + n], el("span", { class: "outc oc-" + itemTone(p), text: p.finished ? p.outcomeMeta.short : p.started ? "Running" : "Queued", ...outcomeTerm(p) }));
           put(cells[2 + n], el("span", { text: p.started ? fmtDur(p.elapsed) : "—" }), el("span", { class: "tb" }, el("i", { style: { width: Math.min(100, (p.elapsed / maxDur) * 100) + "%" } })));
         }
         function rowFor(sec, p) {
@@ -1960,7 +2014,7 @@
             if (i) parts.push(el("span", { class: "sep" }));
             parts.push(legendFor(f));
           });
-          parts.push(el("span", { class: "sep" }), el("span", null, el("i", { class: "q" }), "Queued / waiting for you at the gate"));
+          parts.push(el("span", { class: "sep" }), el("span", term("step", "pick"), el("i", { class: "q" }), "Queued / waiting for you at the gate"));
           put(legend, parts);
         }
         function renderAtt() {
@@ -2165,7 +2219,271 @@
       }
       const itemById = (id) => (model ? model.items.find((p) => p.id === id) : null);
 
+      // ── Glossary: plain-language meaning of every category label ───────────
+      // One source for the hover popovers (any element with data-term="group:key")
+      // and the "What the labels mean" sheet (the ? button, or the ? key).
+      const GLOSSARY = [
+        { id: "tier", title: "Decision tiers", ranked: true,
+          intro: "How the Decide section sorts what's left to pick. Best bets first.",
+          terms: [
+            { key: "quick-win", label: "Quick win", tone: "b-ok", text: "Clearly worth it and unlikely to cause trouble: a real payoff for little work and low risk. Start here." },
+            { key: "worth-a-look", label: "Worth a look", tone: "b-warn", text: "Probably worth doing, with a catch: a smaller payoff, more work, or some risk. Read the reason first." },
+            { key: "risky", label: "Risky", tone: "b-fail", text: "Could break something, or the audit isn't sure. Expect the worker to stop or the reviewer to push back." },
+          ],
+          note: "Tier rules: a quick win has medium or high payoff, low effort, and low risk (or medium risk the audit is very sure about). High risk or low confidence makes it risky. Everything else is worth a look." },
+        { id: "verdict", title: "Verdicts",
+          intro: "What the audit suggests doing with a dependency, roughly from least to most code you end up owning.",
+          terms: [
+            { key: "remove", label: "remove", tone: "b-ok", text: "Delete it. Nothing uses it, or nothing needs to." },
+            { key: "regroup", label: "regroup", tone: "b-teal", text: "Move it where it belongs, such as from runtime to dev-only, so users stop installing it." },
+            { key: "trim", label: "trim", tone: "b-teal", text: "Keep the package but turn off the parts you don't use, like unused framework modules." },
+            { key: "replace-native", label: "replace-native", tone: "b-ok", text: "Use what the language or runtime already provides instead, such as Node's built-in fetch in place of node-fetch." },
+            { key: "swap", label: "swap", tone: "b-teal", text: "Switch to a smaller or better-maintained package that does the same job." },
+            { key: "inline", label: "inline", tone: "b-accent", text: "Copy the few lines you actually use into your own code, then drop the package." },
+            { key: "vendor", label: "vendor", tone: "b-accent", text: "Copy the whole small package into the repo with its license, then drop the install. Only for permissive licenses." },
+            { key: "keep", label: "keep", tone: "b-skip", text: "Keep it: it earns its place." },
+            { key: "keep-core", label: "keep-core", tone: "b-accent", text: "Keep it: it does something you should never write yourself, such as crypto, security or parsing." },
+          ] },
+        { id: "rating", title: "Ratings",
+          intro: "Each shortlisted candidate is rated low, medium or high on four scales. Green is good, amber is so-so, red is a concern.",
+          terms: [
+            { key: "payoff", label: "Payoff", up: true, text: "How much you gain: fewer packages, smaller installs, less to keep patched." },
+            { key: "effort", label: "Effort", up: false, text: "How much work the change takes, including tests and proof." },
+            { key: "risk", label: "Risk", up: false, text: "How likely the change is to alter behavior users depend on." },
+            { key: "confidence", label: "Confidence", up: true, text: "How sure the audit is about this call. Low means it is partly a guess." },
+          ] },
+        { id: "metric", title: "Numbers",
+          terms: [
+            { key: "excl", label: "Excl", text: "Exclusive packages: ones installed only because of this dependency. Removing it drops them from the lockfile. Shown as a negative number." },
+            { key: "runtime", label: "Runtime Δ", text: "How the install your users get changes: packages a production install pulls in, counting the package itself and any replacement. Negative means fewer." },
+          ] },
+        { id: "role", title: "Dependency roles",
+          terms: [
+            { key: "runtime", label: "runtime", text: "Needed when the software runs, so every user installs it." },
+            { key: "dev", label: "dev", text: "Only used while developing, building or testing. Users don't install it." },
+            { key: "optional", label: "optional", text: "Installed when possible, but the software works without it." },
+            { key: "peer", label: "peer", text: "Expected to be provided by whoever uses this package." },
+          ] },
+        { id: "change", title: "Since the last audit",
+          intro: "Compared with the previous audit of the same repositories.",
+          terms: [
+            { key: "new", label: "new", tone: "b-accent", text: "Flagged for the first time in this audit." },
+            { key: "still-open", label: "still open", tone: "b-skip", text: "Flagged last time too, and still not done." },
+            { key: "resolved", label: "resolved", tone: "b-ok", text: "Flagged last time, gone now: decided in the ledger, now kept, or the dependency is gone." },
+            { key: "was", label: "was …", tone: "b-skip", text: "The verdict changed since the last audit; this shows the old one." },
+          ] },
+        { id: "status", title: "Candidate status",
+          intro: "Where a candidate is, in the order it moves. Nothing is ever merged automatically.",
+          terms: [
+            { key: "shortlisted", label: "shortlisted", tone: "b-skip", text: "Recommended by the audit, not picked yet." },
+            { key: "queued", label: "queued", tone: "b-skip", text: "Picked and waiting for a free slot." },
+            { key: "preparing", label: "preparing", tone: "b-run", text: "Setting up a separate copy of the repo to work in, so your checkout is never touched." },
+            { key: "working", label: "working", tone: "b-run", text: "A worker agent is making the change, writing tests and collecting proof." },
+            { key: "scoped", label: "scoped", tone: "b-run", text: "The changed files were checked for anything off-limits, such as new install scripts." },
+            { key: "verifying", label: "verifying", tone: "b-run", text: "A separate reviewer agent, which never saw the worker's reasoning, is checking the change." },
+            { key: "verified", label: "verified", tone: "b-ok", text: "The reviewer approved; publishing is next." },
+            { key: "draft-pr-opened", label: "draft PR", tone: "b-ok", text: "A draft pull request is open for you to review." },
+            { key: "dry-run-verified", label: "verified (dry run)", tone: "b-ok", text: "Approved, but kept on this machine because this was a dry run. Run again with `--mode draft-pr` to open a PR." },
+            { key: "not-pursued", label: "not pursued", tone: "b-skip", text: "Dropped: the idea didn't hold up in practice, or the reviewer rejected it." },
+            { key: "unverified", label: "unverified", tone: "b-warn", text: "The change was made, but no independent reviewer could check it, so it was not pushed." },
+            { key: "failed", label: "failed", tone: "b-fail", text: "Something went wrong. Open it to see where." },
+            { key: "unfinished", label: "unfinished", tone: "b-skip", text: "The run ended before this finished." },
+            { key: "ledger", label: "Decision ledger", tone: "b-ok", text: "A separate draft PR that records the dependencies you decided to keep or not pursue, so later audits don't suggest them again." },
+          ] },
+        { id: "audit", title: "Repository audit status",
+          terms: [
+            { key: "auditing", label: "auditing", tone: "b-run", text: "Reading the repo: no code is run and nothing is changed." },
+            { key: "audited", label: "audited", tone: "b-ok", text: "Audit finished; its shortlist is final." },
+            { key: "repo-busy", label: "busy", tone: "b-skip", text: "Skipped because another run is working on this repo." },
+            { key: "skipped", label: "skipped", tone: "b-skip", text: "Left out of this run." },
+            { key: "failed", label: "failed", tone: "b-fail", text: "The audit hit an error. Open it to see where." },
+            { key: "unfinished", label: "unfinished", tone: "b-skip", text: "The run ended before this audit finished." },
+          ] },
+        { id: "step", title: "Steps",
+          intro: "The stages shown in the run header and the Board, Matrix and Waterfall views.",
+          terms: [
+            { key: "audit", label: "Audit", text: "Reading every repository and building the shortlist (Phase A)." },
+            { key: "pick", label: "Pick", text: "Waiting for you to choose which candidates to pursue." },
+            { key: "execute", label: "Execute", text: "Making and checking the chosen changes (Phase B)." },
+            { key: "report", label: "Report", text: "Writing `report.md` and `report.html`." },
+            { key: "inventory", label: "Inventory", text: "Listing direct dependencies and weighing what each pulls in." },
+            { key: "triage", label: "Triage", text: "Setting aside the obvious keeps and rating the rest." },
+            { key: "osv", label: "OSV scan", text: "Checking every installed package against the OSV vulnerability database." },
+            { key: "research", label: "Research", text: "Looking closer at the unclear candidates before deciding." },
+            { key: "work", label: "Work", text: "The worker makes the change and gathers proof." },
+            { key: "scope", label: "Scope", text: "Checking the change touched only what it should." },
+            { key: "verify", label: "Verify", text: "The independent reviewer checks the change." },
+            { key: "publish", label: "Publish", text: "Pushing the branch and opening the draft PR (skipped in a dry run)." },
+            { key: "prepare", label: "Prepare", text: "Setting up a separate working copy of the repo." },
+          ] },
+        { id: "mode", title: "Run modes",
+          terms: [
+            { key: "audit-only", label: "audit-only", tone: "b-skip", text: "Only reads and reports. Nothing is changed." },
+            { key: "dry-run", label: "dry-run", tone: "b-teal", text: "Makes and verifies changes on this machine, but never pushes or opens PRs." },
+            { key: "draft-pr", label: "draft-pr", tone: "b-accent", text: "Opens a draft PR for each verified change. You review and merge them yourself." },
+          ] },
+        { id: "proof", title: "Proof paths",
+          intro: "How a change shows it keeps behavior the same.",
+          terms: [
+            { key: "characterization", label: "characterization", text: "Tests that pin down today's behavior are committed first; the change must keep them passing." },
+            { key: "removal", label: "removal", text: "Shows nothing uses the dependency: everything builds and passes without it." },
+            { key: "differential", label: "differential", text: "Runs the old and new code side by side and compares the results." },
+          ] },
+      ];
+      const GLOSS_INDEX = new Map();
+      for (const g of GLOSSARY) g.terms.forEach((t, i) => GLOSS_INDEX.set(`${g.id}:${t.key}`, { group: g, term: t, rank: i + 1 }));
+      const STEP_TERM = { prepare: "prepare", inventory: "inventory", triage: "triage", research: "research", osv: "osv", work: "work", scope: "scope", verify: "verify", publish: "publish" };
+      /** data-term attributes for an element, when the glossary knows the term. */
+      function term(group, key, value) {
+        const k = `${group}:${key}`;
+        if (!GLOSS_INDEX.has(k)) return {};
+        return value === undefined ? { "data-term": k } : { "data-term": k, "data-term-value": value };
+      }
+      /** Glossary key for an item's outcome chip on the board, matrix and need cards. */
+      const outcomeTerm = (p) => (!p.finished ? {} : p.kind === "audit" ? term("audit", p.outcome) : isLedger(p.state) ? term("status", "ledger") : term("status", p.outcome));
+
+      /** Glossary text with `code` spans for flags and file names. */
+      const richText = (text) => String(text).split("`").map((part, i) => (i % 2 ? el("code", { class: "gl-code", text: part }) : part));
+      function termBadge(t, extraClass) {
+        return el("span", { class: "badge " + (t.tone || "b-skip") + (extraClass ? " " + extraClass : ""), text: t.label });
+      }
+
+      // Hover popover
+      const gtip = $("gtip");
+      let tipFor = null;
+      let tipTimer = 0;
+      function placeTip(target) {
+        const r = target.getBoundingClientRect();
+        const w = gtip.offsetWidth;
+        const h = gtip.offsetHeight;
+        const left = Math.max(12, Math.min(window.innerWidth - w - 12, r.left + r.width / 2 - w / 2));
+        const below = r.bottom + 8;
+        gtip.style.left = left + "px";
+        gtip.style.top = (below + h > window.innerHeight - 8 && r.top - h - 8 > 8 ? r.top - h - 8 : below) + "px";
+      }
+      function showTip(target) {
+        const hit = GLOSS_INDEX.get(target.dataset.term);
+        if (!hit) return;
+        const { group, term: t } = hit;
+        const value = target.dataset.termValue;
+        const valueLine = group.id === "rating" && value
+          ? el("div", { class: "gt-v" }, "This one: ", el("b", { text: value }), `. ${t.up ? "Higher" : "Lower"} is better.`)
+          : null;
+        put(gtip,
+          el("div", { class: "gt-h" }, t.tone ? termBadge(t) : el("b", { text: t.label }), el("span", { class: "gt-g", text: group.title })),
+          el("div", null, richText(t.text)),
+          valueLine,
+          el("div", { class: "gt-f" }, "Press ", el("kbd", { text: "?" }), " or the ? button for every label"));
+        tipFor = target;
+        gtip.classList.add("on");
+        placeTip(target);
+      }
+      function hideTip() {
+        clearTimeout(tipTimer);
+        tipFor = null;
+        gtip.classList.remove("on");
+      }
+      document.addEventListener("pointerover", (e) => {
+        if (e.pointerType === "touch") return;
+        const target = e.target.closest && e.target.closest("[data-term]");
+        if (!target) return;
+        if (target === tipFor) return;
+        clearTimeout(tipTimer);
+        // Moving between labels switches at once; the first one waits a beat.
+        if (gtip.classList.contains("on")) showTip(target);
+        else tipTimer = setTimeout(() => showTip(target), 220);
+      });
+      document.addEventListener("pointerout", (e) => {
+        const from = e.target.closest && e.target.closest("[data-term]");
+        if (!from) return;
+        if (e.relatedTarget && from.contains(e.relatedTarget)) return;
+        hideTip();
+      });
+      document.addEventListener("focusin", (e) => {
+        const target = e.target.closest && e.target.closest("[data-term]");
+        if (target) showTip(target);
+        else hideTip();
+      });
+      window.addEventListener("scroll", hideTip, true);
+      document.addEventListener("pointerdown", hideTip);
+
+      // The "What the labels mean" sheet. It can open over a detail sheet; Esc closes the top one.
+      let glossReturnFocus = null;
+      function glossRow(g, t, rank) {
+        const scale = g.id === "rating" ? el("span", { class: "scale" }, "low · medium · high — ", el("b", { text: t.up ? "higher is better" : "lower is better" })) : null;
+        return el("div", { class: "gloss-row", id: `gl-${g.id}-${t.key}`, "data-search": `${t.label} ${t.key} ${t.text} ${g.title}`.toLowerCase() },
+          el("span", { class: "rk", text: g.ranked ? `${rank}.` : "" }),
+          el("span", { class: "tm" }, t.tone ? termBadge(t) : el("b", { text: t.label })),
+          el("span", { class: "tx" }, richText(t.text), scale));
+      }
+      function openGlossary(focus) {
+        hideTip();
+        const modal = $("gloss");
+        if (!modal.classList.contains("open")) glossReturnFocus = document.activeElement;
+        const groups = GLOSSARY.map((g) => el("section", { class: "gloss-grp", id: `gl-${g.id}` },
+          el("h3", { text: g.title }),
+          g.intro ? el("p", { class: "intro", text: g.intro }) : null,
+          el("div", null, g.terms.map((t, i) => glossRow(g, t, i + 1))),
+          g.note ? el("p", { class: "intro", text: g.note }) : null));
+        const search = el("input", { type: "search", class: "gloss-search", placeholder: "Filter labels…", "aria-label": "Filter labels", oninput: (e) => {
+          const q = e.target.value.trim().toLowerCase();
+          for (const grp of groups) {
+            let any = false;
+            for (const row of grp.querySelectorAll(".gloss-row")) {
+              const show = !q || row.dataset.search.includes(q);
+              row.classList.toggle("hidden", !show);
+              any = any || show;
+            }
+            grp.classList.toggle("hidden", !any);
+          }
+        } });
+        const right = el("div", { class: "sh-right" }, search, groups);
+        put($("gloss-sheet"),
+          el("div", { class: "sh-head" },
+            el("div", null,
+              el("h2", { id: "gloss-h", text: "What the labels mean" }),
+              el("div", { class: "sub", text: "Hover any label on the page for a quick definition. Press ? to open this again." })),
+            el("button", { type: "button", class: "close-btn", text: "✕", "aria-label": "Close", onclick: closeGlossary })),
+          el("div", { class: "sh-body" },
+            el("nav", { class: "sh-left", "aria-label": "Glossary sections" }, el("div", { class: "gloss-nav" },
+              GLOSSARY.map((g) => el("button", { type: "button", text: g.title, onclick: () => $(`gl-${g.id}`).scrollIntoView({ block: "start" }) })))),
+            right));
+        modal.classList.add("open");
+        const target = focus && (document.getElementById(`gl-${focus.replace(":", "-")}`) || document.getElementById(`gl-${focus}`));
+        if (target) {
+          target.scrollIntoView({ block: "start" });
+          if (target.classList.contains("gloss-row")) target.classList.add("hit");
+        }
+        $("gloss-sheet").querySelector(".close-btn").focus();
+      }
+      function closeGlossary() {
+        $("gloss").classList.remove("open");
+        if (glossReturnFocus && document.contains(glossReturnFocus)) glossReturnFocus.focus();
+        glossReturnFocus = null;
+      }
+      const helpLink = (focus, text) => el("button", { type: "button", class: "help-link", text: text || "What do these mean?", onclick: (e) => { e.stopPropagation(); openGlossary(focus); } });
+      $("help-btn").addEventListener("click", () => openGlossary());
+      $("gloss").addEventListener("click", (e) => { if (e.target === $("gloss")) closeGlossary(); });
+      document.addEventListener("keydown", (e) => {
+        const typing = e.target.closest && e.target.closest("input, textarea, select, [contenteditable]");
+        if (e.key === "?" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          e.preventDefault();
+          openGlossary();
+        } else if (e.key === "Tab" && $("gloss").classList.contains("open")) {
+          // Keep focus inside the glossary while it is open.
+          const f = Array.from($("gloss-sheet").querySelectorAll("button, input")).filter((x) => x.offsetParent !== null);
+          if (!f.length) return;
+          const i = f.indexOf(document.activeElement);
+          if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); }
+          else if (!e.shiftKey && (i === f.length - 1 || i < 0)) { e.preventDefault(); f[0].focus(); }
+        }
+      });
+
       // ── Modals ──────────────────────────────────────────────────────────────
+      /** Help and close buttons for a detail sheet; the glossary opens on top of it. */
+      const sheetButtons = () => el("div", { class: "head-btns" },
+        el("button", { type: "button", class: "close-btn", text: "?", "aria-label": "What the labels mean", title: "What the labels mean (?)", onclick: () => openGlossary(state.openModal && state.openModal.kind === "repo" ? "audit" : "status") }),
+        el("button", { type: "button", class: "close-btn", text: "✕", "aria-label": "Close", onclick: closeModal }));
       function closeModal() {
         if (state.logSource) { state.logSource.close(); state.logSource = null; }
         state.openModal = null;
@@ -2208,7 +2526,7 @@
                 el("h2", { text: "Agents & Usage Attribution" }),
                 el("div", { class: "sub", text: (d.view && d.view.agents) || "No agent configuration recorded" }),
               ),
-              el("button", { type: "button", class: "close-btn", text: "✕", "aria-label": "Close", onclick: closeModal }),
+              sheetButtons(),
             ),
             el("div", { class: "sh-body single" },
               el("div", { class: "sh-right" },
@@ -2257,10 +2575,10 @@
           put(sheet,
             el("div", { class: "sh-head" },
               el("div", null,
-                el("h2", null, el("span", { text: repo }), el("span", { class: "badge " + repoPhaseTone(rs.phase), text: rs.phase || "—" })),
+                el("h2", null, el("span", { text: repo }), el("span", { class: "badge " + repoPhaseTone(rs.phase), text: rs.phase || "—", ...term("audit", rs.phase) })),
                 el("div", { class: "sub" }, el("span", { text: "Phase A repository audit" }), rs.defaultBranch ? el("span", { class: "mono", text: rs.defaultBranch }) : null, rs.auditHeadSha ? el("span", { class: "mono", text: rs.auditHeadSha.slice(0, 8) }) : null),
               ),
-              el("button", { type: "button", class: "close-btn", text: "✕", "aria-label": "Close", onclick: closeModal }),
+              sheetButtons(),
             ),
             el("div", { class: "sh-body" },
               el("div", { class: "sh-left" },
@@ -2282,8 +2600,8 @@
                   shortlisted.length === 0
                     ? el("div", { class: "empty-box", text: "Nothing shortlisted (yet)." })
                     : el("div", { class: "item-list" }, shortlisted.map((x) => el("div", { class: "item-row" },
-                        el("div", { class: "top" }, el("b", { text: x.packageName }), el("span", { class: "badge " + verdictTone(x.verdict), text: x.verdict }),
-                          el("span", { class: "rubric " + rubricClass(x.payoff, true), text: `payoff ${x.payoff}` }), el("span", { class: "rubric " + rubricClass(x.risk, false), text: `risk ${x.risk}` })),
+                        el("div", { class: "top" }, el("b", { text: x.packageName }), el("span", { class: "badge " + verdictTone(x.verdict), text: x.verdict, ...term("verdict", x.verdict) }),
+                          el("span", { class: "rubric " + rubricClass(x.payoff, true), text: `payoff ${x.payoff}`, ...term("rating", "payoff", x.payoff) }), el("span", { class: "rubric " + rubricClass(x.risk, false), text: `risk ${x.risk}`, ...term("rating", "risk", x.risk) })),
                         el("div", { class: "note", text: x.reason }),
                       ))),
                 ),
@@ -2449,17 +2767,17 @@
             el("div", null,
               el("h2", null,
                 el("span", { text: s.packageName || s.slug }),
-                s.verdict ? el("span", { class: "badge " + verdictTone(s.verdict), text: s.verdict }) : null,
-                el("span", { class: "badge " + phaseTone(s.phase), text: s.phase }),
+                s.verdict ? el("span", { class: "badge " + verdictTone(s.verdict), text: s.verdict, ...term("verdict", s.verdict) }) : null,
+                el("span", { class: "badge " + phaseTone(s.phase), text: s.phase, ...(isLedger(s) ? term("status", "ledger") : term("status", s.phase)) }),
               ),
               el("div", { class: "sub" },
                 el("span", { class: "mono", text: s.repo }),
                 s.branchName ? el("span", { class: "mono", text: s.branchName }) : null,
-                s.proofPath ? el("span", { text: `proof: ${s.proofPath}` }) : null,
+                s.proofPath ? el("span", term("proof", s.proofPath), `proof: ${s.proofPath}`) : null,
                 prHref ? el("a", { href: prHref, target: "_blank", rel: "noopener noreferrer", text: `Draft PR #${s.prNumber || ""} ↗` }) : null,
               ),
             ),
-            el("button", { type: "button", class: "close-btn", text: "✕", "aria-label": "Close", onclick: closeModal }),
+            sheetButtons(),
           ),
           el("div", { class: "sh-body" },
             el("div", { class: "sh-left" }, leftChildren),
@@ -2549,7 +2867,9 @@
       $("lightbox").addEventListener("click", (e) => { if (e.target === $("lightbox")) closeLightbox(); });
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
+          hideTip();
           if ($("lightbox").classList.contains("open")) closeLightbox();
+          else if ($("gloss").classList.contains("open")) closeGlossary();
           else if ($("modal").classList.contains("open")) closeModal();
         }
       });

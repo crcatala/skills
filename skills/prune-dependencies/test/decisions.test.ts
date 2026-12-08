@@ -7,15 +7,17 @@ import { generateReport, readEmbeddedReportData } from "../scripts/commands/repo
 import {
   buildDecideView,
   buildRunDecisions,
+  DECISION_TIERS,
   decisionTier,
   firstSentence,
   shortlistLabel,
 } from "../scripts/lib/decisions.ts";
 import { buildRunDetail } from "../scripts/lib/monitor/data.ts";
-import { buildFleetShortlist, computePruneScoreboardCounts } from "../scripts/lib/run-view.ts";
+import { ALL_VERDICTS, buildFleetShortlist, computePruneScoreboardCounts } from "../scripts/lib/run-view.ts";
 import { candidateDirPath, upsertCandidateState, upsertRepoState } from "../scripts/lib/state.ts";
 import {
   isLedgerSlug,
+  VALID_CANDIDATE_PHASES,
   type AuditCandidateSummary,
   type CandidateStateRecord,
   type RepoStateRecord,
@@ -238,6 +240,40 @@ describe("carry-overs: ledger PR and used-surface location", () => {
       assert.equal(surface("chalk"), "# chalk surface\n");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("glossary in the web UI and report.html", () => {
+  test("every verdict, tier, status, mode and rating has a plain-language entry", () => {
+    const html = readFileSync(new URL("../scripts/assets/dashboard.html", import.meta.url), "utf8");
+    const start = html.indexOf("const GLOSSARY = [");
+    const end = html.indexOf("const GLOSS_INDEX");
+    assert.ok(start > 0 && end > start, "glossary block markers moved");
+    const glossary = new Function(`${html.slice(start, end)}; return GLOSSARY;`)() as Array<{
+      id: string;
+      terms: Array<{ key: string; text: string }>;
+    }>;
+    const keys = (id: string) => new Set(glossary.find((g) => g.id === id)?.terms.map((t) => t.key));
+    for (const g of glossary) for (const t of g.terms) assert.ok(t.text.length > 10, `${g.id}:${t.key} needs a description`);
+
+    const expect = (id: string, wanted: Iterable<string>) => {
+      const have = keys(id);
+      for (const k of wanted) assert.ok(have.has(k), `glossary group "${id}" is missing "${k}"`);
+    };
+    expect("verdict", ALL_VERDICTS);
+    expect("tier", DECISION_TIERS.map((t) => t.id));
+    expect("status", [...VALID_CANDIDATE_PHASES, "unfinished", "ledger"]);
+    expect("audit", ["audited", "repo-busy", "skipped", "failed", "unfinished"]);
+    expect("mode", ["audit-only", "dry-run", "draft-pr"]);
+    expect("rating", ["payoff", "effort", "risk", "confidence"]);
+    expect("metric", ["excl", "runtime"]);
+    expect("change", ["new", "still-open", "resolved"]);
+    expect("step", ["audit", "pick", "execute", "report"]);
+
+    // Every literal data-term the page sets points at a real entry.
+    for (const m of html.matchAll(/term\("([a-z]+)", "([a-z-]+)"/g)) {
+      assert.ok(keys(m[1]).has(m[2]), `data-term ${m[1]}:${m[2]} has no glossary entry`);
     }
   });
 });
