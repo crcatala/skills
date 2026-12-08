@@ -14,7 +14,7 @@ Give the verifier:
    that proof path.
 3. `git diff <base>..HEAD` and `git log --stat <base>..HEAD`.
 4. `used-surface.md` and the original inventory entry for the package.
-5. Proof outputs in `proof/<slug>/` (tests before/after, characterization
+5. Proof outputs in `<run-dir>/candidates/<candKey>/proof/` (tests before/after, characterization
    output, `characterization-rewrites.md` and `characterization-v1.patch` if
    present, differential harness and its output, metrics, screenshots).
    Inspect images directly.

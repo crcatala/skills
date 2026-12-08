@@ -501,6 +501,12 @@ const CONF_RANK: Record<RubricLevel, number> = { high: 0, medium: 1, low: 2 };
 export interface FleetShortlistItem extends AuditCandidateSummary {
   repo: string;
   candId: string;
+  /**
+   * 1-based position among items from finished audits, the ones `--from-audit`
+   * loads, so the report and the selection gate number them the same way.
+   * Unset for an item from a repo whose audit has not finished.
+   */
+  number?: number;
   candidatePhase?: CandidatePhase;
   prUrl?: string;
   prNumber?: number;
@@ -754,6 +760,14 @@ export function buildFleetShortlist(
     if (eb !== ea) return eb - ea;
     return a.packageName.localeCompare(b.packageName) || a.repo.localeCompare(b.repo);
   });
+
+  const auditedRepos = new Set(
+    repoStates.filter((rs) => rs && rs.phase === "audited").map((rs) => rs.repo),
+  );
+  let next = 1;
+  for (const item of shortlist) {
+    if (auditedRepos.has(item.repo)) item.number = next++;
+  }
 
   return { shortlist, crossRepoOpportunities };
 }

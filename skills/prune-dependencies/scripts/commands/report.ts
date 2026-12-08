@@ -423,8 +423,8 @@ function changeLabel(g: DecisionGroup): string | null {
   if (g.change === "new") return "new since last audit";
   if (g.change === "still-open") {
     const notes = [
-      ...(g.previousVerdict ? [`was ${g.previousVerdict}`] : []),
-      ...(g.newIn?.length ? [`new in ${g.newIn.join(", ")}`] : []),
+      ...(g.previousVerdict ? [`was ${escapeMdText(g.previousVerdict)}`] : []),
+      ...(g.newIn?.length ? [`new in ${escapeMdText(g.newIn.join(", "))}`] : []),
     ];
     return `still open${notes.length ? ` (${notes.join("; ")})` : ""}`;
   }
@@ -469,8 +469,9 @@ function renderDecideMarkdown(decide: DecideView, meta: RunMeta | null): string[
         ...decisionMetricsMd(g),
         ...(changeLabel(g) ? [`_${changeLabel(g)}_`] : []),
       ];
-      lines.push(`- ${head.join(" · ")}`);
-      if (g.summary) lines.push(`  ${escapeMdText(g.summary)}`);
+      // Two trailing spaces: a hard line break, so viewers do not run the lines together.
+      lines.push(`- ${head.join(" · ")}  `);
+      if (g.summary) lines.push(`  ${escapeMdText(g.summary)}  `);
       lines.push(`  payoff ${g.payoff} · effort ${g.effort} · risk ${g.risk} · confidence ${g.confidence}`);
     }
     lines.push("");
@@ -481,9 +482,17 @@ function renderDecideMarkdown(decide: DecideView, meta: RunMeta | null): string[
 function renderComparisonMarkdown(comparison: AuditComparison | null): string[] {
   if (!comparison) return [];
   const lines: string[] = ["## Since the last audit", ""];
-  const when = comparison.previousStartedAt ? ` (${comparison.previousStartedAt.slice(0, 10)})` : "";
+  const n = comparison.comparedRepos.length;
+  const audit = (a: AuditComparison["previousAudits"][number]) =>
+    `\`${escapeMdText(a.runId)}\`${a.startedAt ? ` (${escapeMdText(a.startedAt.slice(0, 10))})` : ""}`;
+  const against =
+    comparison.previousAudits.length === 1
+      ? `Compared with ${audit(comparison.previousAudits[0])} for ${n} repo${n === 1 ? "" : "s"}`
+      : `Compared each repo with its previous audit (${comparison.previousAudits
+          .map((a) => `${audit(a)} for ${escapeMdText(a.repos.join(", "))}`)
+          .join("; ")})`;
   lines.push(
-    `Compared with \`${comparison.previousRunId}\`${when} for ${comparison.comparedRepos.length} repo${comparison.comparedRepos.length === 1 ? "" : "s"}: ` +
+    `${against}: ` +
       `**${comparison.newCount} new**, **${comparison.stillOpenCount} still open**, **${comparison.resolved.length} resolved**.` +
       (comparison.firstAuditRepos.length
         ? ` First audit for ${escapeMdText(comparison.firstAuditRepos.join(", "))}.`
@@ -663,14 +672,20 @@ export function renderReportMarkdown(
       "| # | Repo | Package | Role | Verdict | Payoff | Effort | Risk | Confidence | Excl | Runtime Δ | Status | Why |",
     );
     lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
-    shortlist.forEach((item, idx) => {
+    for (const item of shortlist) {
       const status = item.candidatePhase ?? "shortlisted";
       const label = shortlistLabel(item.packageName, item.slug);
       const pkg = label === item.packageName ? label : `${label}: ${item.packageName}`;
       lines.push(
-        `| ${idx + 1} | ${escapeMdCell(item.repo)} | ${escapeMdCell(pkg)} | ${escapeMdCell(item.role)} | \`${item.verdict}\` | ${item.payoff} | ${item.effort} | ${item.risk} | ${item.confidence} | ${item.exclusivePackages !== undefined ? `-${item.exclusivePackages}` : "—"} | ${formatDeltaCell(item.runtimeClosureDelta)} | \`${status}\` | ${escapeMdCell(item.reason)} |`,
+        `| ${item.number ?? "—"} | ${escapeMdCell(item.repo)} | ${escapeMdCell(pkg)} | ${escapeMdCell(item.role)} | \`${item.verdict}\` | ${item.payoff} | ${item.effort} | ${item.risk} | ${item.confidence} | ${item.exclusivePackages !== undefined ? `-${item.exclusivePackages}` : "—"} | ${formatDeltaCell(item.runtimeClosureDelta)} | \`${status}\` | ${escapeMdCell(item.reason)} |`,
       );
-    });
+    }
+    if (shortlist.some((item) => item.number === undefined)) {
+      lines.push(
+        "",
+        "Items without a number come from audits that did not finish; `--from-audit` does not load them.",
+      );
+    }
   }
   lines.push("");
 
@@ -711,15 +726,12 @@ export function renderReportMarkdown(
   }
   if (keptDeps.length > 0) {
     reference.push("### Kept", "");
-    const byRepo = new Map<string, typeof keptDeps>();
-    for (const k of keptDeps) byRepo.set(k.repo, [...(byRepo.get(k.repo) ?? []), k]);
-    for (const [repo, items] of byRepo) {
-      const names = items.map((k) =>
-        `\`${escapeMdText(k.packageName)}\`${k.verdict === "keep-core" ? " (core)" : ""}`,
+    for (const k of keptDeps) {
+      reference.push(
+        `- **${escapeMdText(k.repo)}** — \`${escapeMdText(k.packageName)}\`${k.verdict === "keep-core" ? " (core)" : ""}: ${escapeMdText(k.reason)}`,
       );
-      reference.push(`- **${escapeMdText(repo)}** (${items.length}): ${names.join(", ")}`);
     }
-    reference.push("", "Reasons for each are in `report.html`.", "");
+    reference.push("");
   }
   if (guardrails.length > 0) {
     reference.push("### Suggested guardrails (not applied)", "");

@@ -502,7 +502,7 @@ describe("prune-dependencies executive reports (report.md & offline report.html)
       assert.match(md, /\| claude-code \(orchestrator\) \|/);
       assert.match(md, /\| Reasoning \|/);
       // acme/cli-a's ora was taken into Phase B, so only acme/cli-b's is left to decide.
-      assert.match(md, /\*\*#\d+ · `ora`\*\* · inline · acme\/cli-b · Runtime Δ -17 · Excl -4\n/);
+      assert.match(md, /\*\*#\d+ · `ora`\*\* · inline · acme\/cli-b · Runtime Δ -17 · Excl -4 {2}\n/);
       assert.match(md, /\| Runtime Δ \|/);
       assert.match(md, /\| -1 \| -17 \|/);
       assert.match(md, /\| acme\/cli-a \| ora \| `not-pursued` \| `inline` \| — \| Skipped before verification \|/);
@@ -650,9 +650,9 @@ describe("prune-dependencies executive reports (report.md & offline report.html)
         "reductions must rank ahead of positive runtime growth",
       );
       // One decision per package across repos; a runtime delta missing in one repo is not summed.
-      assert.match(md2, /`dev-tool`\*\* · remove · 2 repos: acme\/cli-a, acme\/cli-b · Runtime Δ 0\n/);
-      assert.match(md2, /`partial-pkg`\*\* · swap · 2 repos: acme\/cli-a, acme\/cli-b\n/);
-      assert.match(md2, /`growth-swap`\*\* · swap · 2 repos: acme\/cli-a, acme\/cli-b · Runtime Δ \+20\n/);
+      assert.match(md2, /`dev-tool`\*\* · remove · 2 repos: acme\/cli-a, acme\/cli-b · Runtime Δ 0 {2}\n/);
+      assert.match(md2, /`partial-pkg`\*\* · swap · 2 repos: acme\/cli-a, acme\/cli-b {2}\n/);
+      assert.match(md2, /`growth-swap`\*\* · swap · 2 repos: acme\/cli-a, acme\/cli-b · Runtime Δ \+20 {2}\n/);
 
       // proof/path.txt fallback populates Proof Path in report.md and report.html when state.proofPath is unset
       const proofDir = candidateProofDir(runDir, "acme/cli-a", "ora");

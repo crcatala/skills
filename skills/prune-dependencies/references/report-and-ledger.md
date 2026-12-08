@@ -79,10 +79,12 @@ offline `report.html`:
 2. **Decide**: shortlist items not yet taken into Phase B, one entry per package
    and verdict across repos, in tiers (quick wins / worth a look / risky, from
    payoff against effort, risk and confidence), numbered as the gate numbers
-   them, with the `--from-audit <runId>` command to pursue them.
-3. **Since the last audit**: new, still open and resolved items compared with
-   the latest earlier audit of the same repos (found in the sibling run
-   directories; runs that only reused an audit are skipped).
+   them, with the `--from-audit <runId>` command to pursue them. Only items
+   from finished audits are numbered (`--from-audit` loads nothing else).
+3. **Since the last audit**: new, still open and resolved items, comparing each
+   repo with its own latest earlier audit (found in the sibling run
+   directories; runs that only reused an audit are skipped). An item's
+   identity is its package and workspace.
 4. Other Phase B results, run health, and the full numbered shortlist with
    `Excl` and `Runtime Δ` explained.
 5. **Reference** (folded in `report.html`; empty sections left out): OSV

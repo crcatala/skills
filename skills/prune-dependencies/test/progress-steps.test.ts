@@ -73,7 +73,7 @@ describe("prune-dependencies step tracking for the live monitor", () => {
       // Research dropped is-odd: its untouched stub goes when the final shortlist lands.
       // Research also revised left-pad: the still-shortlisted stub takes the final entry.
       const final = join(tmp, "final.json");
-      writeFileSync(final, JSON.stringify({ shortlist: [{ ...item("left-pad"), verdict: "inline", reason: "two call sites" }] }));
+      writeFileSync(final, JSON.stringify({ shortlist: [{ ...item("left-pad"), verdict: "inline", reason: "two call sites", summary: "Inline the two call sites" }] }));
       assert.equal(emitRepo("--repo-phase", "audited", "--audit-json", final).status, 0);
       assert.deepEqual(
         listCandidateStates(runDir).map((c) => c.slug),
@@ -82,6 +82,8 @@ describe("prune-dependencies step tracking for the live monitor", () => {
       const leftPad = readCandidateState(runDir, "acme/demo", "left-pad");
       assert.equal(leftPad?.verdict, "inline");
       assert.equal(leftPad?.reason, "two call sites");
+      // The optional one-line summary survives emit's normalization.
+      assert.equal(readRepoState(runDir, "acme/demo")?.shortlist?.[0]?.summary, "Inline the two call sites");
 
       // A late step emit cannot reopen the finished audit.
       const late = emitRepo("--repo-phase", "scanning");

@@ -17,14 +17,15 @@ separately unless they carry `metadata.version` for their own breaking changes.
 - `prune-dependencies`: `report.md` and `report.html` are now ordered around decisions: "Needs you" (draft PRs
   to review, unverified or failed candidates), then "Decide" (open candidates, one per package and verdict
   across repos, in quick-win / worth-a-look / risky tiers, numbered like the gate, with the `--from-audit`
-  command), then "Since the last audit" (new, still open and resolved items compared with the previous audit
-  of the same repos). OSV handoffs, ledger, prior decisions, kept deps, guardrails and usage move to a folded
+  command), then "Since the last audit" (new, still open and resolved items, each repo compared with its own
+  previous audit). OSV handoffs, ledger, prior decisions, kept deps, guardrails and usage move to a folded
   Reference area, empty sections are left out, and `Excl` / `Runtime Δ` are explained. Shortlist items take an
   optional one-line `summary`; group candidates get a short label. A `--from-audit` run shows the pick wait as
   the gate and labels its repo count as carried over; the `ledger-<date>` PR is no longer counted as a
   dependency draft PR. Every category label (tiers, verdicts, ratings, statuses, changes, steps, modes) shows a
-  plain-language popover on hover, and a "What the labels mean" glossary (the ? button or the ? key) lists them
-  all; it can open over a detail sheet, and Esc closes the top layer first.
+  plain-language popover on hover (section-level labels such as tier headings and column headers also on
+  keyboard focus), and a "What the labels mean" glossary (the ? button or the ? key) lists them all; it can
+  open over a detail sheet, and Esc closes the top layer first.
 - `prune-dependencies`: promoted from `skills/.experimental/` to `skills/prune-dependencies/`. Periodic,
   stack-agnostic dependency-reduction workflow across one repository or a GitHub owner's fleet (`--audit-only`,
   `--dry-run`, `--mode draft-pr`, and split `--from-audit <runId>` resumption). Bundles a stdlib lockfile weight

@@ -181,6 +181,9 @@ export async function cliEmit(argv: string[]): Promise<void> {
             risk: asLevel(rec.risk),
             confidence: asLevel(rec.confidence),
             reason: typeof rec.reason === "string" ? rec.reason : "",
+            ...(typeof rec.summary === "string" && rec.summary.trim()
+              ? { summary: rec.summary.trim() }
+              : {}),
             ...(typeof rec.exclusivePackages === "number" && Number.isFinite(rec.exclusivePackages)
               ? { exclusivePackages: rec.exclusivePackages }
               : {}),

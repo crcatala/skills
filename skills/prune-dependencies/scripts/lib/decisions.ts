@@ -55,7 +55,7 @@ export interface DecisionGroup {
   packages: string[];
   ecosystem: string;
   repos: string[];
-  /** 1-based positions in the full shortlist, as the selection gate numbers them. */
+  /** Shortlist numbers (`FleetShortlistItem.number`), as the selection gate numbers them. */
   numbers: number[];
   candIds: string[];
   payoff: RubricLevel;
@@ -85,11 +85,14 @@ export interface ResolvedItem {
 }
 
 export interface AuditComparison {
-  previousRunId: string;
-  previousStartedAt?: string;
-  /** Repos audited both times. Only these are compared. */
+  /**
+   * The earlier audits compared with, newest first. Each repo is compared with
+   * its own most recent earlier audit, so a fleet run can draw on several.
+   */
+  previousAudits: Array<{ runId: string; startedAt?: string; repos: string[] }>;
+  /** Repos audited both now and before. Only these are compared. */
   comparedRepos: string[];
-  /** Repos audited now that the previous audit did not cover. */
+  /** Repos audited now that no earlier audit covered. */
   firstAuditRepos: string[];
   newCount: number;
   stillOpenCount: number;
@@ -154,7 +157,9 @@ export function shortlistLabel(packageName: string, slug: string): string {
   return `${name} (${packages.length} packages)`;
 }
 
-const ABBREVIATIONS = /(?:\b(?:e\.g|i\.e|vs|etc|approx|cf|incl)|\b[A-Z])$/i;
+// "e.g." and friends, and a capital initial ("J. Smith"), do not end a sentence.
+const ABBREVIATIONS = /\b(?:e\.g|i\.e|vs|etc|approx|cf|incl)$/i;
+const INITIAL = /(?:^|\s)[A-Z]$/;
 
 /** First sentence of `text`, capped at `max` characters on a word boundary. */
 export function firstSentence(text: string, max = 200): string {
@@ -162,7 +167,8 @@ export function firstSentence(text: string, max = 200): string {
   let cut = t.length;
   const re = /[.!?](?=\s)/g;
   for (let m = re.exec(t); m; m = re.exec(t)) {
-    if (!ABBREVIATIONS.test(t.slice(0, m.index))) {
+    const before = t.slice(0, m.index);
+    if (!ABBREVIATIONS.test(before) && !INITIAL.test(before)) {
       cut = m.index + 1;
       break;
     }
@@ -206,11 +212,12 @@ export function buildDecideView(
   const groups = new Map<string, DecisionGroup & { deltaCount: number; items: number; written: boolean }>();
   let open = 0;
   let picked = 0;
-  shortlist.forEach((item, idx) => {
-    if (!isActionable(item)) return;
+  for (const item of shortlist) {
+    // Only items from finished audits can be picked (`--from-audit` loads nothing else).
+    if (!isActionable(item) || item.number === undefined) continue;
     if (!isOpen(item)) {
       picked += 1;
-      return;
+      continue;
     }
     open += 1;
     const key = `${packageKey(item.ecosystem, item.packageName)}::${item.verdict}`;
@@ -245,7 +252,7 @@ export function buildDecideView(
     }
     g.items += 1;
     if (!g.repos.includes(item.repo)) g.repos.push(item.repo);
-    g.numbers.push(idx + 1);
+    g.numbers.push(item.number);
     g.candIds.push(item.candId);
     // A group is as good as its best payoff and as hard as its hardest repo.
     if (PAYOFF_RANK[item.payoff] < PAYOFF_RANK[g.payoff]) g.payoff = item.payoff;
@@ -265,7 +272,7 @@ export function buildDecideView(
     if (tag === "new") g.newIn = [...(g.newIn ?? []), item.repo];
     if (tag === "still-open") g.change = "still-open";
     else if (tag === "new" && g.change !== "still-open") g.change = "new";
-  });
+  }
 
   const tiers = DECISION_TIERS.map((t) => ({ ...t, groups: [] as DecisionGroup[] }));
   for (const raw of groups.values()) {
@@ -305,30 +312,31 @@ const MAX_RUNS_SCANNED = 200;
 interface PreviousAudit {
   runId: string;
   startedAt?: string;
-  repoStates: RepoStateRecord[];
+  state: RepoStateRecord;
 }
 
-const previousCache = new Map<string, PreviousAudit | null>();
+const previousCache = new Map<string, Map<string, PreviousAudit>>();
 
 /**
- * The latest earlier audit that covered at least one of `repos`. A run that
- * reused another audit (`--from-audit`) did not audit anything itself, so it is
- * skipped, and for such a run the search starts before the audit it reused.
- * Run ids start with a sortable UTC timestamp, so name order is time order.
+ * For each of `repos`, its most recent earlier audit (keyed by lower-cased repo).
+ * A run that reused another audit (`--from-audit`) did not audit anything itself,
+ * so it is skipped, and for such a run the search starts before the audit it
+ * reused. Run ids start with a sortable UTC timestamp, so name order is time order.
  */
-export function findPreviousAudit(
+export function findPreviousAudits(
   runDir: string,
   meta: RunMeta | null,
   repos: string[],
-): PreviousAudit | null {
-  if (repos.length === 0) return null;
+): Map<string, PreviousAudit> {
+  const found = new Map<string, PreviousAudit>();
+  if (repos.length === 0) return found;
   const root = dirname(runDir);
   const anchor = meta?.fromAuditRunId ?? meta?.runId ?? basename(runDir);
   const wanted = new Set(repos.map((r) => r.toLowerCase()));
   const cacheKey = `${root}\u0000${anchor}\u0000${[...wanted].sort().join(",")}`;
-  if (previousCache.has(cacheKey)) return previousCache.get(cacheKey) ?? null;
+  const cached = previousCache.get(cacheKey);
+  if (cached) return cached;
 
-  let found: PreviousAudit | null = null;
   try {
     const names = readdirSync(root, { withFileTypes: true })
       .filter((d) => d.isDirectory() && RUN_ID_RE.test(d.name) && d.name < anchor)
@@ -337,23 +345,23 @@ export function findPreviousAudit(
       .reverse()
       .slice(0, MAX_RUNS_SCANNED);
     for (const name of names) {
+      if (found.size === wanted.size) break;
       const dir = join(root, name);
       const prevMeta = readRunMeta(dir);
       if (!prevMeta || prevMeta.fromAuditRunId) continue;
-      const audited = listRepoStates(dir).filter(
-        (rs) => rs.phase === "audited" && typeof rs.repo === "string",
-      );
-      if (audited.some((rs) => wanted.has(rs.repo.toLowerCase()))) {
-        found = {
+      for (const rs of listRepoStates(dir)) {
+        if (rs.phase !== "audited" || typeof rs.repo !== "string") continue;
+        const key = rs.repo.toLowerCase();
+        if (!wanted.has(key) || found.has(key)) continue;
+        found.set(key, {
           runId: typeof prevMeta.runId === "string" ? prevMeta.runId : name,
           ...(typeof prevMeta.startedAt === "string" ? { startedAt: prevMeta.startedAt } : {}),
-          repoStates: audited,
-        };
-        break;
+          state: rs,
+        });
       }
     }
   } catch {
-    found = null;
+    // Unreadable run directories only mean less history.
   }
   if (previousCache.size > 32) previousCache.clear();
   previousCache.set(cacheKey, found);
@@ -362,13 +370,19 @@ export function findPreviousAudit(
 
 type ShortlistKey = { label: string; packageName: string; ecosystem: string; verdict: PruneVerdict };
 
+/** Identity of a shortlist item across audits of one repo: package and workspace. */
+function historyKey(ecosystem: string, packageName: string, workspace: unknown): string {
+  const ws = typeof workspace === "string" ? workspace.trim().toLowerCase() : "";
+  return `${packageKey(ecosystem, packageName)}::${ws}`;
+}
+
 function shortlistKeys(rs: RepoStateRecord): Map<string, ShortlistKey> {
   const out = new Map<string, ShortlistKey>();
   for (const item of Array.isArray(rs.shortlist) ? rs.shortlist : []) {
     if (!item || typeof item !== "object" || typeof item.packageName !== "string") continue;
     if (item.verdict === "keep" || item.verdict === "keep-core") continue;
     const ecosystem = typeof item.ecosystem === "string" && item.ecosystem.trim() ? item.ecosystem.trim() : "unknown";
-    out.set(packageKey(ecosystem, item.packageName), {
+    out.set(historyKey(ecosystem, item.packageName, item.workspace), {
       label: shortlistLabel(item.packageName.trim(), typeof item.slug === "string" ? item.slug : ""),
       packageName: item.packageName.trim(),
       ecosystem,
@@ -390,12 +404,12 @@ function resolvedOutcome(current: RepoStateRecord, ecosystem: string, packageNam
   }
   const kept = (Array.isArray(current.keptDeps) ? current.keptDeps : []).find(named);
   if (kept) return `Now kept${kept.reason ? `: ${kept.reason}` : ""}`;
-  return "No longer flagged: removed, or no longer a candidate";
+  return "Not in this audit's shortlist: removed, no longer a candidate, or not reached";
 }
 
 /**
- * Compares this run's audited repos with the previous audit that covered any
- * of them. Repos still being audited, or not covered before, are not compared.
+ * Compares each of this run's audited repos with that repo's most recent
+ * earlier audit. Repos still being audited, or never audited before, are not compared.
  */
 export function compareWithPreviousAudit(
   runDir: string,
@@ -404,24 +418,28 @@ export function compareWithPreviousAudit(
   shortlist: FleetShortlistItem[],
 ): AuditComparison | null {
   const audited = repoStates.filter((rs) => rs?.phase === "audited" && typeof rs.repo === "string");
-  const previous = findPreviousAudit(runDir, meta, audited.map((rs) => rs.repo));
-  if (!previous) return null;
-  const prevByRepo = new Map(previous.repoStates.map((rs) => [rs.repo.toLowerCase(), rs]));
+  const previous = findPreviousAudits(runDir, meta, audited.map((rs) => rs.repo));
+  if (previous.size === 0) return null;
 
   const comparedRepos: string[] = [];
   const firstAuditRepos: string[] = [];
   const resolved: ResolvedItem[] = [];
-  const currentKeysByRepo = new Map<string, Set<string>>();
+  const prevKeysByRepo = new Map<string, Map<string, ShortlistKey>>();
+  const runs = new Map<string, { runId: string; startedAt?: string; repos: string[] }>();
   for (const rs of audited) {
-    const prev = prevByRepo.get(rs.repo.toLowerCase());
+    const prev = previous.get(rs.repo.toLowerCase());
     if (!prev) {
       firstAuditRepos.push(rs.repo);
       continue;
     }
     comparedRepos.push(rs.repo);
+    const run = runs.get(prev.runId) ?? { runId: prev.runId, ...(prev.startedAt ? { startedAt: prev.startedAt } : {}), repos: [] };
+    run.repos.push(rs.repo);
+    runs.set(prev.runId, run);
+    const before = shortlistKeys(prev.state);
+    prevKeysByRepo.set(rs.repo, before);
     const now = shortlistKeys(rs);
-    currentKeysByRepo.set(rs.repo, new Set(now.keys()));
-    for (const [key, item] of shortlistKeys(prev)) {
+    for (const [key, item] of before) {
       if (now.has(key)) continue;
       resolved.push({ repo: rs.repo, ...item, outcome: resolvedOutcome(rs, item.ecosystem, item.packageName) });
     }
@@ -433,12 +451,12 @@ export function compareWithPreviousAudit(
   let stillOpenCount = 0;
   for (const item of shortlist) {
     if (!isActionable(item)) continue;
-    const prev = prevByRepo.get(item.repo.toLowerCase());
-    if (!prev || !currentKeysByRepo.has(item.repo)) continue;
-    const before = shortlistKeys(prev).get(packageKey(item.ecosystem, item.packageName));
-    if (before) {
+    const before = prevKeysByRepo.get(item.repo);
+    if (!before) continue;
+    const match = before.get(historyKey(item.ecosystem, item.packageName, item.workspace));
+    if (match) {
       tags[item.candId] = "still-open";
-      if (before.verdict !== item.verdict) previousVerdicts[item.candId] = before.verdict;
+      if (match.verdict !== item.verdict) previousVerdicts[item.candId] = match.verdict;
       stillOpenCount += 1;
     } else {
       tags[item.candId] = "new";
@@ -447,8 +465,9 @@ export function compareWithPreviousAudit(
   }
 
   return {
-    previousRunId: previous.runId,
-    ...(previous.startedAt ? { previousStartedAt: previous.startedAt } : {}),
+    previousAudits: [...runs.values()]
+      .map((r) => ({ ...r, repos: r.repos.sort() }))
+      .sort((a, b) => b.runId.localeCompare(a.runId)),
     comparedRepos: comparedRepos.sort(),
     firstAuditRepos: firstAuditRepos.sort(),
     newCount,

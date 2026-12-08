@@ -188,7 +188,10 @@ or fewer, a single `researching` emit is enough.
 ## Gate: User Selection
 
 Present the numbered shortlist (repo, package, verdict, payoff, effort, risk,
-one-line reason) plus the resolved worker and verifier agents. Ask:
+one-line reason) plus the resolved worker and verifier agents. Use the numbers
+`report.md` gives (its Decide section and "All shortlisted candidates" table):
+only items from finished audits are numbered, and a `--from-audit` run numbers
+them the same way. Ask:
 
 1. Which candidates to pursue (any subset; default none).
 2. Parallelism (default `max_parallel`, 3) and whether to proceed in `dry-run`

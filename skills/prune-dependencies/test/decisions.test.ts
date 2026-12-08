@@ -85,6 +85,9 @@ describe("decision view: tiers, labels and grouping", () => {
       "Only src/cli/spinner.ts uses it; e.g. a spinner.",
     );
     assert.equal(firstSentence("No full stop here"), "No full stop here");
+    assert.equal(firstSentence("Only used in src/a. Drop it."), "Only used in src/a.");
+    assert.equal(firstSentence("Written by J. Smith in 2019. Unmaintained."), "Written by J. Smith in 2019.");
+    assert.equal(firstSentence("Covers i.e. both cases. Next."), "Covers i.e. both cases.");
     const long = firstSentence(`${"word ".repeat(80)}end.`, 50);
     assert.ok(long.length <= 50 && long.endsWith("…"), long);
   });
@@ -158,7 +161,7 @@ describe("comparison with the previous audit", () => {
       const detail = buildRunDetail(current);
       const c = detail.decide.comparison!;
       assert.ok(c, "expected a comparison");
-      assert.equal(c.previousRunId, "20261101-090000-aaaaaa");
+      assert.deepEqual(c.previousAudits.map((a) => [a.runId, a.repos]), [["20261101-090000-aaaaaa", ["acme/a"]]]);
       assert.deepEqual(c.comparedRepos, ["acme/a"]);
       assert.deepEqual(c.firstAuditRepos, ["acme/fresh"]);
       assert.equal(c.newCount, 1);
@@ -167,7 +170,7 @@ describe("comparison with the previous audit", () => {
         c.resolved.map((r) => [r.packageName, r.outcome]),
         [
           ["chalk", "Now kept: Used in 30 files"],
-          ["moment", "No longer flagged: removed, or no longer a candidate"],
+          ["moment", "Not in this audit's shortlist: removed, no longer a candidate, or not reached"],
           ["tsx", "Decided: remove (2026-11-10). Open draft PR #62"],
         ],
       );
@@ -183,7 +186,7 @@ describe("comparison with the previous audit", () => {
       const resumed = writeRun(runs, "20261202-090000-dddddd", { fromAuditRunId: "20261201-090000-cccccc", mode: "dry-run" }, {
         "acme/a": { shortlist: [item("keytar")] },
       });
-      assert.equal(buildRunDetail(resumed).decide.comparison?.previousRunId, "20261101-090000-aaaaaa");
+      assert.equal(buildRunDetail(resumed).decide.comparison?.previousAudits[0].runId, "20261101-090000-aaaaaa");
 
       // The first audit has nothing to compare with.
       const first = join(runs, "20261101-090000-aaaaaa");
@@ -192,7 +195,7 @@ describe("comparison with the previous audit", () => {
       const report = generateReport({ runDir: current });
       const md = readFileSync(report.mdPath, "utf8");
       assert.match(md, /## Since the last audit\n\nCompared with `20261101-090000-aaaaaa` \(2026-11-01\) for 1 repo: \*\*1 new\*\*, \*\*2 still open\*\*, \*\*3 resolved\*\*\. First audit for acme\/fresh\./);
-      assert.match(md, /`ora`\*\* · swap · acme\/a · _still open \(was inline\)_/);
+      assert.match(md, /`ora`\*\* · swap · acme\/a · _still open \(was inline\)_ {2}\n/);
       assert.match(md, /- \*\*acme\/a\*\* — `tsx` \(remove\): Decided: remove/);
       const embedded = readEmbeddedReportData(readFileSync(report.htmlPath, "utf8"))!;
       assert.equal(embedded.detail.decide.comparison?.newCount, 1);
@@ -272,8 +275,77 @@ describe("glossary in the web UI and report.html", () => {
     expect("step", ["audit", "pick", "execute", "report"]);
 
     // Every literal data-term the page sets points at a real entry.
-    for (const m of html.matchAll(/term\("([a-z]+)", "([a-z-]+)"/g)) {
+    for (const m of html.matchAll(/[tT]erm\("([a-z]+)", "([a-z-]+)"/g)) {
       assert.ok(keys(m[1]).has(m[2]), `data-term ${m[1]}:${m[2]} has no glossary entry`);
     }
+  });
+});
+
+describe("review follow-ups", () => {
+  test("each repo is compared with its own latest audit, and workspace is part of an item's identity", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "prune-per-repo-"));
+    try {
+      const runs = join(tmp, "runs");
+      writeRun(runs, "20261101-090000-aaaaaa", {}, {
+        "acme/a": { shortlist: [item("old-a")] },
+        "acme/b": { shortlist: [item("left-pad"), item("old-b")] },
+      });
+      // A later single-repo audit must not hide acme/b's history.
+      writeRun(runs, "20261110-090000-bbbbbb", {}, {
+        "acme/a": { shortlist: [item("chalk", { workspace: "packages/web" }), item("zod", { workspace: "packages/web" }), item("zod", { slug: "zod-api", workspace: "packages/api" })] },
+      });
+      const current = writeRun(runs, "20261201-090000-cccccc", {}, {
+        "acme/a": { shortlist: [item("chalk", { workspace: "packages/cli" }), item("zod", { workspace: "packages/web" }), item("zod", { slug: "zod-api", workspace: "packages/api" })] },
+        "acme/b": { shortlist: [item("left-pad")] },
+      });
+      const c = buildRunDetail(current).decide.comparison!;
+      assert.deepEqual(c.previousAudits.map((a) => [a.runId, a.repos]), [
+        ["20261110-090000-bbbbbb", ["acme/a"]],
+        ["20261101-090000-aaaaaa", ["acme/b"]],
+      ]);
+      assert.deepEqual(c.firstAuditRepos, []);
+      assert.deepEqual(c.resolved.map((r) => `${r.repo}:${r.packageName}`), ["acme/a:chalk", "acme/b:old-b"]);
+      // chalk moved workspace (new); both zod entries are still open; left-pad is still open.
+      assert.equal(c.newCount, 1);
+      assert.equal(c.stillOpenCount, 3);
+      const md = readFileSync(generateReport({ runDir: current }).mdPath, "utf8");
+      assert.match(md, /Compared each repo with its previous audit \(`20261110-090000-bbbbbb` \(2026-11-01\) for acme\/a; `20261101-090000-aaaaaa` \(2026-11-01\) for acme\/b\)/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("only items from finished audits are numbered and offered in Decide", () => {
+    const repoStates = [
+      { repo: "acme/done", phase: "audited", shortlist: [item("chalk"), item("ora", { payoff: "low" })] },
+      { repo: "acme/stuck", phase: "researching", shortlist: [item("keytar", { payoff: "high" })] },
+    ] as RepoStateRecord[];
+    const { shortlist } = buildFleetShortlist(repoStates, []);
+    assert.deepEqual(shortlist.map((s) => [s.packageName, s.number]), [["keytar", undefined], ["chalk", 1], ["ora", 2]]);
+    const view = buildDecideView({ runId: "r", finishedAt: "x" } as RunMeta, shortlist, null);
+    const groups = view.tiers.flatMap((t) => t.groups);
+    assert.deepEqual(groups.map((g) => [g.label, g.numbers]).sort(), [["chalk", [1]], ["ora", [2]]]);
+    assert.equal(view.open, 2);
+    // A --from-audit run loads only the finished repo, and numbers it the same way.
+    const resumed = buildFleetShortlist([repoStates[0]], []).shortlist;
+    assert.deepEqual(resumed.map((s) => [s.packageName, s.number]), [["chalk", 1], ["ora", 2]]);
+  });
+
+  test("the dashboard's candidate label matches the report's", () => {
+    const html = readFileSync(new URL("../scripts/assets/dashboard.html", import.meta.url), "utf8");
+    const start = html.indexOf("// ── Domain: steps, outcomes, per-item timelines");
+    const end = html.indexOf("// ── View & theme menu");
+    const candLabel = new Function(`${html.slice(start, end)}; return candLabel;`)() as (s: { packageName?: string; slug?: string }) => string;
+    const cases: Array<[string, string]> = [
+      ["keytar", "keytar"],
+      ["commander, axios, ora", "bundled-runtime-deps-to-dev"],
+      ["dev extra (pytest, ruff, mypy)", "dev-extra"],
+      ["a, b", "x".repeat(60)],
+      ["@scope/pkg", "at-scope-pkg"],
+    ];
+    for (const [packageName, slug] of cases) {
+      assert.equal(candLabel({ packageName, slug }), shortlistLabel(packageName, slug), packageName);
+    }
+    assert.equal(candLabel({ slug: "ledger-2026-12-08" }), "Decision ledger");
   });
 });

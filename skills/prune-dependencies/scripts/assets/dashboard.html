@@ -199,6 +199,11 @@
     @media (max-width: 960px) { .ref-grid { grid-template-columns: 1fr; } }
     .ref-grid h3 { margin: 0 0 8px; font-size: 12.5px; font-weight: 650; }
     .ref-grid .wide { grid-column: 1 / -1; }
+    .kept-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 4px 18px; margin: 4px 0 0; }
+    .kept-list { font-size: 12px; }
+    .kept-list > div { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+    .kept-list dt { margin: 0; flex: none; }
+    .kept-list dd { margin: 0; color: var(--muted); min-width: 0; }
 
     /* Shortlist table */
     .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
@@ -557,7 +562,7 @@
       background: var(--card); box-shadow: var(--shadow); font-weight: 650; font-size: 13px; color: var(--muted);
     }
     .help-btn:hover { color: var(--text); box-shadow: var(--shadow-up); }
-    .help-btn:focus-visible, .help-link:focus-visible { outline: 2px solid var(--run); outline-offset: 2px; }
+    .help-btn:focus-visible, .help-link:focus-visible, [data-term][tabindex]:focus-visible { outline: 2px solid var(--run); outline-offset: 2px; border-radius: 4px; }
     .help-link { border: 0; background: none; padding: 0; cursor: pointer; font: inherit; font-size: 12px; color: var(--run); }
     .help-link:hover { text-decoration: underline; }
     .sh-head .head-btns { display: flex; gap: 6px; align-items: start; }
@@ -898,7 +903,7 @@
         } else if (runId) {
           subItems.push(el("span", { class: "mono", text: runId }));
         }
-        if (meta.mode) subItems.push(el("span", { class: "badge " + (meta.mode === "draft-pr" ? "b-accent" : meta.mode === "dry-run" ? "b-teal" : "b-skip"), text: meta.mode, ...term("mode", meta.mode) }));
+        if (meta.mode) subItems.push(el("span", { class: "badge " + (meta.mode === "draft-pr" ? "b-accent" : meta.mode === "dry-run" ? "b-teal" : "b-skip"), text: meta.mode, ...focusTerm("mode", meta.mode) }));
         if (meta.fromAuditRunId) subItems.push(el("span", { class: "mono", text: `from-audit ${meta.fromAuditRunId}` }));
         if (d && d.view && d.view.agents) subItems.push(el("span", { text: d.view.agents }));
         if (sub._sig !== subSig) {
@@ -914,7 +919,7 @@
           if (model) {
             model.runSteps.forEach((r, i) => {
               if (i) rf.appendChild(el("i", { class: "rf-sep" }));
-              rf.appendChild(el("span", { class: "rf " + r.status, ...term("step", r.id) }, icon(stepIcon(r.status)), r.label, r.status !== "pending" ? el("span", { class: "t", text: fmtDur(r.elapsed) }) : null));
+              rf.appendChild(el("span", { class: "rf " + r.status, ...focusTerm("step", r.id) }, icon(stepIcon(r.status)), r.label, r.status !== "pending" ? el("span", { class: "t", text: fmtDur(r.elapsed) }) : null));
             });
           }
         }
@@ -1106,7 +1111,7 @@
           ),
           resume,
           tiers.filter((t) => t.groups.length).map((t) => el("div", { class: "tier " + t.id },
-            el("div", { class: "tier-h" }, el("h3", { text: `${t.label} (${t.groups.length})`, ...term("tier", t.id) }), el("span", { class: "hint", text: t.hint })),
+            el("div", { class: "tier-h" }, el("h3", { text: `${t.label} (${t.groups.length})`, ...focusTerm("tier", t.id) }), el("span", { class: "hint", text: t.hint })),
             el("div", { class: "dec-grid" }, t.groups.map(card)))),
         );
       }
@@ -1121,17 +1126,26 @@
           return;
         }
         const resolved = c.resolved.filter((r) => !state.repo || r.repo === state.repo);
-        const when = c.previousStartedAt ? ` (${String(c.previousStartedAt).slice(0, 10)})` : "";
+        // With a repo chip selected, count only that repo's items.
+        const repoOf = new Map((d.shortlist || []).map((item) => [item.candId, item.repo]));
+        const tagged = Object.entries(c.tags || {}).filter(([candId]) => !state.repo || repoOf.get(candId) === state.repo);
+        const newCount = tagged.filter(([, t]) => t === "new").length;
+        const openCount = tagged.filter(([, t]) => t === "still-open").length;
+        const audits = c.previousAudits || [];
+        const label = (a) => `${a.runId}${a.startedAt ? ` (${String(a.startedAt).slice(0, 10)})` : ""}`;
+        const against = audits.length === 1
+          ? `Compared with ${label(audits[0])} for ${c.comparedRepos.length} repo${c.comparedRepos.length === 1 ? "" : "s"}`
+          : `Compared each repo with its previous audit: ${audits.map((a) => `${label(a)} for ${a.repos.map(shortRepo).join(", ")}`).join("; ")}`;
         put(root,
           el("div", { class: "sec-head" },
             el("h2", { text: "Since the last audit" }),
             helpLink("change"),
-            el("span", { class: "sub", text: `Compared with ${c.previousRunId}${when} for ${c.comparedRepos.length} repo${c.comparedRepos.length === 1 ? "" : "s"}` }),
+            el("span", { class: "sub", text: against }),
           ),
           el("div", { class: "chg-line" },
-            el("span", { class: "badge b-accent", text: `${c.newCount} new`, ...term("change", "new") }),
-            el("span", { class: "badge b-skip", text: `${c.stillOpenCount} still open`, ...term("change", "still-open") }),
-            el("span", { class: "badge b-ok", text: `${c.resolved.length} resolved`, ...term("change", "resolved") }),
+            el("span", { class: "badge b-accent", text: `${newCount} new`, ...focusTerm("change", "new") }),
+            el("span", { class: "badge b-skip", text: `${openCount} still open`, ...focusTerm("change", "still-open") }),
+            el("span", { class: "badge b-ok", text: `${resolved.length} resolved`, ...focusTerm("change", "resolved") }),
             c.firstAuditRepos.length ? el("span", { text: `First audit for ${c.firstAuditRepos.map(shortRepo).join(", ")}.` }) : null,
           ),
           resolved.length
@@ -1188,12 +1202,14 @@
                 el("span", { class: "badge b-skip", text: `${pd.verdict}${pd.decidedAt ? ` (${pd.decidedAt})` : ""}` }),
               ], pd.note || (pd.revisitTriggered ? "Revisit trigger met." : "Revisit trigger not met."))),
             ]),
-            keptItems.length ? el("section", { class: "wide" }, el("h3", { text: `Kept (${keptItems.length}) · hover a package for the reason` }),
+            keptItems.length ? el("section", { class: "wide" }, el("h3", { text: `Kept (${keptItems.length})` }),
               el("div", { class: "item-list" }, Array.from(new Set(keptItems.map((k) => k.repo))).map((repo) => {
                 const ks = keptItems.filter((k) => k.repo === repo);
-                return el("div", { class: "item-row" }, el("div", { class: "top" },
-                  el("b", { text: `${repo} (${ks.length})` }),
-                  ks.map((k) => el("span", { class: "badge " + (k.verdict === "keep-core" ? "b-accent" : "b-skip"), title: `${k.verdict}: ${k.reason}`, text: k.packageName }))));
+                return el("div", { class: "item-row" },
+                  el("div", { class: "top" }, el("b", { text: `${repo} (${ks.length})` })),
+                  el("dl", { class: "kept-list" }, ks.map((k) => el("div", null,
+                    el("dt", null, el("span", { class: "badge " + (k.verdict === "keep-core" ? "b-accent" : "b-skip"), text: k.packageName, ...term("verdict", k.verdict) })),
+                    el("dd", { text: k.reason || "—" })))));
               }))) : null,
             block("Suggested guardrails (not applied)", guardItems.map((g) => row([el("span", { class: "badge b-skip", text: g.repo })], g.guardrail))),
           ),
@@ -1302,7 +1318,7 @@
         }
 
         const d = state.detail;
-        const numberOf = new Map((d.shortlist || []).map((item, i) => [item.candId, i + 1]));
+        const numberOf = new Map((d.shortlist || []).map((item) => [item.candId, item.number]));
         const tbody = el("tbody", null, rows.map((item) => {
           const clickable = candSet.has(item.candId);
           const label = candLabel({ packageName: item.packageName, slug: item.slug });
@@ -1310,7 +1326,7 @@
             class: clickable ? "clickable" : "",
             onclick: clickable ? () => openCandidateModal(item.candId) : undefined,
           },
-            el("td", { class: "mono", style: { color: "var(--muted)" }, text: numberOf.get(item.candId) || "" }),
+            el("td", { class: "mono", style: { color: "var(--muted)" }, text: numberOf.get(item.candId) || "—", title: numberOf.get(item.candId) ? null : "Its audit did not finish, so --from-audit does not load it" }),
             el("td", null,
               el("b", { text: label, title: label !== item.packageName ? item.packageName : undefined }),
               " ",
@@ -1335,7 +1351,7 @@
             el("thead", null, el("tr", null,
               ["#", "Package", "Repo", "Role", "Verdict", "Payoff", "Effort", "Risk", "Excl", "Runtime Δ", "Status", "Why"].map((h) => {
                 const key = { Role: ["role", "runtime"], Payoff: ["rating", "payoff"], Effort: ["rating", "effort"], Risk: ["rating", "risk"], Excl: ["metric", "excl"], "Runtime Δ": ["metric", "runtime"] }[h];
-                if (key) return el("th", null, el("span", { text: h, ...term(key[0], key[1]) }));
+                if (key) return el("th", null, el("span", { text: h, ...focusTerm(key[0], key[1]) }));
                 if (h === "Verdict" || h === "Status") return el("th", null, el("button", { type: "button", class: "help-link", style: { color: "inherit", fontSize: "inherit", textTransform: "inherit", letterSpacing: "inherit", textDecoration: "underline dotted" }, text: h, title: "Open the glossary", onclick: () => openGlossary(h === "Verdict" ? "verdict" : "status") }));
                 return el("th", { text: h });
               }),
@@ -1742,7 +1758,7 @@
           el("div", { class: "why", text: where }),
           el("span", { class: "cta", text: cta }));
       }
-      const legendFor = (fam) => fam.steps.map((st) => el("span", term("step", STEP_TERM[st.id]), el("i", { style: { background: st.color } }), st.label));
+      const legendFor = (fam) => fam.steps.map((st) => el("span", focusTerm("step", STEP_TERM[st.id]), el("i", { style: { background: st.color } }), st.label));
       const famsPresent = () => [FAMILY.audit, FAMILY.cand].filter((f) => model.items.some((p) => p.kind === f.kind));
 
       // ===== Board =====
@@ -2014,7 +2030,7 @@
             if (i) parts.push(el("span", { class: "sep" }));
             parts.push(legendFor(f));
           });
-          parts.push(el("span", { class: "sep" }), el("span", term("step", "pick"), el("i", { class: "q" }), "Queued / waiting for you at the gate"));
+          parts.push(el("span", { class: "sep" }), el("span", focusTerm("step", "pick"), el("i", { class: "q" }), "Queued / waiting for you at the gate"));
           put(legend, parts);
         }
         function renderAtt() {
@@ -2338,6 +2354,11 @@
         const k = `${group}:${key}`;
         if (!GLOSS_INDEX.has(k)) return {};
         return value === undefined ? { "data-term": k } : { "data-term": k, "data-term-value": value };
+      }
+      /** Like term(), and focusable, so keyboard users get the popover too. Used for section-level labels. */
+      function focusTerm(group, key, value) {
+        const attrs = term(group, key, value);
+        return attrs["data-term"] ? { ...attrs, tabindex: "0" } : attrs;
       }
       /** Glossary key for an item's outcome chip on the board, matrix and need cards. */
       const outcomeTerm = (p) => (!p.finished ? {} : p.kind === "audit" ? term("audit", p.outcome) : isLedger(p.state) ? term("status", "ledger") : term("status", p.outcome));
