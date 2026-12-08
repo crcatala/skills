@@ -328,6 +328,56 @@
     .tip .m { font-family: var(--mono); font-size: 11px; opacity: .7; }
     .tip ul { margin: 6px 0 0; padding-left: 14px; opacity: .85; }
 
+    /* Glossary: hover popovers on labels, and the "What the labels mean" sheet */
+    [data-term] { cursor: help; }
+    .m-head [data-term], .rf[data-term], .brand .sub [data-term], .sh-head .sub [data-term], .col-h [data-term], .sec-h h2[data-term], .side h3[data-term], .facts dt[data-term], .usage-table th[data-term], .mx-legend [data-term], .wf-tools .legend [data-term] { text-decoration: underline dotted; text-underline-offset: 3px; text-decoration-color: var(--faint); }
+    .gtip {
+      position: fixed; z-index: 80; pointer-events: none; width: max-content; max-width: min(340px, calc(100vw - 24px));
+      background: var(--card); color: var(--text); border-radius: 12px; padding: 10px 12px 9px;
+      box-shadow: 0 0 0 1px var(--line-2), 0 14px 36px rgba(0,0,0,.22); font-size: 12.5px; line-height: 1.45; font-weight: 400;
+      text-transform: none; letter-spacing: 0; text-align: left; white-space: normal;
+      opacity: 0; transform: translateY(3px); transition: opacity .12s, transform .12s;
+    }
+    .gtip.on { opacity: 1; transform: none; }
+    .gtip .gt-h { display: flex; gap: 8px; align-items: center; margin-bottom: 5px; flex-wrap: wrap; }
+    .gtip .gt-g { font-size: 10.5px; text-transform: uppercase; letter-spacing: .07em; color: var(--faint); font-weight: 650; }
+    .gtip .gt-v { margin-top: 6px; font-size: 12px; color: var(--muted); }
+    .gtip .gt-v b { color: var(--text); }
+    .gtip .gt-f { margin-top: 7px; padding-top: 6px; border-top: 1px solid var(--line); font-size: 11px; color: var(--faint); }
+    .gtip kbd, .gloss kbd { font: 600 11.5px var(--mono); color: var(--text); padding: 0 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line-2); background: var(--card-2); }
+    .help-btn { all: unset; cursor: pointer; width: 30px; height: 30px; border-radius: 9px; display: inline-grid; place-items: center; background: var(--card); box-shadow: var(--shadow); font-weight: 650; font-size: 13px; color: var(--muted); }
+    .help-btn:hover { color: var(--text); box-shadow: var(--shadow-up); }
+    .help-btn:focus-visible, .help-link:focus-visible, [data-term][tabindex]:focus-visible { outline: 2px solid var(--run); outline-offset: 2px; border-radius: 4px; }
+    .rf[data-term]:focus-visible { outline-offset: -2px; border-radius: 999px; }
+    .help-link { border: 0; background: none; padding: 0; cursor: pointer; font: inherit; font-size: 12px; font-weight: 500; color: var(--run); text-transform: none; letter-spacing: 0; }
+    .help-link:hover { text-decoration: underline; }
+    .sh-head .head-btns { grid-row: span 2; display: flex; gap: 4px; align-items: start; }
+    .sh-head .head-btns .x { grid-row: auto; }
+    .x.q { font-weight: 650; font-size: 14px; }
+    .hold-chip { display: inline-flex; gap: 6px; align-items: center; }
+    .modal.gloss { z-index: 65; }
+    .gloss .sheet { width: min(880px, 100%); }
+    .gloss .sh-body { grid-template-columns: 190px minmax(0, 1fr); }
+    @media (max-width: 760px) { .gloss .sh-body { grid-template-columns: 1fr; } .gloss .sh-left { display: none; } }
+    .gloss .sh-left { overflow: auto; padding: 14px 10px; border-right: 1px solid var(--line); background: var(--card-2); }
+    .gloss .sh-right { overflow: auto; padding: 14px 22px 24px; display: grid; gap: 22px; align-content: start; }
+    .gloss-nav { display: grid; gap: 2px; }
+    .gloss-nav button { all: unset; cursor: pointer; padding: 5px 8px; border-radius: 7px; font-size: 12.5px; color: var(--muted); }
+    .gloss-nav button:hover, .gloss-nav button:focus-visible { background: var(--col); color: var(--text); }
+    .gloss-search { width: 100%; box-sizing: border-box; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--card-2); color: var(--text); font: inherit; font-size: 12.5px; }
+    .gloss-search:focus-visible { outline: 2px solid var(--run); outline-offset: 1px; }
+    .gloss-grp { display: grid; gap: 8px; scroll-margin-top: 8px; }
+    .gloss-grp h3 { margin: 0; font-size: 13.5px; font-weight: 650; }
+    .gloss-grp .intro { margin: 0; font-size: 12.5px; color: var(--muted); }
+    .gloss-row { display: grid; grid-template-columns: 22px 170px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 7px 8px; border-radius: 9px; font-size: 12.5px; line-height: 1.5; scroll-margin-top: 8px; }
+    .gloss-row:nth-child(odd) { background: var(--card-2); }
+    .gloss-row .rk { font: 11px var(--mono); color: var(--faint); text-align: right; }
+    .gloss-row .tm { justify-self: start; }
+    .gloss-row.hit { box-shadow: inset 0 0 0 1.5px var(--run); }
+    .gl-code { font: 11.5px var(--mono); white-space: nowrap; padding: 0 4px; border-radius: 4px; background: var(--col); }
+    .gloss-empty { color: var(--faint); font-size: 12.5px; }
+    @media (max-width: 560px) { .gloss-row { grid-template-columns: 22px minmax(0, 1fr); } .gloss-row .tx { grid-column: 2; } }
+
     /* ---------- Modal ---------- */
     .modal { position: fixed; inset: 0; z-index: 50; display: none; place-items: center; padding: 24px; background: rgba(30,27,22,.38); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
     .modal.open { display: grid; animation: fade .15s ease; }
@@ -456,7 +506,7 @@
     }
     @media print {
       header.top { position: static; }
-      .settings, .modal, .tip { display: none !important; }
+      .settings, .modal, .tip, .gtip, .help-btn { display: none !important; }
     }
   </style>
 </head>
@@ -478,6 +528,7 @@
       </div>
       <div class="hmeta">
         <button class="pill hidden" id="usage-pill" type="button" title="Agents and usage"></button>
+        <button class="help-btn" id="help-btn" type="button" aria-label="What the labels mean (press ?)" title="What the labels mean (?)">?</button>
         <div class="settings">
           <button class="gear" id="gear" type="button" aria-haspopup="true" aria-expanded="false" aria-label="View and theme settings"></button>
           <div class="menu" id="menu" role="menu"></div>
@@ -496,6 +547,8 @@
   <div class="modal" id="modal"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" id="sheet"></div></div>
   <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" tabindex="-1"></div>
   <div class="tip" id="tip" aria-hidden="true"></div>
+  <div class="modal gloss" id="gloss"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="gloss-h" id="gloss-sheet"></div></div>
+  <div class="gtip" id="gtip" role="tooltip"></div>
 
   <script>
     (() => {
@@ -805,6 +858,206 @@
       const prIcon = (p) => (!p.finished ? (p.started ? "running" : "queued") : { ok: "done", ready: p.outcome === "planned" ? "done" : "waiting", held: "held", fail: "failed", skip: p.outcome === "unfinished" ? "stalled" : "skipped" }[p.outcomeMeta.tone]);
       const prTone = (p) => (!p.finished ? (p.started ? "run" : "queued") : p.outcomeMeta.tone);
 
+      // ── Glossary: plain-language meaning of every category label ───────────
+      // One source for the hover popovers (any element with data-term="group:key")
+      // and the "What the labels mean" sheet (the ? button, or the ? key).
+      // `tone` is the chip colour (oc-<tone>); `ranked` groups are numbered.
+      const GLOSSARY = [
+        { id: "outcome", title: "PR outcomes",
+          intro: "How each pull request ended in this run. Needs you lists held first, then failed, unfinished, then ready for review.",
+          terms: [
+            { key: "merged-clean", label: "Merged clean", tone: "ok", text: "Merged as Renovate opened it. No code needed changing, CI passed, and the merge was pinned to the exact commit that was checked." },
+            { key: "migrated-merged", label: "Migrated · merged", tone: "ok", text: "The update broke something, so the agent changed the code to fit (a migration). The blind verifier approved those edits, CI passed, and it was merged." },
+            { key: "merged", label: "merged", tone: "ok", text: "The run's total of merged PRs: merged clean plus migrated · merged." },
+            { key: "dry-run-verified", label: "Dry-run verified", tone: "ok", text: "All the work and checks were done on this machine, but this was a dry run, so nothing was pushed or merged. The “would …” chip says what a real run would have done." },
+            { key: "ready-for-human-merge", label: "Ready for review", tone: "ready", text: "Verified and green, but left for a person to merge: the run was pr-only, branch protection needs an approval, a changed deploy or publish workflow never ran on the PR, or the change adds a brand-new package." },
+            { key: "held", label: "Held · decision needed", tone: "held", text: "Stopped on purpose because a person has to decide something. Open it for the decision brief and the options. See “Why a PR is held”." },
+            { key: "failed", label: "Failed", tone: "fail", text: "The agent couldn't finish, for example a setup error, or CI that stayed red after the allowed retries. Open it to see which step failed." },
+            { key: "skipped", label: "Skipped", tone: "skip", text: "Not worked on in this run, for a reason found during discovery (see “Why a PR is skipped”), or because it was merged or closed elsewhere mid-run." },
+            { key: "planned", label: "Planned", tone: "ready", text: "A plan-only run: the agent researched the PR and chose a track, but changed nothing." },
+            { key: "unfinished", label: "Unfinished", tone: "skip", text: "The run ended before this PR reached an outcome. A later run picks it up again if the PR is still open." },
+            { key: "in-progress", label: "In progress", tone: "run", text: "An agent is working on this PR right now." },
+            { key: "queued", label: "Queued", tone: "queued", text: "Waiting its turn. Each repository works on one PR at a time, in priority order." },
+          ] },
+        { id: "would", title: "Dry run: what would happen",
+          intro: "A dry run stops before GitHub. These say what a real run would have done with the same result.",
+          terms: [
+            { key: "merged-clean", label: "would merge clean", tone: "ok", text: "No code changes were needed. A real run would merge it as is once CI passes." },
+            { key: "migrated-merged", label: "would migrate & merge", tone: "ok", text: "The agent's code changes were approved. A real run would push them, wait for CI and merge." },
+            { key: "ready-for-human-merge", label: "would need a human merge", tone: "ready", text: "A changed workflow that publishes or deploys never ran on the PR, so a real run would leave the merge to a person." },
+          ] },
+        { id: "priority", title: "Priority", ranked: true,
+          intro: "Each repository works its PRs in this order, most urgent first. A PR gets the first label that fits.",
+          terms: [
+            { key: "osv", label: "Security (OSV)", tone: "fail", text: "Fixes a known vulnerability (a security label, or a vulnerability alert in the PR). It goes first so the fix isn't delayed." },
+            { key: "stuck-automerge", label: "Stuck automerge", tone: "held", text: "Renovate was set to merge it on its own but couldn't: a check is failing, or the branch has a conflict." },
+            { key: "runtime", label: "Runtime", tone: "ready", text: "Updates a language runtime or compiler itself, such as Node.js, Python, Go, Rust, Ruby or TypeScript." },
+            { key: "major", label: "Major", text: "A new major version, which by convention may contain breaking changes." },
+            { key: "minor-0x", label: "0.x minor", text: "A minor bump of a package still below 1.0, such as 0.4 → 0.5. Before 1.0, minor versions can break things too." },
+            { key: "grouped", label: "Grouped", text: "Several packages updated together in one PR, such as “all non-major dependencies”." },
+            { key: "other", label: "Other", text: "Everything else: ordinary minor and patch updates." },
+          ] },
+        { id: "step", title: "Steps",
+          intro: "The run goes Discover → Work → Report. Each PR goes through the steps from Preflight to Merge; a step can repeat, such as Verify → Migrate → Verify after the reviewer asks for changes.",
+          terms: [
+            { key: "discover", label: "Discover", text: "Finding open Renovate PRs in scope, checking cooldowns and earlier holds, and putting the rest in priority order." },
+            { key: "work", label: "Work", text: "Working through the queued PRs. The count is PRs finished out of all PRs in the run." },
+            { key: "report", label: "Report", text: "Writing `report.md` and `report.html`." },
+            { key: "preflight", label: "Preflight", text: "Making a separate, throwaway copy of the repo for this PR and rebasing it onto the latest target branch. Your own checkout is never touched." },
+            { key: "research", label: "Research", text: "Reading the upstream changelog and migration guide for every version in the jump, and checking for supply-chain red flags." },
+            { key: "plan", label: "Plan", text: "Choosing a track: merge as is (fast path), change the code (migrate), or hold for a person." },
+            { key: "migrate", label: "Migrate", text: "Changing the code to work with the new version: official codemods first, then every affected call site, plus tests." },
+            { key: "prove", label: "Prove", text: "Collecting evidence the software still works: test and build output, plus screenshots or command traces where it matters." },
+            { key: "verify", label: "Verify", text: "A separate reviewer agent, which never sees the worker's reasoning, checks the diff against the upstream breaking changes and the proof." },
+            { key: "ci", label: "CI", text: "Waiting for the repository's own CI checks on the exact commit. Checks already failing on the target branch are ignored." },
+            { key: "merge", label: "Merge", text: "Merging, pinned to the exact commit that was checked. Skipped in a dry run; waits for a person when the PR is ready for review." },
+            { key: "lease", label: "Waiting for a repo lease", text: "Queued behind another PR in the same repository. One PR per repo at a time, so merges and lockfiles never collide." },
+          ] },
+        { id: "state", title: "Step states",
+          intro: "The colours and icons on each step, in the matrix, the board's progress bars and a PR's step list.",
+          terms: [
+            { key: "done", label: "done", tone: "ok", text: "This step finished." },
+            { key: "running", label: "running", tone: "run", text: "This step is happening now." },
+            { key: "waiting", label: "awaiting human", tone: "ready", text: "Waiting for a person to merge." },
+            { key: "held", label: "held", tone: "held", text: "The PR stopped in this step for a person's decision." },
+            { key: "failed", label: "failed", tone: "fail", text: "The PR failed in this step." },
+            { key: "stalled", label: "stalled", tone: "skip", text: "The run ended while the PR was in this step." },
+            { key: "skipped", label: "skipped (fast path)", tone: "skip", text: "Not needed. A fast-path PR, for example, has nothing to migrate or prove, and a dry run never merges." },
+            { key: "notrun", label: "not run", tone: "queued", text: "Never reached, because the PR stopped earlier." },
+            { key: "pending", label: "pending", tone: "queued", text: "This step hasn't started yet." },
+            { key: "slowest", label: "slowest step", tone: "held", text: "The step that took longest in a finished PR, outlined when it ran for more than a couple of minutes." },
+          ] },
+        { id: "track", title: "Tracks",
+          intro: "The path the Plan step chooses for a PR.",
+          terms: [
+            { key: "fast-path", label: "fast-path", tone: "ok", text: "No breaking change affects this repo and no code edits are needed: check it and merge it as Renovate opened it." },
+            { key: "migrate", label: "migrate", tone: "run", text: "A breaking change affects the repo, or tests fail on the new version. The agent edits the code, then the blind verifier reviews it." },
+            { key: "hold", label: "hold", tone: "held", text: "Needs a person's decision before going further. The agent writes a decision brief and moves on." },
+          ] },
+        { id: "mode", title: "Run modes", ranked: true,
+          intro: "How far a run may go, from least to most. Shown next to the run id.",
+          terms: [
+            { key: "plan-only", label: "plan-only", tone: "skip", text: "Research and a verdict per PR only. No edits, tests, pushes or comments." },
+            { key: "dry-run", label: "dry-run", tone: "ready", text: "The full loop on this machine (edits, tests, proof, blind verifier), but nothing is written to GitHub. The default." },
+            { key: "pr-only", label: "pr-only", tone: "run", text: "Pushes verified fixes and waits for real CI, then stops at ready for review. Never merges." },
+            { key: "autonomous", label: "autonomous", tone: "ok", text: "Merges once every check passes. Still leaves a PR for a person when branch protection needs an approval or a changed publishing workflow never ran." },
+          ] },
+        { id: "hold", title: "Why a PR is held", ranked: true,
+          intro: "A PR is held only when it crosses one of these six lines. Size or effort alone is never a reason. The numbers match “Hold Boundary” in a decision brief.",
+          terms: [
+            { key: "product", label: "Product choice", tone: "held", text: "Upstream removed or reworked a feature, and there's more than one valid replacement, each changing what users see or how the system is built." },
+            { key: "infra", label: "Outside the repo", tone: "held", text: "Something outside the repository has to change too (a database, OS image, hosting runtime or a service's dashboard setting), or the license changes in a way that matters, such as MIT to BSL." },
+            { key: "supply-chain", label: "Supply-chain red flag", tone: "held", text: "Signs the release may not be trustworthy: too new, a new install script, a maintainer or provenance change, a retracted version, a new vulnerability, or a brand-new package added in autonomous mode." },
+            { key: "regression", label: "Upstream bug", tone: "held", text: "The new version has a confirmed bug that affects this repo, with no clean workaround." },
+            { key: "unverifiable", label: "Can't prove a risky path", tone: "held", text: "Auth, crypto, payments or database migrations where tests and local checks can't show the behaviour stays the same." },
+            { key: "deadlock", label: "Reviewer or CI won't clear", tone: "held", text: "The blind verifier still asks for changes after the last allowed fix, or CI keeps failing after the allowed retries." },
+          ] },
+        { id: "skip", title: "Why a PR is skipped",
+          intro: "Reasons discovery leaves a PR out of a run. None of them is an error.",
+          terms: [
+            { key: "cooldown", label: "cooldown", tone: "skip", text: "The new version is too fresh: Renovate's release-age check (`renovate/stability-days`) hasn't passed yet. It's picked up once it has aged." },
+            { key: "action-age", label: "action-age", tone: "skip", text: "The PR pins a GitHub Action to a commit that is too new by GitHub's own timestamps, so it waits until it ages." },
+            { key: "already-held", label: "already-held", tone: "skip", text: "Held in an earlier run at this same commit. It comes back when Renovate pushes a new commit, or with `--recheck`." },
+            { key: "automerge-green", label: "automerge-green", tone: "skip", text: "Renovate will merge it by itself: automerge is on and every check is green." },
+            { key: "repo-busy", label: "repo-busy", tone: "skip", text: "Another run on this machine that can push or merge is already working on this repository." },
+          ] },
+        { id: "verifier", title: "Blind verifier",
+          terms: [
+            { key: "blind", label: "Blind verifier", text: "A second agent that reviews every code, config or test edit using only the diff, the upstream changes and the proof, never the worker's reasoning. It has no GitHub write access, and its verdict is thrown away if it changes anything." },
+            { key: "approve", label: "Approved", tone: "ok", text: "The verifier found nothing blocking in the exact commit it reviewed." },
+            { key: "changes", label: "Changes requested", tone: "held", text: "The verifier found a blocking problem. The worker fixes it and it is reviewed again, up to the configured number of rounds; after that the PR is held." },
+            { key: "no-edits", label: "No edits", tone: "skip", text: "Nothing changed beyond Renovate's own commit, so there was nothing for the verifier to review." },
+            { key: "os-sandbox", label: "OS sandbox", text: "The verifier also ran inside its harness's operating-system sandbox, which blocks all file writes and network use, not only the checks every verifier gets." },
+            { key: "blocking", label: "blocking", tone: "fail", text: "A likely regression, or a forbidden shortcut such as a skipped test or a silenced type check. Must be fixed before merge." },
+            { key: "warning", label: "warning", tone: "held", text: "Worth a look but not a blocker, such as a deprecated call that still works. Shown to whoever merges." },
+            { key: "note", label: "note", tone: "skip", text: "An observation only; nothing to fix." },
+          ] },
+        { id: "ci", title: "CI & merge checks",
+          intro: "What the repository's own checks said, and the extra checks made before merging. Green is good; red blocks the merge.",
+          terms: [
+            { key: "green", label: "green", tone: "ok", text: "Every check passed on the exact commit." },
+            { key: "pending", label: "pending", tone: "run", text: "Checks are still running." },
+            { key: "failed", label: "failed", tone: "fail", text: "A check failed that isn't also failing on the target branch." },
+            { key: "timeout", label: "timeout", tone: "fail", text: "Checks didn't finish in the time allowed." },
+            { key: "unknown", label: "unknown", tone: "queued", text: "No CI result was recorded, for example in a dry run, which never pushes." },
+            { key: "baseline", label: "Ignored checks", text: "Checks already failing on the target branch. They aren't this PR's fault, so they don't block it." },
+            { key: "never-ran", label: "Workflows that never ran", text: "Workflow files this PR changes that didn't run on it (deploy, release or scheduled ones). They first run after merge; a publishing one changed beyond a version bump goes to a person." },
+            { key: "action-age", label: "Action age", text: "A GitHub Action pinned to a commit younger than the minimum age. It blocks the merge until the commit is old enough." },
+            { key: "branch-protection", label: "Branch protection", text: "The repository requires a person's approval to merge, so even autonomous mode stops at ready for review." },
+          ] },
+        { id: "column", title: "Board columns & sections",
+          terms: [
+            { key: "queued", label: "Queued", text: "PRs waiting for their repository's turn." },
+            { key: "research", label: "Research & plan", text: "PRs in the Preflight, Research or Plan step." },
+            { key: "build", label: "Migrate & prove", text: "PRs whose code is being changed or whose proof is being collected." },
+            { key: "verify", label: "Verify & CI", text: "PRs with the blind verifier, waiting on CI, or being merged." },
+            { key: "done", label: "Done", text: "Finished with nothing for you to do: merged, verified in a dry run, planned, or skipped." },
+            { key: "needs", label: "Needs you", text: "PRs that need a person, most urgent first: held, failed, unfinished, then ready for review." },
+            { key: "time", label: "Where the time went", text: "Agent time per step, added up across the PRs shown, with the longest single steps below." },
+          ] },
+        { id: "detail", title: "PR details",
+          intro: "Labels on a PR's detail sheet.",
+          terms: [
+            { key: "update", label: "Update", text: "The package and versions. “+N more” means a grouped PR updates N more packages." },
+            { key: "priority", label: "Priority", text: "Why it was worked in this order. See “Priority”." },
+            { key: "track", label: "Track", text: "The path the Plan step chose. See “Tracks”." },
+            { key: "worker", label: "Worker", text: "The agent that researches, migrates and proves the PR: its harness, model and effort. Workers never push or merge." },
+            { key: "diff", label: "Diff", text: "Files and lines the agent changed on top of Renovate's commit." },
+            { key: "head", label: "Head", text: "The PR's latest commit. Verifier approval, CI and merge are all pinned to this exact commit." },
+            { key: "runs-on", label: "Runs on", text: "This PR's project commands (installs, tests, dev server) ran in a throwaway boat.dev cloud sandbox instead of this machine." },
+            { key: "worker-usage", label: "Worker usage", text: "Tokens, tool calls and sessions the worker used on this PR." },
+            { key: "verifier-usage", label: "Verifier usage", text: "Tokens, tool calls and sessions the blind verifier used on this PR." },
+            { key: "proof", label: "Proof", text: "Evidence from the Prove step: test and build output, screenshots, command traces. Kept on this machine, never committed." },
+            { key: "research", label: "Research notes", text: "`research.md`: the breaking-change list, the plan, and what was and wasn't verified." },
+            { key: "verifier-md", label: "verifier.md", text: "The blind verifier's full review: verdict, checklist and findings." },
+            { key: "brief", label: "Decision brief", text: "`assessment.md` for a held PR: what changed, the exact risk, the options and a recommendation." },
+            { key: "logs", label: "Logs", text: "Raw output from the worker and verifier agents (`worker.log`, `verifier.log`)." },
+          ] },
+        { id: "sandbox", title: "Sandbox (boat.dev)",
+          intro: "Only for runs that send project commands to a boat.dev cloud sandbox, one per PR.",
+          terms: [
+            { key: "cmd-running", label: "Running", text: "A command running in the sandbox now." },
+            { key: "background", label: "Background", text: "A long-running process started in the background, such as a dev server." },
+            { key: "last", label: "Last", text: "The last finished command and its exit code (0 means it succeeded)." },
+            { key: "replaced", label: "Replaced", text: "An earlier sandbox for this PR that was swapped for a new one, and why." },
+            { key: "running", label: "running", tone: "run", text: "The sandbox exists and is using machine time." },
+            { key: "deleted", label: "deleted", tone: "ok", text: "Removed once the PR was done." },
+            { key: "expired", label: "expired", tone: "skip", text: "Stopped on its own when its time limit ran out." },
+            { key: "delete-failed", label: "delete failed", tone: "fail", text: "Cleanup couldn't delete it, so it may still be using machine time." },
+          ] },
+        { id: "usage", title: "Agents & usage",
+          intro: "The run sheet (the tokens button in the header).",
+          terms: [
+            { key: "agents", label: "Agents", text: "Which harness and model played each role: the worker that does the work and the blind verifier that reviews it." },
+            { key: "sessions", label: "Sessions", text: "How many agent sessions ran, and how many of them had stats to read." },
+            { key: "responses", label: "Responses", text: "Replies the agents wrote." },
+            { key: "tool-calls", label: "Tool calls", text: "Commands, file reads and other tool uses the agents made." },
+            { key: "tokens", label: "Tokens", text: "Text the models read and wrote, as each harness reports it. A rough measure of cost." },
+            { key: "models", label: "Models", text: "The AI models that did the work." },
+            { key: "notes", label: "Notes", text: "How the numbers were measured, and any cost the harness reported." },
+            { key: "remote", label: "Remote execution", text: "boat.dev sandboxes the run used, with machine time and estimated cost." },
+            { key: "skill-build", label: "Skill build", text: "Which copy of this skill ran, so you can tell whether an install is out of date." },
+            { key: "config", label: "Config", text: "The config files that set this run's settings." },
+          ] },
+      ];
+      const GLOSS_INDEX = new Map();
+      for (const g of GLOSSARY) g.terms.forEach((t, i) => GLOSS_INDEX.set(`${g.id}:${t.key}`, { group: g, term: t, rank: i + 1 }));
+      /** Hold boundary number in a decision brief (1–6) → glossary key. */
+      const HOLD_BOUNDARY = ["product", "infra", "supply-chain", "regression", "unverifiable", "deadlock"];
+      /** data-term attributes for an element, when the glossary knows the term. */
+      function term(group, key, value) {
+        const k = `${group}:${key}`;
+        if (!GLOSS_INDEX.has(k)) return {};
+        return value === undefined || value === null || value === "" ? { "data-term": k } : { "data-term": k, "data-term-value": String(value) };
+      }
+      /** Like term(), and focusable, so keyboard users get the popover too. Used for section-level labels. */
+      function focusTerm(group, key, value) {
+        const attrs = term(group, key, value);
+        return attrs["data-term"] ? { ...attrs, tabindex: "0" } : attrs;
+      }
+      /** Glossary key for a PR's outcome chip (finished, running or queued). */
+      const outcomeTerm = (p, value) => term("outcome", p.finished ? p.outcome : p.started ? "in-progress" : "queued", value);
+
       // ── State ──────────────────────────────────────────────────────────────
       const STATIC_DATA = (() => {
         const node = document.getElementById("renovate-run-data");
@@ -1037,7 +1290,7 @@
               }));
             pieces.push(sel);
           } else if (runId) pieces.push(el("span", { class: "mono", title: `Run ${runId}`, text: runId }));
-          if (meta.mode) pieces.push("·", el("span", { text: meta.mode }));
+          if (meta.mode) pieces.push("·", el("span", { text: meta.mode, ...focusTerm("mode", meta.mode) }));
           const agents = m && m.detail.view && m.detail.view.agents;
           if (agents) pieces.push("·", el("span", { title: agents, text: shortAgents(meta) }));
           put(sub, pieces);
@@ -1050,7 +1303,7 @@
           if (m) {
             m.runSteps.forEach((r, i) => {
               if (i) rf.appendChild(el("i", { class: "rf-sep" }));
-              rf.appendChild(el("span", { class: "rf " + r.status }, icon(stepIcon(r.status)), r.label, r.status !== "pending" ? el("span", { class: "t", text: fmtDur(r.elapsed) }) : null));
+              rf.appendChild(el("span", { class: "rf " + r.status, ...focusTerm("step", r.id) }, icon(stepIcon(r.status)), r.label, r.status !== "pending" ? el("span", { class: "t", text: fmtDur(r.elapsed) }) : null));
             });
           }
         }
@@ -1078,17 +1331,17 @@
           if (!c) put(sl);
           else {
             const bits = [];
-            const add = (n, cls, label) => {
-              if (n) bits.push(el("span", null, el("span", { class: "n " + cls, text: n }), " " + label));
+            const add = (n, cls, label, key) => {
+              if (n) bits.push(el("span", term("outcome", key), el("span", { class: "n " + cls, text: n }), " " + label));
             };
-            add(c.merged, "n-ok", "merged");
-            add(c.verified, "n-ok", "verified (dry run)");
-            add(c.planned, "n-ready", "planned");
-            add(c.ready, "n-ready", "ready for review");
-            add(c.held, "n-held", "held");
-            add(c.failed, "n-fail", "failed");
-            add(c.unfinished, "", "unfinished");
-            add(c.skipped, "", "skipped");
+            add(c.merged, "n-ok", "merged", "merged");
+            add(c.verified, "n-ok", "verified (dry run)", "dry-run-verified");
+            add(c.planned, "n-ready", "planned", "planned");
+            add(c.ready, "n-ready", "ready for review", "ready-for-human-merge");
+            add(c.held, "n-held", "held", "held");
+            add(c.failed, "n-fail", "failed", "failed");
+            add(c.unfinished, "", "unfinished", "unfinished");
+            add(c.skipped, "", "skipped", "skipped");
             const big = m.active ? `${c.running} working, ${c.queued} queued` : `Done · ${c.total} PR${c.total === 1 ? "" : "s"}`;
             put(sl, el("span", { class: "big", text: big }), bits);
           }
@@ -1223,11 +1476,11 @@
         const why = p.outcome === "held" ? p.message : p.outcome === "failed" ? p.entry.state.message || p.message : p.outcome === "unfinished" ? `Stopped at ${p.phase}` : p.notes[0] || p.message;
         return el("button", { type: "button", class: "card need " + tone, onclick: () => openSheet(p.id) },
           el("div", { class: "l1" }, el("span", { class: "dep", text: p.dep, title: p.title }), el("span", { class: "ver", text: verOf(p) })),
-          el("div", { class: "l2" }, el("span", { class: "repo", text: `${p.repo}#${p.number}` }), el("span", { class: "outc oc-" + tone, text: p.outcomeMeta.short })),
+          el("div", { class: "l2" }, el("span", { class: "repo", text: `${p.repo}#${p.number}` }), el("span", { class: "outc oc-" + tone, text: p.outcomeMeta.short, ...outcomeTerm(p) })),
           el("div", { class: "why", text: why }),
           el("span", { class: "cta", text: cta }));
       }
-      const tagFor = (p) => (PRIORITY_SHORT[p.priority] ? el("span", { class: "tag " + p.priority, text: PRIORITY_SHORT[p.priority] }) : null);
+      const tagFor = (p) => (PRIORITY_SHORT[p.priority] ? el("span", { class: "tag " + p.priority, text: PRIORITY_SHORT[p.priority], ...term("priority", p.priority) }) : null);
 
       // ===== Board =====
       function BoardView() {
@@ -1258,8 +1511,11 @@
           c._sig = sig;
           if (mode === "mini") {
             c.className = "card mini";
-            c.title = `${p.repo}#${p.number} · ${p.outcomeMeta.label}${p.view.wouldOutcome ? ` (${WOULD[p.view.wouldOutcome] || p.view.wouldOutcome})` : ""}`;
-            put(c, icon(prIcon(p)), el("span", { class: "dep", text: p.dep }), el("span", { class: "outc oc-" + prTone(p), text: p.outcome === "skipped" || p.outcome === "planned" ? p.outcomeMeta.short : fmtDur(p.totalDuration) }));
+            // The card's own title would stack a second tooltip on the chip's popover.
+            c.title = "";
+            const would = p.view.wouldOutcome ? WOULD[p.view.wouldOutcome] || p.view.wouldOutcome : "";
+            put(c, icon(prIcon(p)), el("span", { class: "dep", text: p.dep, title: `${p.repo}#${p.number} · ${p.outcomeMeta.label}${would ? ` (${would})` : ""}` }),
+              el("span", { class: "outc oc-" + prTone(p), text: p.outcome === "skipped" || p.outcome === "planned" ? p.outcomeMeta.short : fmtDur(p.totalDuration), ...outcomeTerm(p, p.outcomeMeta.label + (would ? ` (${would})` : "")) }));
             return c;
           }
           if (mode === "need") {
@@ -1276,9 +1532,9 @@
             el("div", { class: "l1" }, el("span", { class: "dep", text: p.dep }), el("span", { class: "ver", text: verOf(p) })),
             el("div", { class: "l2" }, el("span", { class: "repo", text: `${p.repo}#${p.number}` }), tagFor(p)),
             p.started ? el("div", { class: "msg", text: p.message, title: p.message }) : null,
-            p.started ? el("div", { class: "steps" }, p.steps.map((x) => el("i", { class: x.status, title: `${x.label} · ${x.status}` }))) : null,
+            p.started ? el("div", { class: "steps" }, p.steps.map((x) => el("i", { class: x.status, ...term("state", x.status, x.label) }))) : null,
             p.started ? el("div", { class: "foot" }, icon("running"), el("span", { text: st ? st.label : p.phase }),
-              sbRun ? el("span", { class: "sbx", title: `Running in boat.dev sandbox ${p.view.sandbox.id}: ${sbRun.command}`, text: "boat" }) : null,
+              sbRun ? el("span", { class: "sbx", text: "boat", ...term("detail", "runs-on", `${p.view.sandbox.id}: ${sbRun.command}`) }) : null,
               el("span", { class: "t", title: "Total " + fmtDur(p.elapsed), text: fmtDur(currentSpell(st)) })) : null);
           return c;
         }
@@ -1306,7 +1562,7 @@
             const hsig = items.length + ":" + Math.round(time / 5);
             if (head._sig !== hsig) {
               head._sig = hsig;
-              put(head, el("span", { class: "dot", style: { background: col.dot } }), col.label, el("span", { class: "c", text: items.length }),
+              put(head, el("span", { class: "dot", style: { background: col.dot } }), el("span", { text: col.label, ...focusTerm("column", col.id) }), el("span", { class: "c", text: items.length }),
                 col.live && col.id !== "queued" && items.length ? el("span", { class: "tm", text: fmtDur(time) }) : null);
             }
             const nodes = [];
@@ -1315,7 +1571,7 @@
               const skipped = items.filter((p) => p.outcome === "skipped");
               main.forEach((p) => nodes.push(cardFor(p, "mini")));
               if (skipped.length) {
-                const g = colEl._skipH || (colEl._skipH = el("h4"));
+                const g = colEl._skipH || (colEl._skipH = el("h4", term("outcome", "skipped")));
                 setText(g, `Skipped · ${skipped.length}`);
                 nodes.push(g);
                 skipped.forEach((p) => nodes.push(cardFor(p, "mini")));
@@ -1365,15 +1621,17 @@
         const needCount = el("span", { class: "c" });
         const prCount = el("span", { class: "c" });
         root.append(
-          el("div", { class: "sec-h" }, el("h2", { text: "Needs you" }), needCount), strip,
-          el("div", { class: "sec-h" }, el("h2", { text: "Pipeline" }), prCount, el("span", { class: "r", text: "click a row for details" })),
+          el("div", { class: "sec-h" }, el("h2", { text: "Needs you", ...focusTerm("column", "needs") }), needCount, el("span", { class: "r" }, helpLink("outcome"))), strip,
+          el("div", { class: "sec-h" }, el("h2", { text: "Pipeline" }), prCount, el("span", { class: "r" }, "click a row for details · ", helpLink("state"))),
           el("div", { class: "panel mx-wrap" }, mx),
           el("div", { class: "mx-legend" },
-            el("span", null, el("i", { style: { background: "var(--ok-bg)", boxShadow: "inset 0 0 0 1px var(--ok)" } }), "done"),
-            el("span", null, el("i", { style: { background: "var(--run-bg)", boxShadow: "inset 0 0 0 1px var(--run)" } }), "running"),
-            el("span", null, el("i", { style: { background: "var(--card)", boxShadow: "0 0 0 2px color-mix(in srgb, var(--held) 55%, transparent)" } }), "slowest step of a finished PR"),
-            el("span", null, el("i", { style: { background: "repeating-linear-gradient(90deg, var(--line-2) 0 3px, transparent 3px 6px)" } }), "skipped (fast path)")));
-        mx.appendChild(el("div", { class: "m-row m-head", role: "row" }, el("div", { text: "Pull request" }), STEPS.map((st) => el("div", { text: st.label })), el("div", { text: "Outcome" }), el("div", { text: "Time" })));
+            el("span", focusTerm("state", "done"), el("i", { style: { background: "var(--ok-bg)", boxShadow: "inset 0 0 0 1px var(--ok)" } }), "done"),
+            el("span", focusTerm("state", "running"), el("i", { style: { background: "var(--run-bg)", boxShadow: "inset 0 0 0 1px var(--run)" } }), "running"),
+            el("span", focusTerm("state", "slowest"), el("i", { style: { background: "var(--card)", boxShadow: "0 0 0 2px color-mix(in srgb, var(--held) 55%, transparent)" } }), "slowest step of a finished PR"),
+            el("span", focusTerm("state", "skipped"), el("i", { style: { background: "repeating-linear-gradient(90deg, var(--line-2) 0 3px, transparent 3px 6px)" } }), "skipped (fast path)")));
+        mx.appendChild(el("div", { class: "m-row m-head", role: "row" }, el("div", { text: "Pull request" }), STEPS.map((st) => el("div", null, el("span", { text: st.label, ...focusTerm("step", st.id) }))),
+          el("div", null, el("button", { type: "button", class: "help-link", style: { color: "inherit", fontSize: "inherit", fontWeight: "inherit", textTransform: "inherit", letterSpacing: "inherit", textDecoration: "underline dotted", textUnderlineOffset: "3px" }, text: "Outcome", title: "What the outcomes mean", onclick: () => openGlossary("outcome") })),
+          el("div", { text: "Time" })));
         const rows = new Map();
         function updateRow(row, p, maxDur) {
           const sig = [p.phase, p.message, p.dep, p.steps.map((x) => x.status + Math.round(x.duration)).join(), Math.round(maxDur / 10)].join("|");
@@ -1390,10 +1648,11 @@
             cell.className = "st c-" + st.status + (i === 0 ? " first" : "") + (i === STEPS.length - 1 ? " last" : "") + (p.finished && longest === st && st.duration > 120 ? " hot" : "");
             const shown = ["done", "running", "failed", "held", "stalled"].includes(st.status) && st.id !== "merge";
             const label = shown ? fmtDur(st.duration) : st.status === "waiting" ? "human" : "";
-            cell.title = `${st.label}: ${st.status}${label ? " · " + label : ""}${st.intervals.length > 1 ? ` (${st.intervals.length} passes)` : ""}`;
-            put(cell, el("span", { class: "pip" }, st.status === "pending" ? null : icon(stepIcon(st.status)), label ? el("span", { text: label }) : null));
+            const hot = cell.classList.contains("hot");
+            const value = `${st.label}${label && label !== "human" ? " · " + label : ""}${st.intervals.length > 1 ? ` (${st.intervals.length} passes)` : ""}${hot ? " · slowest step" : ""}`;
+            put(cell, el("span", { class: "pip", ...term("state", st.status, value) }, st.status === "pending" ? null : icon(stepIcon(st.status)), label ? el("span", { text: label }) : null));
           });
-          put(cells[9], el("span", { class: "outc oc-" + prTone(p), text: p.finished ? p.outcomeMeta.short : p.started ? "Running" : "Queued" }));
+          put(cells[9], el("span", { class: "outc oc-" + prTone(p), text: p.finished ? p.outcomeMeta.short : p.started ? "Running" : "Queued", ...outcomeTerm(p) }));
           put(cells[10], el("span", { text: p.started ? fmtDur(p.elapsed) : "—" }), el("span", { class: "tb" }, el("i", { style: { width: Math.min(100, (p.elapsed / maxDur) * 100) + "%" } })));
         }
         function render() {
@@ -1457,10 +1716,10 @@
         zoom.append(zb("fit", "Fit to now"), zb("full", "Full run"));
         root.append(
           el("div", { class: "twoup" },
-            el("section", { class: "panel" }, el("div", { class: "sec-h" }, el("h2", { text: "Needs attention" }), attCount), att),
-            el("section", { class: "panel" }, el("div", { class: "sec-h" }, el("h2", { text: "Where the time went" }), ptCount), pt)),
+            el("section", { class: "panel" }, el("div", { class: "sec-h" }, el("h2", { text: "Needs attention", ...focusTerm("column", "needs") }), attCount, el("span", { class: "r" }, helpLink("outcome"))), att),
+            el("section", { class: "panel" }, el("div", { class: "sec-h" }, el("h2", { text: "Where the time went", ...focusTerm("column", "time") }), ptCount), pt)),
           el("section", { class: "panel wf" },
-            el("div", { class: "wf-tools" }, el("div", { class: "legend" }, STEPS.filter((s) => s.phase).map((st) => el("span", null, el("i", { style: { background: `var(--s-${st.id})` } }), st.label)), el("span", null, el("i", { class: "q" }), "Waiting for a repo lease")), zoom),
+            el("div", { class: "wf-tools" }, el("div", { class: "legend" }, STEPS.filter((s) => s.phase).map((st) => el("span", focusTerm("step", st.id), el("i", { style: { background: `var(--s-${st.id})` } }), st.label)), el("span", focusTerm("step", "lease"), el("i", { class: "q" }), "Waiting for a repo lease"), helpLink("step")), zoom),
             el("div", { class: "wf-scroll" }, el("div", { class: "wf-inner" }, gridlines, el("div", { class: "axis" }, el("div", { class: "lab", text: "Pull request" }), ticks), lanes, now))));
         const nodes = new Map();
         const pct = (v, end) => (v / end) * 100 + "%";
@@ -1478,7 +1737,7 @@
             const kind = { held: ["decide", "var(--held)"], failed: ["fix or retry", "var(--fail)"], unfinished: ["check where it stopped", "var(--muted)"], "ready-for-human-merge": ["review & merge", "var(--ready)"] }[p.outcome];
             return el("button", { class: "att-row", type: "button", onclick: () => openSheet(p.id) }, icon(prIcon(p)),
               el("span", { class: "t" }, `${p.dep} ${verOf(p)}`, el("span", { text: `${p.repo}#${p.number}` })),
-              el("span", { class: "k", style: { color: kind[1] }, text: kind[0] }), icon("chevron", "chev"));
+              el("span", { class: "k", style: { color: kind[1] }, text: kind[0], ...outcomeTerm(p, p.outcomeMeta.label) }), icon("chevron", "chev"));
           }));
         }
         function renderPt() {
@@ -1495,7 +1754,7 @@
           const sig = state.repo + STEPS.map((st) => Math.round(tot[st.id] / 5)).join();
           if (rowsEl._sig === sig) return;
           rowsEl._sig = sig;
-          put(rowsEl, STEPS.filter((s) => s.phase).map((st) => el("div", { class: "pt-row" }, el("i", { style: { background: `var(--s-${st.id})` } }), el("span", { text: st.label }), el("span", { class: "n", text: sum ? Math.round((tot[st.id] / sum) * 100) + "%" : "—" }))));
+          put(rowsEl, STEPS.filter((s) => s.phase).map((st) => el("div", { class: "pt-row" }, el("i", { style: { background: `var(--s-${st.id})` } }), el("span", { text: st.label, ...term("step", st.id) }), el("span", { class: "n", text: sum ? Math.round((tot[st.id] / sum) * 100) + "%" : "—" }))));
           const all = model.prs.filter(visible).flatMap((p) => p.steps.filter((x) => x.duration > 0).map((x) => ({ p, x })));
           all.sort((a, b) => b.x.duration - a.x.duration);
           const max = all[0] ? all[0].x.duration : 1;
@@ -1548,7 +1807,7 @@
           const esig = prIcon(p) + fmtDur(p.elapsed) + (p.currentStep ? p.currentStep.id : "");
           if (endLbl._sig === esig) return;
           endLbl._sig = esig;
-          if (p.finished) put(endLbl, icon(prIcon(p)), el("span", { class: "oc oc-t-" + prTone(p), text: p.outcomeMeta.short }), el("span", { text: fmtDur(p.elapsed) }));
+          if (p.finished) put(endLbl, icon(prIcon(p)), el("span", { class: "oc oc-t-" + prTone(p), text: p.outcomeMeta.short, ...outcomeTerm(p, p.outcomeMeta.label) }), el("span", { text: fmtDur(p.elapsed) }));
           else put(endLbl, el("span", { text: fmtDur(p.elapsed) }), el("span", { text: "· " + (p.currentStep ? p.currentStep.label.toLowerCase() : "") }));
         }
         function render() {
@@ -1578,7 +1837,7 @@
           }
           const cols = { discover: "var(--s-research)", work: "color-mix(in srgb, var(--line-2) 70%, transparent)", report: "var(--ok)" };
           put(rootLane.children[1], model.runSteps.filter((r) => r.status !== "pending").map((r) =>
-            el("div", { class: "bar-wrap", style: { left: pct(r.start, end), width: `max(3px, ${pct(r.elapsed, end)})` }, title: `${r.label} · ${fmtDur(r.elapsed)}` },
+            el("div", { class: "bar-wrap", style: { left: pct(r.start, end), width: `max(3px, ${pct(r.elapsed, end)})` }, ...term("step", r.id, `${r.label} · ${fmtDur(r.elapsed)}`) },
               el("div", { class: "segs" }, el("div", { class: "seg", style: { left: "0", width: "100%", background: cols[r.id] } })))));
           list.push(rootLane);
           for (const repo of visibleRepos()) {
@@ -1750,45 +2009,48 @@
         const verify = p.steps.find((x) => x.id === "verify");
         const s = p.entry.state;
         if (!v && !s.verifierVerdict) {
-          const why = verify.status === "notrun" ? "Not run: the PR stopped before verification." : verify.status === "running" ? "Reviewing now…" : verify.status === "skipped" || (p.finished && !s.edited) ? "No code edits, so no blind verifier." : "Not reviewed yet.";
-          return el("div", { class: "empty", text: why });
+          const noEdits = verify.status !== "notrun" && verify.status !== "running" && (verify.status === "skipped" || (p.finished && !s.edited));
+          const why = verify.status === "notrun" ? "Not run: the PR stopped before verification." : verify.status === "running" ? "Reviewing now…" : noEdits ? "No code edits, so no blind verifier." : "Not reviewed yet.";
+          return el("div", { class: "empty", text: why, ...(noEdits ? term("verifier", "no-edits") : {}) });
         }
         const verdict = v ? v.verdict : s.verifierVerdict;
         const ok = verdict === "APPROVE";
         return el("div", { class: "verifier " + (ok ? "is-ok" : "is-warn") },
-          el("div", { class: "verifier-head" }, icon("shield"), el("b", { text: ok ? "Approved" : "Changes requested" }), el("span", { class: "verifier-by", text: v ? [v.harness, v.model].filter(Boolean).join("/") + (v.isolation === "os-sandbox" ? " · OS sandbox" : "") : (p.view.verifierLabel || "").replace(/^\w+ \((.*)\)$/, "$1") }),
+          el("div", { class: "verifier-head" }, icon("shield"), el("b", { text: ok ? "Approved" : "Changes requested", ...term("verifier", ok ? "approve" : "changes") }), el("span", { class: "verifier-by", text: v ? [v.harness, v.model].filter(Boolean).join("/") : (p.view.verifierLabel || "").replace(/^\w+ \((.*)\)$/, "$1") }, v && v.isolation === "os-sandbox" ? [" · ", el("span", { text: "OS sandbox", ...term("verifier", "os-sandbox") })] : null),
             v && v.headSha ? el("code", { class: "sha", title: v.headSha, text: v.headSha.slice(0, 7) }) : null),
           v && v.summary ? el("p", { text: v.summary }) : null,
           v && Array.isArray(v.findings) && v.findings.length ? el("ul", { class: "findings" }, v.findings.map((f) =>
-            el("li", { class: "sev-" + (f.severity || "note") }, el("span", { class: "sev", text: f.severity || "note" }), f.file ? el("code", { text: `${f.file}${f.line ? ":" + f.line + (f.endLine ? "-" + f.endLine : "") : ""}` }) : null, " ", String(f.message || "").split("\n")[0]))) : null);
+            el("li", { class: "sev-" + (f.severity || "note") }, el("span", { class: "sev", text: f.severity || "note", ...term("verifier", f.severity || "note") }), f.file ? el("code", { text: `${f.file}${f.line ? ":" + f.line + (f.endLine ? "-" + f.endLine : "") : ""}` }) : null, " ", String(f.message || "").split("\n")[0]))) : null);
       }
       function factsBlock(p) {
         const s = p.entry.state;
+        // [label, value, glossary key for the label, attributes for the value]
         const rows = [
-          ["Update", p.to ? `${p.dep} ${verLong(p)}${p.more ? ` (+${p.more} more)` : ""}` : p.dep],
-          ["Priority", PRIORITY[p.priority] || p.priority],
-          ["Track", p.view.planTrack || s.track || "—"],
-          ["Worker", s.harness ? [s.harness, s.model, s.effort].filter(Boolean).join(" · ") : "—"],
-          ["Diff", s.diffStats || "—"],
-          ["Head", s.headSha ? s.headSha.slice(0, 12) : "—"],
-          ["Runs on", p.view.sandbox ? `boat.dev sandbox · ${p.view.sandbox.status}` : null],
-          ["Worker usage", p.view.usage && p.view.usage.worker],
-          ["Verifier usage", p.view.usage && p.view.usage.verifier],
+          ["Update", p.to ? `${p.dep} ${verLong(p)}${p.more ? ` (+${p.more} more)` : ""}` : p.dep, "update"],
+          ["Priority", PRIORITY[p.priority] || p.priority, "priority", term("priority", p.priority)],
+          ["Track", p.view.planTrack || s.track || "—", "track", s.track ? term("track", s.track) : {}],
+          ["Skipped because", p.outcome === "skipped" ? s.skipReason : null, null, term("skip", s.skipReason)],
+          ["Worker", s.harness ? [s.harness, s.model, s.effort].filter(Boolean).join(" · ") : "—", "worker"],
+          ["Diff", s.diffStats || "—", "diff"],
+          ["Head", s.headSha ? s.headSha.slice(0, 12) : "—", "head"],
+          ["Runs on", p.view.sandbox ? `boat.dev sandbox · ${p.view.sandbox.status}` : null, "runs-on"],
+          ["Worker usage", p.view.usage && p.view.usage.worker, "worker-usage"],
+          ["Verifier usage", p.view.usage && p.view.usage.verifier, "verifier-usage"],
         ].filter((r) => r[1]);
-        return el("dl", { class: "facts" }, rows.map(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]));
+        return el("dl", { class: "facts" }, rows.map(([k, v, key, vAttrs]) => [el("dt", { text: k, ...(key ? focusTerm("detail", key) : {}) }), el("dd", { text: v, ...(vAttrs || {}) })]));
       }
       // A report is a snapshot: its clock stops when it was written.
       const viewNowMs = () => (state.isStatic ? Date.parse(STATIC_DATA.generatedAt) || Date.now() : Date.now());
       function sandboxBlock(p) {
         const sb = p.view.sandbox;
         const rows = [
-          ...sb.running.map((r) => el("li", null, el("span", { class: "k", text: "Running" }), el("code", { text: r.command }), el("span", { class: "muted", text: fmtDur((viewNowMs() - Date.parse(r.startedAt)) / 1000) }))),
-          ...sb.background.map((b) => el("li", null, el("span", { class: "k", text: "Background" }), el("code", { text: b.command }), el("span", { class: "muted", text: `process ${b.processId}` }))),
-          sb.last ? el("li", null, el("span", { class: "k", text: "Last" }), el("code", { text: sb.last.command }), el("span", { class: sb.last.exitCode === 0 ? "muted" : "fail", text: `exit ${sb.last.exitCode} · ${fmtDur(sb.last.durationMs / 1000)}` })) : null,
-          ...(sb.replaced || []).map((r) => el("li", null, el("span", { class: "k", text: "Replaced" }), el("code", { text: r.id }), el("span", { class: "fail", text: `${r.reason} · ${r.usage}` }))),
+          ...sb.running.map((r) => el("li", null, el("span", { class: "k", text: "Running", ...term("sandbox", "cmd-running") }), el("code", { text: r.command }), el("span", { class: "muted", text: fmtDur((viewNowMs() - Date.parse(r.startedAt)) / 1000) }))),
+          ...sb.background.map((b) => el("li", null, el("span", { class: "k", text: "Background", ...term("sandbox", "background") }), el("code", { text: b.command }), el("span", { class: "muted", text: `process ${b.processId}` }))),
+          sb.last ? el("li", null, el("span", { class: "k", text: "Last", ...term("sandbox", "last") }), el("code", { text: sb.last.command }), el("span", { class: sb.last.exitCode === 0 ? "muted" : "fail", text: `exit ${sb.last.exitCode} · ${fmtDur(sb.last.durationMs / 1000)}` })) : null,
+          ...(sb.replaced || []).map((r) => el("li", null, el("span", { class: "k", text: "Replaced", ...term("sandbox", "replaced") }), el("code", { text: r.id }), el("span", { class: "fail", text: `${r.reason} · ${r.usage}` }))),
         ].filter(Boolean);
         return el("div", null,
-          el("p", { class: "muted", text: `${sb.id} (${sb.type})${sb.host ? " on " + sb.host : ""} · ${sb.status} · ${sb.usage}` }),
+          el("p", { class: "muted" }, `${sb.id} (${sb.type})${sb.host ? " on " + sb.host : ""} · `, el("span", { text: sb.status, ...term("sandbox", sb.status.replace(/ /g, "-")) }), ` · ${sb.usage}`),
           rows.length ? el("ul", { class: "sandbox-cmds" }, rows) : el("div", { class: "empty", text: "No commands run yet." }));
       }
       function ciBlock(p) {
@@ -1797,11 +2059,147 @@
         const tone = { green: "ok", failed: "fail", timeout: "fail", pending: "run" }[ci] || "queued";
         const coverage = Array.isArray(s.workflowCoverage) ? s.workflowCoverage.filter((w) => w && !w.ran) : [];
         return el("div", { class: "checks" },
-          el("div", { class: "row" }, el("span", { class: "outc oc-" + tone, text: ci }), s.requiresHumanMerge ? el("span", { class: "muted", text: "branch protection requires a human approval" }) : null),
-          Array.isArray(s.baselineFailingChecks) && s.baselineFailingChecks.length ? el("div", { class: "row muted" }, "Ignored (also red on the default branch): ", s.baselineFailingChecks.map((c) => el("code", { text: c }))) : null,
-          coverage.length ? el("div", { class: "row muted" }, "Workflows that never ran on this PR: ", coverage.map((w) => el("code", { text: w.path }))) : null,
-          Array.isArray(s.actionAgeFindings) ? s.actionAgeFindings.filter((f) => f && !f.meetsAge).map((f) => el("div", { class: "row muted", text: f.error ? `${f.uses}: ${f.error}` : `${f.uses} is ${f.ageDays ?? "?"}d old (needs ${f.minAgeDays}d)` })) : null);
+          el("div", { class: "row" }, el("span", { class: "outc oc-" + tone, text: ci, ...term("ci", ci) }), s.requiresHumanMerge ? el("span", { class: "muted", text: "branch protection requires a human approval", ...term("ci", "branch-protection") }) : null),
+          Array.isArray(s.baselineFailingChecks) && s.baselineFailingChecks.length ? el("div", { class: "row muted" }, el("span", { text: "Ignored (also red on the default branch):", ...term("ci", "baseline") }), " ", s.baselineFailingChecks.map((c) => el("code", { text: c }))) : null,
+          coverage.length ? el("div", { class: "row muted" }, el("span", { text: "Workflows that never ran on this PR:", ...term("ci", "never-ran") }), " ", coverage.map((w) => el("code", { text: w.path }))) : null,
+          Array.isArray(s.actionAgeFindings) ? s.actionAgeFindings.filter((f) => f && !f.meetsAge).map((f) => el("div", { class: "row muted", text: f.error ? `${f.uses}: ${f.error}` : `${f.uses} is ${f.ageDays ?? "?"}d old (needs ${f.minAgeDays}d)`, ...term("ci", "action-age") })) : null);
       }
+
+      // ── Glossary popover and sheet ─────────────────────────────────────────
+      /** Glossary text with `code` spans for flags and file names. */
+      const richText = (text) => String(text).split("`").map((part, i) => (i % 2 ? el("code", { class: "gl-code", text: part }) : part));
+      function termBadge(t) {
+        return el("span", { class: "outc oc-" + (t.tone || "queued"), text: t.label });
+      }
+      // Its own element, so it never fights the waterfall's #tip.
+      const gtip = $("gtip");
+      let tipFor = null;
+      let tipTimer = 0;
+      function placeTip(target) {
+        const r = target.getBoundingClientRect();
+        const w = gtip.offsetWidth;
+        const h = gtip.offsetHeight;
+        const left = Math.max(12, Math.min(window.innerWidth - w - 12, r.left + r.width / 2 - w / 2));
+        const below = r.bottom + 8;
+        gtip.style.left = left + "px";
+        gtip.style.top = (below + h > window.innerHeight - 8 && r.top - h - 8 > 8 ? r.top - h - 8 : below) + "px";
+      }
+      function showTip(target) {
+        const hit = GLOSS_INDEX.get(target.dataset.term);
+        if (!hit) return;
+        const { group, term: t, rank } = hit;
+        const value = target.dataset.termValue;
+        const lines = [];
+        if (value) lines.push(el("div", { class: "gt-v" }, "This one: ", el("b", { text: value })));
+        if (group.id === "priority") lines.push(el("div", { class: "gt-v" }, `Worked ${rank === 1 ? "first" : rank === group.terms.length ? "last" : `${rank} of ${group.terms.length}`} in each repository.`));
+        if (group.id === "hold") lines.push(el("div", { class: "gt-v" }, `Boundary ${rank} of 6 in the hold policy.`));
+        put(gtip,
+          el("div", { class: "gt-h" }, t.tone ? termBadge(t) : el("b", { text: t.label }), el("span", { class: "gt-g", text: group.title })),
+          el("div", null, richText(t.text)),
+          lines,
+          el("div", { class: "gt-f" }, "Press ", el("kbd", { text: "?" }), " or the ? button for every label"));
+        tipFor = target;
+        gtip.classList.add("on");
+        placeTip(target);
+      }
+      function hideTip() {
+        clearTimeout(tipTimer);
+        tipFor = null;
+        gtip.classList.remove("on");
+      }
+      document.addEventListener("pointerover", (e) => {
+        if (e.pointerType === "touch") return;
+        const target = e.target.closest && e.target.closest("[data-term]");
+        if (!target || target === tipFor) return;
+        clearTimeout(tipTimer);
+        $("tip").classList.remove("on");
+        // Moving between labels switches at once; the first one waits a beat.
+        if (gtip.classList.contains("on")) showTip(target);
+        else tipTimer = setTimeout(() => showTip(target), 220);
+      });
+      document.addEventListener("pointerout", (e) => {
+        const from = e.target.closest && e.target.closest("[data-term]");
+        if (!from) return;
+        if (e.relatedTarget && from.contains(e.relatedTarget)) return;
+        hideTip();
+      });
+      document.addEventListener("focusin", (e) => {
+        const target = e.target.closest && e.target.closest("[data-term]");
+        if (target) showTip(target);
+        else hideTip();
+      });
+      window.addEventListener("scroll", hideTip, true);
+      document.addEventListener("pointerdown", hideTip);
+
+      // The "What the labels mean" sheet. It can open over a detail sheet; Esc closes the top one.
+      let glossReturnFocus = null;
+      function glossRow(g, t, rank) {
+        return el("div", { class: "gloss-row", id: `gl-${g.id}-${t.key}`, "data-search": `${t.label} ${t.key} ${t.text} ${g.title}`.toLowerCase() },
+          el("span", { class: "rk", text: g.ranked ? `${rank}.` : "" }),
+          el("span", { class: "tm" }, t.tone ? termBadge(t) : el("b", { text: t.label })),
+          el("span", { class: "tx" }, richText(t.text)));
+      }
+      const glossOpen = () => $("gloss").classList.contains("open");
+      function openGlossary(focus) {
+        hideTip();
+        const modal = $("gloss");
+        if (!glossOpen()) glossReturnFocus = document.activeElement;
+        const groups = GLOSSARY.map((g) => el("section", { class: "gloss-grp", id: `gl-${g.id}` },
+          el("h3", { text: g.title }),
+          g.intro ? el("p", { class: "intro", text: g.intro }) : null,
+          el("div", null, g.terms.map((t, i) => glossRow(g, t, i + 1)))));
+        const none = el("p", { class: "gloss-empty hidden", text: "No label matches." });
+        const search = el("input", { type: "search", class: "gloss-search", placeholder: "Filter labels…", "aria-label": "Filter labels", oninput: (e) => {
+          const q = e.target.value.trim().toLowerCase();
+          let anyAll = false;
+          for (const grp of groups) {
+            let any = false;
+            for (const row of grp.querySelectorAll(".gloss-row")) {
+              const show = !q || row.dataset.search.includes(q);
+              row.classList.toggle("hidden", !show);
+              any = any || show;
+            }
+            grp.classList.toggle("hidden", !any);
+            anyAll = anyAll || any;
+          }
+          none.classList.toggle("hidden", anyAll);
+        } });
+        put($("gloss-sheet"),
+          el("div", { class: "sh-head" },
+            el("div", null,
+              el("h2", { id: "gloss-h", text: "What the labels mean" }),
+              el("div", { class: "sub", text: "Hover any label on the page for a quick definition. Press ? to open this again." })),
+            el("button", { class: "x", type: "button", "aria-label": "Close", onclick: closeGlossary }, icon("close"))),
+          el("div", { class: "sh-body" },
+            el("nav", { class: "sh-left", "aria-label": "Glossary sections" }, el("div", { class: "gloss-nav" },
+              GLOSSARY.map((g) => el("button", { type: "button", text: g.title, onclick: () => $(`gl-${g.id}`).scrollIntoView({ block: "start" }) })))),
+            el("div", { class: "sh-right" }, search, none, groups)));
+        modal.classList.add("open");
+        const target = focus && (document.getElementById(`gl-${focus.replace(":", "-")}`) || document.getElementById(`gl-${focus}`));
+        if (target) {
+          target.scrollIntoView({ block: "start" });
+          if (target.classList.contains("gloss-row")) target.classList.add("hit");
+        }
+        $("gloss-sheet").querySelector(".x").focus();
+      }
+      function closeGlossary() {
+        $("gloss").classList.remove("open");
+        if (glossReturnFocus && document.contains(glossReturnFocus)) glossReturnFocus.focus();
+        glossReturnFocus = null;
+      }
+      function helpLink(focus, text) {
+        return el("button", { type: "button", class: "help-link", text: text || "What do these mean?", onclick: (e) => { e.stopPropagation(); openGlossary(focus); } });
+      }
+      /** Help and close buttons for a detail sheet; the glossary opens on top of it. */
+      function sheetButtons(focus) {
+        return el("div", { class: "head-btns" },
+          el("button", { class: "x q", type: "button", text: "?", "aria-label": "What the labels mean", title: "What the labels mean (?)", onclick: () => openGlossary(focus) }),
+          el("button", { class: "x", type: "button", "aria-label": "Close", onclick: closeSheet }, icon("close")));
+      }
+      $("help-btn").addEventListener("click", () => openGlossary());
+      $("gloss").addEventListener("click", (e) => {
+        if (e.target === $("gloss")) closeGlossary();
+      });
 
       // ── Modal ──────────────────────────────────────────────────────────────
       let lastFocus = null;
@@ -1816,6 +2214,7 @@
         state.openSteps = new Set(focusStep ? [focusStep.id] : []);
         lastFocus = document.activeElement;
         $("tip").classList.remove("on");
+        hideTip();
         $("modal").classList.add("open");
         renderSheet();
         const x = $("sheet").querySelector(".x");
@@ -1848,7 +2247,33 @@
           if (e.key === "ArrowLeft" && lb._show) lb._show(lb._i - 1);
           return;
         }
+        const typing = e.target.closest && e.target.closest("input, textarea, select, [contenteditable]");
+        if (e.key === "?" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          e.preventDefault();
+          openGlossary();
+          return;
+        }
+        if (e.key === "Tab" && glossOpen()) {
+          // Keep focus inside the glossary while it is open.
+          const f = Array.from($("gloss-sheet").querySelectorAll("button, input")).filter((x) => x.offsetParent !== null);
+          if (!f.length) return;
+          const i = f.indexOf(document.activeElement);
+          if (e.shiftKey && i <= 0) {
+            e.preventDefault();
+            f[f.length - 1].focus();
+          } else if (!e.shiftKey && (i === f.length - 1 || i < 0)) {
+            e.preventDefault();
+            f[0].focus();
+          }
+          return;
+        }
         if (e.key !== "Escape") return;
+        hideTip();
+        // The top layer closes first: glossary, then the menu, then a detail sheet.
+        if (glossOpen()) {
+          closeGlossary();
+          return;
+        }
         if ($("menu").classList.contains("open")) {
           toggleMenu(false);
           $("gear").focus();
@@ -1871,12 +2296,12 @@
         state.sheetSig = sig;
         const meta = model.meta;
         put(sheet,
-          el("div", { class: "sh-head" }, el("h2", { id: "sheet-title" }, "Run ", el("span", { class: "ver", text: d.runId })), el("button", { class: "x", type: "button", "aria-label": "Close", onclick: closeSheet }, icon("close")),
-            el("div", { class: "sub" }, el("span", { text: meta.mode || "" }), el("span", { text: (meta.scope && meta.scope.owner ? `owner ${meta.scope.owner} · ` : "") + ((meta.scope && meta.scope.repos) || []).length + " repos" }), el("span", { text: `started ${meta.startedAt || "—"}` }))),
+          el("div", { class: "sh-head" }, el("h2", { id: "sheet-title" }, "Run ", el("span", { class: "ver", text: d.runId })), sheetButtons("usage"),
+            el("div", { class: "sub" }, el("span", { text: meta.mode || "", ...focusTerm("mode", meta.mode) }), el("span", { text: (meta.scope && meta.scope.owner ? `owner ${meta.scope.owner} · ` : "") + ((meta.scope && meta.scope.repos) || []).length + " repos" }), el("span", { text: `started ${meta.startedAt || "—"}` }))),
           el("div", { class: "sh-body single" }, el("div", { class: "side" },
-            v.agents ? el("div", null, el("h3", { text: "Agents" }), el("p", { class: "lead", style: { fontSize: "13px" }, text: v.agents })) : null,
+            v.agents ? el("div", null, el("h3", { text: "Agents", ...focusTerm("usage", "agents") }), el("p", { class: "lead", style: { fontSize: "13px" }, text: v.agents })) : null,
             el("div", null, el("h3", { text: "Usage" }), (v.usageRows || []).length
-              ? el("table", { class: "usage-table" }, el("thead", null, el("tr", null, ["Agent", "Sessions", "Responses", "Tool calls", "Tokens", "Models", "Notes"].map((t) => el("th", { text: t })))),
+              ? el("table", { class: "usage-table" }, el("thead", null, el("tr", null, ["Agent", "Sessions", "Responses", "Tool calls", "Tokens", "Models", "Notes"].map((t) => el("th", { text: t, ...focusTerm("usage", t.toLowerCase().replace(" ", "-")) })))),
                 el("tbody", null, v.usageRows.map((r) => el("tr", null, el("td", { text: r.agent }), el("td", { text: r.sessions }), el("td", { text: r.responses ?? "—" }), el("td", { text: r.toolCalls ?? "—" }), el("td", { text: r.tokens !== undefined ? fmtTokens(r.tokens) : "—" }), el("td", { text: r.models.join(", ") || "—" }), el("td", { text: r.note + (r.costUsd !== undefined ? ` · reported cost $${r.costUsd.toFixed(2)}` : "") })))))
               : el("div", { class: "empty", text: model.active ? "Usage is measured when the report is written." : "No session stats recorded." }),
               v.usageNote ? el("p", { class: "muted", text: v.usageNote }) : null),
@@ -1884,9 +2309,9 @@
               ? el("div", null, el("h3", { text: "Per PR" }), el("table", { class: "usage-table" }, el("thead", null, el("tr", null, ["PR", "Worker", "Verifier"].map((t) => el("th", { text: t })))),
                 el("tbody", null, model.prs.filter((p) => p.view.usage && (p.view.usage.worker || p.view.usage.verifier)).map((p) => el("tr", null, el("td", { text: `${p.repo}#${p.number}` }), el("td", { text: p.view.usage.worker || "—" }), el("td", { text: p.view.usage.verifier || "—" }))))))
               : null,
-            v.remoteExecution ? el("div", null, el("h3", { text: "Remote execution" }), el("p", { class: "lead", style: { fontSize: "13px" }, text: v.remoteExecution })) : null,
-            v.skillBuild ? el("div", null, el("h3", { text: "Skill build" }), el("code", { text: v.skillBuild })) : null,
-            Array.isArray(meta.configSources) && meta.configSources.length ? el("div", null, el("h3", { text: "Config" }), el("ul", { class: "notes" }, meta.configSources.map((c) => el("li", { text: c })))) : null)));
+            v.remoteExecution ? el("div", null, el("h3", { text: "Remote execution", ...focusTerm("usage", "remote") }), el("p", { class: "lead", style: { fontSize: "13px" }, text: v.remoteExecution })) : null,
+            v.skillBuild ? el("div", null, el("h3", { text: "Skill build", ...focusTerm("usage", "skill-build") }), el("code", { text: v.skillBuild })) : null,
+            Array.isArray(meta.configSources) && meta.configSources.length ? el("div", null, el("h3", { text: "Config", ...focusTerm("usage", "config") }), el("ul", { class: "notes" }, meta.configSources.map((c) => el("li", { text: c })))) : null)));
       }
 
       function renderSheet() {
@@ -1932,10 +2357,12 @@
         const tone = prTone(p);
         const head = el("div", { class: "sh-head" },
           el("h2", { id: "sheet-title" }, p.dep, el("span", { class: "ver", text: verLong(p) + (p.more ? ` +${p.more}` : "") }),
-            el("span", { class: "outc oc-" + tone, text: p.finished ? p.outcomeMeta.label + (p.view.wouldOutcome ? ` · ${WOULD[p.view.wouldOutcome] || p.view.wouldOutcome}` : "") : p.started ? "In progress" : "Queued" })),
-          el("button", { class: "x", type: "button", "aria-label": "Close", onclick: closeSheet }, icon("close")),
+            el("span", { class: "outc oc-" + tone, text: p.finished ? p.outcomeMeta.label : p.started ? "In progress" : "Queued", ...outcomeTerm(p) }),
+            p.view.wouldOutcome ? el("span", { class: "outc oc-" + (p.view.wouldOutcome === "ready-for-human-merge" ? "ready" : "ok"), text: WOULD[p.view.wouldOutcome] || p.view.wouldOutcome, ...term("would", p.view.wouldOutcome) }) : null,
+            p.outcome === "skipped" && s.skipReason ? el("span", { class: "outc oc-skip", text: s.skipReason, ...term("skip", s.skipReason) }) : null),
+          sheetButtons(p.outcome === "held" ? "hold" : p.outcome === "skipped" ? "skip" : "outcome"),
           el("div", { class: "sub" }, p.url ? el("a", { href: p.url, target: "_blank", rel: "noopener noreferrer" }, icon("branch"), `${p.repo}#${p.number}`, icon("ext")) : el("span", { text: `${p.repo}#${p.number}` }),
-            el("span", { text: p.title }), el("span", { text: PRIORITY[p.priority] || p.priority })));
+            el("span", { text: p.title }), el("span", { text: PRIORITY[p.priority] || p.priority, ...focusTerm("priority", p.priority) })));
 
         const longest = slowestStep(p);
         const jobs = el("div", { class: "jobs" }, el("h3", null, "Steps", el("span", { "data-live-total": "", text: fmtDur(p.elapsed) })));
@@ -1950,7 +2377,7 @@
             shown ? st.intervals.map((iv, i) => el("i", { class: "b-" + st.status, "data-step": st.id, "data-iv": i, style: barGeom(p, iv) })) : null);
           jobs.appendChild(el("div", { class: "job s-" + st.status + (open ? " open" : "") },
             el("button", { class: "job-h", type: "button", "aria-expanded": String(open), onclick: () => { if (open) state.openSteps.delete(st.id); else state.openSteps.add(st.id); renderSheet(); } },
-              icon(stepIcon(st.status)), icon("chevron", "chev"), el("span", { text: st.label }), el("span", { class: "d", "data-live": st.status === "running" ? st.id : null, text: dText }), bar),
+              icon(stepIcon(st.status)), icon("chevron", "chev"), el("span", { text: st.label, ...term("step", st.id) }), el("span", { class: "d", "data-live": st.status === "running" ? st.id : null, text: dText, ...term("state", st.status, st.label) }), bar),
             el("div", { class: "job-log" }, stepLog(p, st, lines))));
         }
         jobs.appendChild(el("div", { class: "jobs-foot" },
@@ -1959,7 +2386,7 @@
 
         const side = el("div", { class: "side" });
         if (p.outcome === "held") {
-          const slot = el("div", { class: "decision", "data-key": "decision" }, el("p", { class: "lead", text: p.message }), el("div", { class: "empty", text: p.artifacts.assessment ? "Loading the decision brief…" : "No decision brief was written." }));
+          const slot = el("div", { class: "decision", "data-key": "decision" }, el("p", { class: "lead", text: p.message }), el("div", { class: "empty", text: p.artifacts.assessment ? "Loading the decision brief…" : "No decision brief was written." }), holdLine(null));
           side.appendChild(slot);
           if (p.artifacts.assessment || (p.embedded && p.embedded.assessment)) fillAsync(slot, p, "assessment.md", (md) => decisionBlock(p, md));
         } else {
@@ -1967,13 +2394,15 @@
         }
         if (p.notes.length) side.appendChild(el("ul", { class: "notes" }, p.notes.map((n) => el("li", { text: n }))));
         const concerns = p.view.verifierConcerns || [];
-        side.append(
-          el("div", { class: "twocol" }, el("div", null, el("h3", { text: "Blind verifier" }), verifierBlock(p), concerns.length ? el("ul", { class: "notes", style: { marginTop: "8px" } }, concerns.map((c) => el("li", { text: "⚠ " + c }))) : null), el("div", null, el("h3", { text: "Details" }), factsBlock(p))),
-          el("div", null, el("h3", { text: "CI" }), ciBlock(p)),
-          p.view.sandbox ? el("div", null, el("h3", { text: "Sandbox (boat.dev)" }), sandboxBlock(p)) : null,
-          el("div", { "data-key": "proof" }, el("h3", { text: `Proof${p.proofs.length ? " · " + p.proofs.length : ""}` }), proofsBlock(p)));
-        const lazyDetails = (key, label, name) => {
-          const d = el("details", { class: "more", "data-key": key }, el("summary", { text: label }));
+        // Native append() writes null as the text "null": put() skips it.
+        side.append(...[
+          el("div", { class: "twocol" }, el("div", null, el("h3", { text: "Blind verifier", ...focusTerm("verifier", "blind") }), verifierBlock(p), concerns.length ? el("ul", { class: "notes", style: { marginTop: "8px" } }, concerns.map((c) => el("li", { text: "⚠ " + c }))) : null), el("div", null, el("h3", { text: "Details" }), factsBlock(p))),
+          el("div", null, el("h3", { text: "CI", ...focusTerm("step", "ci") }), ciBlock(p)),
+          p.view.sandbox ? el("div", null, el("h3", { text: "Sandbox (boat.dev)", ...focusTerm("detail", "runs-on") }), sandboxBlock(p)) : null,
+          el("div", { "data-key": "proof" }, el("h3", { text: `Proof${p.proofs.length ? " · " + p.proofs.length : ""}`, ...focusTerm("detail", "proof") }), proofsBlock(p)),
+        ].filter(Boolean));
+        const lazyDetails = (key, label, name, termKey) => {
+          const d = el("details", { class: "more", "data-key": key }, el("summary", { text: label, ...term("detail", termKey) }));
           const body = el("div", { class: "empty", text: "Loading…" });
           d.appendChild(body);
           const load = () => {
@@ -1988,13 +2417,13 @@
           }
           return d;
         };
-        if (p.artifacts.research) side.appendChild(lazyDetails("research", "Research notes", "research.md"));
-        if (p.artifacts.verifierMd) side.appendChild(lazyDetails("verifier", "verifier.md", "verifier.md"));
+        if (p.artifacts.research) side.appendChild(lazyDetails("research", "Research notes", "research.md", "research"));
+        if (p.artifacts.verifierMd) side.appendChild(lazyDetails("verifier", "verifier.md", "verifier.md", "verifier-md"));
         if (p.artifacts.workerLog || p.artifacts.verifierLog || p.running) {
           const box = el("pre", { class: "log-box", text: "" });
           const tabs = el("div", { class: "tabs", role: "tablist" }, ["worker", "verifier"].map((k) =>
             el("button", { type: "button", role: "tab", "aria-selected": String(state.logKind === k), class: state.logKind === k ? "on" : "", text: `${k}.log`, onclick: () => { state.logKind = k; state.sheetSig = ""; renderSheet(); } })));
-          const logs = el("details", { class: "more logs", "data-key": "logs" }, el("summary", { text: "Logs" }), tabs, box);
+          const logs = el("details", { class: "more logs", "data-key": "logs" }, el("summary", { text: "Logs", ...term("detail", "logs") }), tabs, box);
           logs.addEventListener("toggle", () => {
             if (logs.open) attachLog(box, p, state.logKind);
             else closeLogStream();
@@ -2069,16 +2498,30 @@
         return el("span", { class: "empty-log", text: empty });
       }
 
+      /** The decision brief's `**Hold Boundary:** N` (1–6), as a glossary key. */
+      function holdBoundary(md) {
+        const m = String(md || "").match(/\*\*Hold Boundary:?\*\*:?\s*(?:boundary\s*)?#?([1-6])\b/i);
+        return m ? { n: Number(m[1]), key: HOLD_BOUNDARY[Number(m[1]) - 1] } : null;
+      }
+      /** The hold boundary as a chip, or a link to the boundaries when the brief names none. */
+      function holdLine(boundary) {
+        const hit = boundary && GLOSS_INDEX.get(`hold:${boundary.key}`);
+        return el("div", { class: "hold-chip" },
+          hit ? el("span", { class: "outc oc-held", text: `Boundary ${boundary.n} · ${hit.term.label}`, ...focusTerm("hold", boundary.key) }) : null,
+          helpLink("hold", hit ? "All hold reasons" : "Why do PRs get held?"));
+      }
       function decisionBlock(p, md) {
         const s = p.entry.state;
-        if (!md) return [el("p", { class: "lead", text: p.message }), el("div", { class: "empty", text: "No decision brief was written." })];
+        if (!md) return [el("p", { class: "lead", text: p.message }), el("div", { class: "empty", text: "No decision brief was written." }), holdLine(null)];
         const b = parseBrief(md);
-        if (!b.options.length) return [el("p", { class: "lead", text: p.message }), renderSafeMarkdown(md)];
+        const boundary = holdBoundary(md);
+        if (!b.options.length) return [el("p", { class: "lead", text: p.message }), holdLine(boundary), renderSafeMarkdown(md)];
         const rec = b.options.find((o) => o.recommended);
         const picked = state.choice[p.id] || (rec ? rec.name : b.options[0].name);
         const reply = el("code", { text: `${s.repo}#${s.prNumber}: ${picked.toLowerCase()}` });
         return [
           el("p", { class: "lead", text: p.message }),
+          holdLine(boundary),
           b.risk ? el("div", { class: "risk" }, renderSafeMarkdown(b.risk)) : null,
           el("div", { class: "choice", role: "radiogroup", "aria-label": "Options" }, b.options.map((o) => el("label", null,
             el("input", { type: "radio", name: "opt-" + p.id, checked: picked === o.name, onchange: () => { state.choice[p.id] = o.name; reply.textContent = `${s.repo}#${s.prNumber}: ${o.name.toLowerCase()}`; } }),
@@ -2100,6 +2543,8 @@
           renderAlerts();
           mountView();
           renderSheet();
+          // A live re-render can replace the label the popover belongs to.
+          if (tipFor && !tipFor.isConnected) hideTip();
         });
       }
       window.addEventListener("scroll", () => $("top").classList.toggle("scrolled", window.scrollY > 4), { passive: true });

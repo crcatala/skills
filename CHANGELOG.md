@@ -34,6 +34,16 @@ separately unless they carry `metadata.version` for their own breaking changes.
   bare-mirror worktrees, per-repo leases, guarded blind verification in a detached verify worktree, state-backed
   draft-PR push gates (never merges), live TUI/SSE web monitoring (`monitor` / `monitor --web` / `--demo`),
   usage attribution, and self-contained offline `report.html` + `report.md` reports.
+- `renovate-update-dependencies`: hovering or focusing a category label in the web monitor or `report.html` now
+  shows a plain-language explanation. This covers PR outcomes, the dry run's "would …" chip, priority, steps
+  and step states, tracks, run modes, hold boundaries, skip reasons, verifier verdicts and findings, CI states,
+  board columns, PR details, sandbox and usage terms. A "What the labels mean" glossary lists every term by
+  group, with a filter box and section nav. Priority, run modes and hold boundaries are numbered. It opens from
+  the header ? button, the ? key, "What do these mean?" links, or a ? on a PR or run sheet, where it opens on
+  top. Esc closes the top layer first. A held PR's sheet shows the decision brief's hold boundary as a chip.
+  A skipped PR's sheet shows why it was skipped. A test checks that the glossary covers every outcome, step,
+  priority, mode, track, skip reason and CI state, and that every label on the page has an entry. PR sheets no
+  longer print a stray "null" when the PR has no sandbox.
 - `renovate-update-dependencies`: optional remote execution on boat.dev (`execution.backend: "boat"`). New
   `cli.ts sandbox` helpers create a throwaway `--no-env`, `--no-snapshots` sandbox per PR from a saved
   snapshot, sync the worktree to it as a git bundle (verified by tree hash; the real branch, HEAD and

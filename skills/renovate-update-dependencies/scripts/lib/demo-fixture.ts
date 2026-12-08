@@ -733,6 +733,9 @@ export function seedDemoState(
     [
       "# Decision Brief: acme/web-app#415 (`stripe` v17 -> v18)",
       "",
+      "- **Hold Boundary:** 2 (out-of-repo infrastructure contract)",
+      "- **Culprit Package (if grouped):** N/A",
+      "",
       "## Exact Risk / Boundary Crossed",
       "`stripe` v18 pins API version `2026-08-15.acacia` and removes `invoice.payment_succeeded` legacy `subscription` top-level field (moved under `parent.subscription_details`). Upgrading the SDK without upgrading the Stripe Dashboard webhook endpoint version will silently break renewal webhooks in production.",
       "",
