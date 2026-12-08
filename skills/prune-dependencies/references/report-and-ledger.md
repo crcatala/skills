@@ -27,7 +27,9 @@ offline `report.html`:
       "exclusivePackages": 6,
       "runtimeClosureDelta": -6,
       "reason": "3 call sites; Node 22 floor has native fetch; drops 6 transitive pkgs",
-      "summary": "Use Node's built-in fetch: 3 call sites, drops 6 packages"
+      "summary": "Use Node's built-in fetch: 3 call sites, drops 6 packages",
+      "changeReason": "Kept last time as 'needed for Node 18'; the engines floor is now Node 22",
+      "interactions": [{ "with": "undici", "note": "Moot if undici is removed first" }]
     }
   ],
   "osvUpgrades": [
@@ -90,6 +92,15 @@ offline `report.html`:
 5. **Reference** (folded in `report.html`; empty sections left out): OSV
    upgrade handoffs, ledger re-checks, previously decided, kept deps, suggested
    guardrails, and agent usage.
+
+`changeReason` is set only when the verdict differs from the repo's last audit
+(`cli.ts previous-audit`): the new evidence or code change that justifies it.
+A `keptDeps` entry takes it too, when the last audit had flagged the package.
+The report shows it under the item, and labels items the last audit had kept
+as "kept last time" (with the old reason) instead of "new", and repos audited at
+the same commit as last time. `interactions` lists other shortlist items in the
+same repo this one affects (`with` is their slug or package name); the report
+shows them by gate number.
 
 `summary` is optional: one plain-English line (what to do and why it pays, under
 about 120 characters) shown in the Decide section. Without it the report uses

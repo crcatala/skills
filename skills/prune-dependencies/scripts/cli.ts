@@ -29,6 +29,7 @@ import { cliDiscover } from "./commands/discover.ts";
 import { cliEmit } from "./commands/emit.ts";
 import { cliFinalize } from "./commands/finalize.ts";
 import { cliMonitor } from "./commands/monitor.ts";
+import { cliPreviousAudit } from "./commands/previous-audit.ts";
 import { cliReport } from "./commands/report.ts";
 import { cliSpawn } from "./commands/spawn.ts";
 import { buildRunSummary, formatRunSummary } from "./commands/summary.ts";
@@ -57,6 +58,8 @@ function printRootHelp(): void {
       "  report      Render inverted-pyramid report.md and self-contained offline report.html (optional --finalize)",
       "  monitor     Watch a live run or browse past runs in ANSI TUI or localhost SSE web dashboard (--web, --demo)",
       "  finalize    Release per-repo leases, sweep leftover worktree processes, mark run finished",
+      "  previous-audit",
+      "              Print a repo's latest earlier audit (verdicts, kept deps, same commit?) as JSON",
       "  version     Print this copy's build id (content hash) to detect stale installs",
       "",
       "Note: Lockfile weights use the bundled stdlib Python helper: `python3 -I scripts/lockweight.py ...`",
@@ -479,6 +482,9 @@ async function main(): Promise<void> {
       return;
     case "finalize":
       await cliFinalize(rest);
+      return;
+    case "previous-audit":
+      await cliPreviousAudit(rest);
       return;
     case "version":
       cliVersion(rest);

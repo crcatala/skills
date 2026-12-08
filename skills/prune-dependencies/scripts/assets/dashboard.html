@@ -189,6 +189,12 @@
     .dec-card .pkg { font-weight: 650; font-size: 13px; overflow-wrap: anywhere; }
     .dec-card .repos { font-size: 11.5px; color: var(--muted); }
     .dec-card .why { font-size: 12.5px; line-height: 1.45; }
+    .dec-card .note-l { font-size: 12px; line-height: 1.45; color: var(--muted); }
+    .dec-card .note-l b { color: var(--text); font-weight: 600; }
+    .dec-card .note-l.ix { border-left: 2px solid var(--warn); padding-left: 7px; }
+    .dec-card .note-l.warn { color: var(--warn); }
+    .dec-card .note-l.hist { display: grid; gap: 3px; padding: 5px 7px; border-radius: 7px; background: var(--card); }
+    .dec-card .hist-top { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
     .dec-card .facts { display: flex; gap: 4px 12px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
     .dec-card .facts b { font-family: var(--mono); font-weight: 600; color: var(--text); }
     .metric { text-decoration: underline dotted; text-underline-offset: 2px; cursor: help; }
@@ -1055,6 +1061,35 @@
         $("sec-shortlist").scrollIntoView({ behavior: "smooth", block: "start" });
       }
 
+      /** A card's per-repo history, narrowed to the selected repo, merged where repos read the same. */
+      function cardHistory(g) {
+        const hist = (g.history || []).filter((h) => !state.repo || h.repo === state.repo);
+        const segments = [];
+        for (const h of hist) {
+          const { repo, ...rest } = h;
+          const sig = JSON.stringify(rest, Object.keys(rest).sort());
+          const seg = segments.find((x) => x.sig === sig);
+          if (seg) seg.repos.push(repo);
+          else segments.push({ ...rest, sig, repos: [repo] });
+        }
+        const shown = g.repos.filter((r) => !state.repo || r === state.repo).length;
+        return { segments, single: segments.length === 1 && segments[0].repos.length === shown ? segments[0] : null };
+      }
+      const historyBadges = (h) => [
+        h.change ? el("span", {
+          class: "badge " + (h.change === "new" ? "b-accent" : h.change === "reconsidered" ? "b-warn" : "b-skip"),
+          text: h.change === "new" ? "new" : h.change === "reconsidered" ? "kept last time" : "still open",
+          ...term("change", h.change),
+        }) : null,
+        h.previousVerdict ? el("span", { class: "badge b-skip", text: `was ${h.previousVerdict}`, ...term("change", "was") }) : null,
+        h.sameCommit ? el("span", { class: "badge b-warn", text: "same commit", ...term("change", "same-commit") }) : null,
+      ];
+      const historyLines = (h) => [
+        h.change === "reconsidered" && h.keptReason ? el("div", { class: "note-l" }, el("b", { text: "Kept last time: " }), h.keptReason) : null,
+        h.changeReason ? el("div", { class: "note-l" }, el("b", { text: "What changed: " }), h.changeReason) : null,
+        h.unexplained ? el("div", { class: "note-l warn" }, "No reason given for the change, although the repo is at the same commit.") : null,
+      ];
+
       function renderDecide() {
         const d = state.detail;
         const dv = d.decide;
@@ -1093,10 +1128,14 @@
             el("span", { class: "num", text: fmtNumbers(g.numbers) }),
             el("span", { class: "pkg", text: g.label }),
             el("span", { class: "badge " + verdictTone(g.verdict), text: g.verdict, ...term("verdict", g.verdict) }),
-            g.change ? el("span", { class: "badge " + (g.change === "new" ? "b-accent" : "b-skip"), text: g.change === "new" ? "new" : g.newIn ? `still open · new in ${g.newIn.map(shortRepo).join(", ")}` : "still open", ...term("change", g.change) }) : null,
-            g.previousVerdict ? el("span", { class: "badge b-skip", text: `was ${g.previousVerdict}`, ...term("change", "was") }) : null),
+            ...(cardHistory(g).single ? historyBadges(cardHistory(g).single) : [])),
           el("div", { class: "repos", text: (g.repos.length > 1 ? `${g.repos.length} repos: ` : "") + g.repos.map(shortRepo).join(", "), title: g.repos.join(", ") }),
           g.summary ? el("div", { class: "why", text: g.summary }) : null,
+          cardHistory(g).single
+            ? historyLines(cardHistory(g).single)
+            : cardHistory(g).segments.map((seg) => el("div", { class: "note-l hist" },
+                el("div", { class: "hist-top" }, el("b", { text: seg.repos.map(shortRepo).join(", ") }), historyBadges(seg)), historyLines(seg))),
+          (g.interactions || []).map((ix) => el("div", { class: "note-l ix" }, el("b", { text: `Interacts with ${ix.number ? "#" + ix.number + " " : ""}${ix.label}: ` }), ix.note)),
           el("div", { class: "facts" },
             g.runtimeClosureDelta !== undefined ? el("span", { class: "metric", ...term("metric", "runtime") }, "Runtime Δ ", el("b", { text: fmtDelta(g.runtimeClosureDelta) })) : null,
             g.exclusivePackages ? el("span", { class: "metric", ...term("metric", "excl") }, "Excl ", el("b", { text: `-${g.exclusivePackages}` })) : null,
@@ -1131,6 +1170,8 @@
         const tagged = Object.entries(c.tags || {}).filter(([candId]) => !state.repo || repoOf.get(candId) === state.repo);
         const newCount = tagged.filter(([, t]) => t === "new").length;
         const openCount = tagged.filter(([, t]) => t === "still-open").length;
+        const keptCount = tagged.filter(([, t]) => t === "reconsidered").length;
+        const sameCommit = (c.sameCommitRepos || []).filter((r) => !state.repo || r === state.repo);
         const audits = c.previousAudits || [];
         const label = (a) => `${a.runId}${a.startedAt ? ` (${String(a.startedAt).slice(0, 10)})` : ""}`;
         const against = audits.length === 1
@@ -1144,10 +1185,13 @@
           ),
           el("div", { class: "chg-line" },
             el("span", { class: "badge b-accent", text: `${newCount} new`, ...focusTerm("change", "new") }),
+            keptCount ? el("span", { class: "badge b-warn", text: `${keptCount} kept last time`, ...focusTerm("change", "reconsidered") }) : null,
             el("span", { class: "badge b-skip", text: `${openCount} still open`, ...focusTerm("change", "still-open") }),
             el("span", { class: "badge b-ok", text: `${resolved.length} resolved`, ...focusTerm("change", "resolved") }),
             c.firstAuditRepos.length ? el("span", { text: `First audit for ${c.firstAuditRepos.map(shortRepo).join(", ")}.` }) : null,
           ),
+          sameCommit.length ? el("div", { class: "chg-line" }, el("span", { class: "badge b-warn", text: "same commit", ...focusTerm("change", "same-commit") }),
+            el("span", { text: `${sameCommit.map(shortRepo).join(", ")} ${sameCommit.length === 1 ? "is" : "are"} at the same commit as last time, so a verdict that changed there is a change of judgment, not of code.` })) : null,
           resolved.length
             ? el("div", { class: "item-list" }, resolved.map((r) => el("div", { class: "item-row" },
                 el("div", { class: "top" },
@@ -1156,6 +1200,8 @@
                   el("span", { class: "badge " + verdictTone(r.verdict), text: `was ${r.verdict}`, ...term("verdict", r.verdict) }),
                 ),
                 el("div", { class: "note", text: r.outcome }),
+                r.sameCommit ? el("div", { class: "note" }, el("span", { class: "badge b-warn", text: "same commit", ...term("change", "same-commit") }), " ",
+                  r.changeReason ? `What changed: ${r.changeReason}` : el("span", { style: { color: "var(--warn)" }, text: "No reason given for the change." })) : null,
               )))
             : null,
         );
@@ -2283,8 +2329,10 @@
         { id: "change", title: "Since the last audit",
           intro: "Compared with the previous audit of the same repositories.",
           terms: [
-            { key: "new", label: "new", tone: "b-accent", text: "Flagged for the first time in this audit." },
+            { key: "new", label: "new", tone: "b-accent", text: "Not flagged last time, and not on the kept list either." },
             { key: "still-open", label: "still open", tone: "b-skip", text: "Flagged last time too, and still not done." },
+            { key: "reconsidered", label: "kept last time", tone: "b-warn", text: "The last audit looked at this and decided to keep it; this audit flags it. Read why before picking it." },
+            { key: "same-commit", label: "same commit", tone: "b-warn", text: "The repo hasn't changed since the last audit, so a new or changed verdict here reflects a different judgment, not new code. The audit should say what new evidence it found." },
             { key: "resolved", label: "resolved", tone: "b-ok", text: "Flagged last time, gone now: decided in the ledger, now kept, or the dependency is gone." },
             { key: "was", label: "was …", tone: "b-skip", text: "The verdict changed since the last audit; this shows the old one." },
           ] },

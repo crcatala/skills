@@ -139,7 +139,20 @@ or fewer, a single `researching` emit is enough.
 
    Read existing ledger files (`docs/dependency-decisions/` or `--ledger-dir`).
    Note any open/recent `prune-deps/*` PRs from `discovery.json` so they are not
-   silently re-proposed.
+   silently re-proposed. Then load the repo's last audit:
+
+   ```bash
+   node {baseDir}/scripts/cli.ts previous-audit --run-dir <runDir> --repo <repo>
+   ```
+
+   Start from its verdicts and kept list. Change one only for a reason: code or
+   lockfile changes since `previousHeadSha` (`git diff --stat <previousHeadSha> HEAD`
+   in the audit worktree), a new advisory, evidence the last audit missed, or a
+   factual error in it you can show. Write that reason in the item's
+   `changeReason` (on the kept entry when an item moves to `keptDeps`). With
+   `sameCommit: true`, a different reading of the same facts is not a reason.
+   When either SHA is null (`--here` audits record none), compare the manifests
+   and lockfiles with what the last audit describes instead.
 2. **Inventory** (emit `inventorying`; `references/ecosystems.md`): find manifests and lockfiles,
    group direct deps by role, compute weights with the bundled stdlib helper:
 
@@ -165,7 +178,11 @@ or fewer, a single `researching` emit is enough.
    soon as its audit finishes** (do not batch all repos until the end, so live
    `monitor` updates incrementally). Write the repo's structured audit JSON
    (`<runDir>/repos/<repoKey>/audit.json` — see `references/report-and-ledger.md`
-   for `{ shortlist, osvUpgrades, ledgerRechecks, previouslyDecided, keptDeps, suggestedGuardrails, stacks, methodNotes }`), then run:
+   for `{ shortlist, osvUpgrades, ledgerRechecks, previouslyDecided, keptDeps, suggestedGuardrails, stacks, methodNotes }`).
+   Give every shortlist item a fresh one-line `summary`, including items carried
+   over from the last audit, and add `interactions` when one item changes
+   another's payoff (for example a regroup that bundles a package another item
+   swaps). Then run:
 
    ```bash
    node {baseDir}/scripts/cli.ts emit --run-dir <runDir> --repo <repo> \
