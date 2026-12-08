@@ -49,6 +49,15 @@ import {
   type PruneScoreboardCounts,
   type RunViewExtras,
 } from "../lib/run-view.ts";
+import {
+  buildDecideView,
+  buildRunDecisions,
+  METRIC_HELP,
+  shortlistLabel,
+  type AuditComparison,
+  type DecideView,
+  type DecisionGroup,
+} from "../lib/decisions.ts";
 import { redactObjectSecrets, redactSecrets } from "../lib/security.ts";
 import { formatSkillBuild } from "../lib/skill-build.ts";
 import {
@@ -63,7 +72,9 @@ import {
   repoKey,
 } from "../lib/state.ts";
 import {
+  isLedgerSlug,
   TERMINAL_CANDIDATE_PHASES,
+  USED_SURFACE_PATHS,
   type AgentUsageRecord,
   type AuditCandidateSummary,
   type CandidateStateRecord,
@@ -201,6 +212,14 @@ function readTextCappedRedacted(
   }
 }
 
+function findUsedSurfacePath(candDir: string): string | null {
+  for (const segments of USED_SURFACE_PATHS) {
+    const abs = join(candDir, ...segments);
+    if (containedFile(candDir, abs)) return abs;
+  }
+  return null;
+}
+
 /**
  * Escapes untrusted free-text for Markdown (cells and bullets) and scrubs
  * secrets so audited repo/advisory text cannot inject Markdown links, images,
@@ -281,12 +300,13 @@ function collectCandidateEntries(runDir: string): ReportCandidateEntry[] {
       });
     }
 
+    const usedSurfaceAbs = findUsedSurfacePath(dir);
     return {
       candId: candidateKey(state.repo, state.slug),
       state,
       candDir: dir,
       verifier,
-      usedSurfaceRelPath: relIfExists("used-surface.md"),
+      ...(usedSurfaceAbs ? { usedSurfaceRelPath: relative(runDir, usedSurfaceAbs) } : {}),
       verifierRelPath: relIfExists("verifier.md"),
       workerLogRelPath: relIfExists("worker.log"),
       verifierLogRelPath: relIfExists("verifier.log"),
@@ -295,13 +315,13 @@ function collectCandidateEntries(runDir: string): ReportCandidateEntry[] {
   });
 }
 
-function formatScoreboardLine(counts: PruneScoreboardCounts): string {
+function formatScoreboardLine(counts: PruneScoreboardCounts, meta?: RunMeta | null): string {
   const verdictParts = ALL_VERDICTS.filter(
     (v) => v !== "keep" && v !== "keep-core" && counts.shortlistByVerdict[v] > 0,
   ).map((v) => `${counts.shortlistByVerdict[v]} ${v}`);
 
   const parts = [
-    `Repos: ${counts.reposAudited}/${counts.reposTotal} audited${counts.reposBusy ? ` (${counts.reposBusy} busy)` : ""}`,
+    `Repos: ${counts.reposAudited}/${counts.reposTotal} audited${meta?.fromAuditRunId ? " (carried over)" : ""}${counts.reposBusy ? ` (${counts.reposBusy} busy)` : ""}`,
     `Shortlist: ${counts.shortlistTotal}${verdictParts.length ? ` (${verdictParts.join(", ")})` : ""}`,
     ...(counts.removableExclusivePackages > 0
       ? [`Removable exclusive pkgs: ${counts.removableExclusivePackages}`]
@@ -310,6 +330,7 @@ function formatScoreboardLine(counts: PruneScoreboardCounts): string {
       ? [`Cross-repo duplicates: ${counts.crossRepoDuplicates}`]
       : []),
     `Draft PRs: ${counts.draftPrsOpened}`,
+    ...(counts.ledgerPrsOpened > 0 ? [`Ledger PR: ${counts.ledgerPrsOpened}`] : []),
     ...(counts.dryRunVerified > 0 ? [`Dry-Run Verified: ${counts.dryRunVerified}`] : []),
     ...(counts.notPursued > 0 ? [`Not Pursued: ${counts.notPursued}`] : []),
     ...(counts.unverified > 0 ? [`Unverified: ${counts.unverified}`] : []),
@@ -330,7 +351,7 @@ function formatDeltaCell(delta: number | undefined): string {
 
 function renderUsageMarkdown(meta: RunMeta | null, entries: ReportCandidateEntry[]): string[] {
   const rows = usageRows(meta);
-  const lines: string[] = ["## Agent Usage", ""];
+  const lines: string[] = ["### Agent usage", ""];
   if (rows.length === 0) {
     lines.push("No session stats recorded.", "");
     return lines;
@@ -379,6 +400,157 @@ function renderUsageMarkdown(meta: RunMeta | null, entries: ReportCandidateEntry
   return lines;
 }
 
+function formatNumbers(numbers: number[]): string {
+  const sorted = [...numbers].sort((a, b) => a - b);
+  const parts: string[] = [];
+  for (let i = 0; i < sorted.length; i += 1) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j += 1;
+    parts.push(j > i ? `#${sorted[i]}–${sorted[j]}` : `#${sorted[i]}`);
+    i = j;
+  }
+  return parts.join(", ");
+}
+
+function decisionMetricsMd(g: DecisionGroup): string[] {
+  const out: string[] = [];
+  if (g.runtimeClosureDelta !== undefined) out.push(`Runtime Δ ${formatDeltaCell(g.runtimeClosureDelta)}`);
+  if (g.exclusivePackages) out.push(`Excl -${g.exclusivePackages}`);
+  return out;
+}
+
+function changeLabel(g: DecisionGroup): string | null {
+  if (g.change === "new") return "new since last audit";
+  if (g.change === "still-open") {
+    const notes = [
+      ...(g.previousVerdict ? [`was ${g.previousVerdict}`] : []),
+      ...(g.newIn?.length ? [`new in ${g.newIn.join(", ")}`] : []),
+    ];
+    return `still open${notes.length ? ` (${notes.join("; ")})` : ""}`;
+  }
+  return null;
+}
+
+function renderDecideMarkdown(decide: DecideView, meta: RunMeta | null): string[] {
+  const lines: string[] = [];
+  if (decide.open === 0) return lines;
+  const repoCount = new Set(decide.tiers.flatMap((t) => t.groups.flatMap((g) => g.repos))).size;
+  lines.push("## Decide", "");
+  lines.push(
+    `${decide.open} open candidate${decide.open === 1 ? "" : "s"} in ${repoCount} repo${repoCount === 1 ? "" : "s"}` +
+      (decide.picked ? `, plus ${decide.picked} already taken into Phase B in this run` : "") +
+      ". The same package flagged in several repos is one decision.",
+    "",
+  );
+  if (decide.resumeRunId) {
+    if (meta && !meta.finishedAt) {
+      lines.push(`When the run finishes, resume it with \`--from-audit ${decide.resumeRunId}\` to pursue any of these.`, "");
+    } else {
+      lines.push(
+        "To pursue any of these, resume from this audit and pick them by number at the gate:",
+        "",
+        "```",
+        `/prune-dependencies --from-audit ${decide.resumeRunId} --dry-run`,
+        "```",
+        "",
+        "Use `--mode draft-pr` instead of `--dry-run` to open draft PRs.",
+        "",
+      );
+    }
+  }
+  for (const tier of decide.tiers) {
+    if (tier.groups.length === 0) continue;
+    lines.push(`### ${tier.label} (${tier.groups.length})`, "", `_${tier.hint}_`, "");
+    for (const g of tier.groups) {
+      const head = [
+        `**${formatNumbers(g.numbers)} · \`${escapeMdText(g.label)}\`**`,
+        `${escapeMdText(g.verdict)}`,
+        g.repos.length > 1 ? `${g.repos.length} repos: ${escapeMdText(g.repos.join(", "))}` : escapeMdText(g.repos[0] ?? ""),
+        ...decisionMetricsMd(g),
+        ...(changeLabel(g) ? [`_${changeLabel(g)}_`] : []),
+      ];
+      lines.push(`- ${head.join(" · ")}`);
+      if (g.summary) lines.push(`  ${escapeMdText(g.summary)}`);
+      lines.push(`  payoff ${g.payoff} · effort ${g.effort} · risk ${g.risk} · confidence ${g.confidence}`);
+    }
+    lines.push("");
+  }
+  return lines;
+}
+
+function renderComparisonMarkdown(comparison: AuditComparison | null): string[] {
+  if (!comparison) return [];
+  const lines: string[] = ["## Since the last audit", ""];
+  const when = comparison.previousStartedAt ? ` (${comparison.previousStartedAt.slice(0, 10)})` : "";
+  lines.push(
+    `Compared with \`${comparison.previousRunId}\`${when} for ${comparison.comparedRepos.length} repo${comparison.comparedRepos.length === 1 ? "" : "s"}: ` +
+      `**${comparison.newCount} new**, **${comparison.stillOpenCount} still open**, **${comparison.resolved.length} resolved**.` +
+      (comparison.firstAuditRepos.length
+        ? ` First audit for ${escapeMdText(comparison.firstAuditRepos.join(", "))}.`
+        : ""),
+    "",
+  );
+  if (comparison.resolved.length > 0) {
+    lines.push("Resolved since then:", "");
+    for (const r of comparison.resolved) {
+      lines.push(
+        `- **${escapeMdText(r.repo)}** — \`${escapeMdText(r.label)}\` (${escapeMdText(r.verdict)}): ${escapeMdText(r.outcome)}`,
+      );
+    }
+    lines.push("");
+  }
+  return lines;
+}
+
+function candidateLabelMd(state: CandidateStateRecord): string {
+  if (isLedgerSlug(state.slug)) return "Decision ledger";
+  return shortlistLabel(state.packageName ?? state.slug, state.slug);
+}
+
+function outcomeTableMd(
+  title: string,
+  note: string | null,
+  rows: ReportCandidateEntry[],
+  kind: "pr" | "verified" | "stopped" | "active",
+): string[] {
+  if (rows.length === 0) return [];
+  const lines = [`### ${title}`, ""];
+  if (note) lines.push(note, "");
+  if (kind === "pr" || kind === "verified") {
+    lines.push(
+      `| ${kind === "pr" ? "PR" : "Repo"} | Package | Verdict | Proof Path | Metric Delta | Blind Verifier | Proof |`,
+      "| --- | --- | --- | --- | --- | --- | --- |",
+    );
+    for (const e of rows) {
+      const s = e.state;
+      lines.push(
+        `| ${kind === "pr" ? formatPrLinkMd(s) : escapeMdCell(s.repo)} | ${escapeMdCell(candidateLabelMd(s))} | \`${s.verdict ?? "—"}\` | \`${s.proofPath ?? "—"}\` | ${escapeMdCell(s.metricDelta ?? "—")} | ${verifierCellMd(e)} | ${proofCellMd(e)} |`,
+      );
+    }
+  } else if (kind === "stopped") {
+    lines.push(
+      "| Repo | Package | Outcome | Verdict | Blind Verifier | Reason / Details |",
+      "| --- | --- | --- | --- | --- | --- |",
+    );
+    for (const e of rows) {
+      const s = e.state;
+      lines.push(
+        `| ${escapeMdCell(s.repo)} | ${escapeMdCell(candidateLabelMd(s))} | \`${s.phase}\` | \`${s.verdict ?? "—"}\` | ${verifierCellMd(e)} | ${escapeMdCell(s.reason ?? s.message ?? "—")} |`,
+      );
+    }
+  } else {
+    lines.push("| Repo | Package | Phase | Message |", "| --- | --- | --- | --- |");
+    for (const e of rows) {
+      const s = e.state;
+      lines.push(
+        `| ${escapeMdCell(s.repo)} | ${escapeMdCell(candidateLabelMd(s))} | \`${s.phase}\` | ${escapeMdCell(s.message ?? "—")} |`,
+      );
+    }
+  }
+  lines.push("");
+  return lines;
+}
+
 export function renderReportMarkdown(
   meta: RunMeta | null,
   discovery: DiscoverResult | null,
@@ -386,6 +558,7 @@ export function renderReportMarkdown(
   entries: ReportCandidateEntry[],
   counts: PruneScoreboardCounts,
   scoreboard: string,
+  decide?: DecideView,
 ): string {
   const lines: string[] = [];
   const runLabel = meta ? `${meta.runId} (${meta.mode})` : "run";
@@ -395,7 +568,9 @@ export function renderReportMarkdown(
   lines.push(`> **Scoreboard:** ${scoreboard}`);
   if (meta?.fromAuditRunId) {
     lines.push(">");
-    lines.push(`> **From Audit:** \`${meta.fromAuditRunId}\``);
+    lines.push(
+      `> **From Audit:** \`${meta.fromAuditRunId}\`. The repo audit results (shortlist, kept, OSV, ledger) are carried over from that run.`,
+    );
   }
   const agentsLine = formatRunAgents(meta);
   if (agentsLine) {
@@ -414,172 +589,58 @@ export function renderReportMarkdown(
   }
   lines.push("");
 
-  const { shortlist, crossRepoOpportunities } = buildFleetShortlist(
+  const { shortlist } = buildFleetShortlist(
     repoStates,
     entries.map((e) => e.state),
   );
+  const decideView = decide ?? buildDecideView(meta, shortlist, null);
   const osvUpgrades = collectOsvUpgrades(repoStates);
   const ledgerRechecks = collectLedgerRechecks(repoStates);
   const previouslyDecided = collectPreviouslyDecided(repoStates);
   const keptDeps = collectKeptDeps(repoStates);
   const guardrails = collectSuggestedGuardrails(repoStates);
 
-  // 1. Phase B Execution Outcomes (inverted pyramid: draft PRs & verified work first)
-  const draftPrs = entries.filter((e) => e.state.phase === "draft-pr-opened");
-  const dryRun = entries.filter((e) => e.state.phase === "dry-run-verified");
-  const notPursued = entries.filter((e) => e.state.phase === "not-pursued");
-  const unverified = entries.filter((e) => e.state.phase === "unverified");
-  const failed = entries.filter((e) => e.state.phase === "failed");
+  const byPhase = (phase: string) => entries.filter((e) => e.state.phase === phase);
+  const draftPrs = byPhase("draft-pr-opened");
+  const unverified = byPhase("unverified");
+  const failed = byPhase("failed");
   const activePhaseB = entries.filter((e) =>
     e.state.phase !== "shortlisted" && !TERMINAL_CANDIDATE_PHASES.has(e.state.phase),
   );
 
-  if (draftPrs.length > 0 || dryRun.length > 0 || notPursued.length > 0 || unverified.length > 0 || failed.length > 0 || activePhaseB.length > 0) {
-    lines.push("## Phase B Execution Outcomes");
-    lines.push("");
-
-    if (draftPrs.length > 0) {
-      lines.push("### Draft PRs Opened");
-      lines.push("");
-      lines.push("| PR | Package | Verdict | Proof Path | Metric Delta | Blind Verifier | Proof |");
-      lines.push("| --- | --- | --- | --- | --- | --- | --- |");
-      for (const e of draftPrs) {
-        const s = e.state;
-        lines.push(
-          `| ${formatPrLinkMd(s)} | ${escapeMdCell(s.packageName ?? s.slug)} | \`${s.verdict ?? "—"}\` | \`${s.proofPath ?? "—"}\` | ${escapeMdCell(s.metricDelta ?? "—")} | ${verifierCellMd(e)} | ${proofCellMd(e)} |`,
-        );
-      }
-      lines.push("");
-    }
-
-    if (dryRun.length > 0) {
-      lines.push("### Dry-Run Verified (Local Only)");
-      lines.push("");
-      lines.push("| Repo | Package | Verdict | Proof Path | Metric Delta | Blind Verifier | Proof |");
-      lines.push("| --- | --- | --- | --- | --- | --- | --- |");
-      for (const e of dryRun) {
-        const s = e.state;
-        lines.push(
-          `| ${escapeMdCell(s.repo)} | ${escapeMdCell(s.packageName ?? s.slug)} | \`${s.verdict ?? "—"}\` | \`${s.proofPath ?? "—"}\` | ${escapeMdCell(s.metricDelta ?? "—")} | ${verifierCellMd(e)} | ${proofCellMd(e)} |`,
-        );
-      }
-      lines.push("");
-    }
-
-    if (notPursued.length > 0 || unverified.length > 0 || failed.length > 0) {
-      lines.push("### Not Pursued, Unverified & Failed");
-      lines.push("");
-      lines.push("| Repo | Package | Outcome | Verdict | Blind Verifier | Reason / Details |");
-      lines.push("| --- | --- | --- | --- | --- | --- |");
-      for (const e of [...notPursued, ...unverified, ...failed]) {
-        const s = e.state;
-        lines.push(
-          `| ${escapeMdCell(s.repo)} | ${escapeMdCell(s.packageName ?? s.slug)} | \`${s.phase}\` | \`${s.verdict ?? "—"}\` | ${verifierCellMd(e)} | ${escapeMdCell(s.reason ?? s.message ?? "—")} |`,
-        );
-      }
-      lines.push("");
-    }
-
-    if (activePhaseB.length > 0) {
-      lines.push("### In Progress");
-      lines.push("");
-      lines.push("| Repo | Package | Phase | Message |");
-      lines.push("| --- | --- | --- | --- |");
-      for (const e of activePhaseB) {
-        const s = e.state;
-        lines.push(
-          `| ${escapeMdCell(s.repo)} | ${escapeMdCell(s.packageName ?? s.slug)} | \`${s.phase}\` | ${escapeMdCell(s.message ?? "—")} |`,
-        );
-      }
-      lines.push("");
-    }
-  }
-
-  // 2. Cross-Repo Duplicate Opportunities
-  if (crossRepoOpportunities.length > 0) {
-    lines.push("## Cross-Repo Duplicate Opportunities");
-    lines.push("");
+  // 1. Needs you: PRs to review and candidates that stopped short of a verdict.
+  if (draftPrs.length > 0 || unverified.length > 0 || failed.length > 0) {
+    lines.push("## Needs you", "");
+    lines.push(...outcomeTableMd("Draft PRs to review", null, draftPrs, "pr"));
     lines.push(
-      "| Package | Ecosystem | Repos | Verdicts | Combined Exclusive Pkgs | Combined Runtime Δ |",
+      ...outcomeTableMd(
+        "Unverified or failed",
+        "No approving verdict yet: pick a verifier and re-verify, or drop the candidate.",
+        [...unverified, ...failed],
+        "stopped",
+      ),
     );
-    lines.push("| --- | --- | --- | --- | --- | --- |");
-    for (const dup of crossRepoOpportunities) {
-      lines.push(
-        `| \`${escapeMdCell(dup.packageName)}\` | ${escapeMdCell(dup.ecosystem)} | ${escapeMdCell(dup.repos.join(", "))} | ${escapeMdCell(dup.verdicts.join(", "))} | ${dup.totalExclusivePackages > 0 ? `-${dup.totalExclusivePackages}` : "—"} | ${formatDeltaCell(dup.totalRuntimeClosureDelta)} |`,
-      );
-    }
-    lines.push("");
   }
 
-  // 3. Recommended Shortlist
-  lines.push("## Recommended Shortlist");
-  lines.push("");
-  if (shortlist.length === 0) {
-    lines.push("None.");
-  } else {
-    lines.push(
-      "| # | Repo | Package | Role | Verdict | Payoff | Effort | Risk | Confidence | Excl | Runtime Δ | Status | Why |",
-    );
-    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
-    shortlist.forEach((item, idx) => {
-      const status = item.candidatePhase ?? "shortlisted";
-      lines.push(
-        `| ${idx + 1} | ${escapeMdCell(item.repo)} | ${escapeMdCell(item.packageName)} | ${escapeMdCell(item.role)} | \`${item.verdict}\` | ${item.payoff} | ${item.effort} | ${item.risk} | ${item.confidence} | ${item.exclusivePackages !== undefined ? `-${item.exclusivePackages}` : "—"} | ${formatDeltaCell(item.runtimeClosureDelta)} | \`${status}\` | ${escapeMdCell(item.reason)} |`,
-      );
-    });
-  }
-  lines.push("");
+  // 2. Decide: the open shortlist, grouped and tiered.
+  lines.push(...renderDecideMarkdown(decideView, meta));
 
-  // 4. Out of scope: upgrades (OSV handoffs)
-  lines.push("## Out of scope: upgrades");
-  lines.push("");
-  if (osvUpgrades.length === 0) {
-    lines.push("None.");
-  } else {
-    for (const o of osvUpgrades) {
-      const ver = o.version ? `@${escapeMdText(o.version)}` : "";
-      const advList = Array.isArray(o.advisories) ? o.advisories : [];
-      const adv = advList.length ? ` (${advList.map(escapeMdText).join(", ")})` : "";
-      const fix = o.fixedVersion ? ` — fix >= ${escapeMdText(o.fixedVersion)}` : "";
-      const handoff = o.handoffTo ? ` → hand off to ${escapeMdText(o.handoffTo)}` : "";
-      const sum = o.summary ? `: ${escapeMdText(o.summary)}` : "";
-      lines.push(`- **${escapeMdText(o.repo)}** — \`${escapeMdText(o.packageName)}${ver}\`${adv}${fix}${handoff}${sum}`);
-    }
-  }
-  lines.push("");
+  // 3. What changed since the previous audit of these repos.
+  lines.push(...renderComparisonMarkdown(decideView.comparison));
 
-  // 5. Ledger re-checks & Previously decided
-  lines.push("## Ledger re-checks");
-  lines.push("");
-  if (ledgerRechecks.length === 0) {
-    lines.push("None.");
-  } else {
-    for (const l of ledgerRechecks) {
-      const ver = l.sourceVersion ? `@${escapeMdText(l.sourceVersion)}` : "";
-      const advList = Array.isArray(l.advisories) ? l.advisories : [];
-      const adv = advList.length ? ` [${advList.map(escapeMdText).join(", ")}]` : "";
-      lines.push(`- **${escapeMdText(l.repo)}** — \`${escapeMdText(l.packageName)}${ver}\`${adv}: ${escapeMdText(l.note)}`);
-    }
-  }
-  lines.push("");
+  // 4. Other Phase B results.
+  const otherResults = [
+    ...outcomeTableMd("Verified in dry run", null, byPhase("dry-run-verified"), "verified"),
+    ...outcomeTableMd("Not pursued", null, byPhase("not-pursued"), "stopped"),
+    ...outcomeTableMd("In progress", null, activePhaseB, "active"),
+  ];
+  if (otherResults.length > 0) lines.push("## Other results", "", ...otherResults);
 
-  if (previouslyDecided.length > 0) {
-    lines.push("## Previously decided");
-    lines.push("");
-    for (const p of previouslyDecided) {
-      const when = p.decidedAt ? ` (${escapeMdText(p.decidedAt)})` : "";
-      lines.push(
-        `- **${escapeMdText(p.repo)}** — \`${escapeMdText(p.packageName)}\`: ${escapeMdText(p.verdict)}${when} — ${escapeMdText(p.note ?? (p.revisitTriggered ? "revisit trigger met" : "revisit trigger not met"))}`,
-      );
-    }
-    lines.push("");
-  }
-
-  // 6. Leftover Processes & Run Warnings
+  // 5. Run health.
   const leftovers = leftoverProcessLines(meta);
   const busyRepos = discovery?.skippedBusy ?? [];
   if (leftovers.length > 0 || busyRepos.length > 0) {
-    lines.push("## Leftover Processes & Run Health");
+    lines.push("## Run health");
     lines.push("");
     for (const line of leftovers) lines.push(`- ${redactSecrets(line)}`);
     for (const b of busyRepos) {
@@ -588,30 +649,87 @@ export function renderReportMarkdown(
     lines.push("");
   }
 
-  // 7. Kept Dependencies
-  if (keptDeps.length > 0) {
-    lines.push("## Kept");
-    lines.push("");
-    for (const k of keptDeps) {
+  // 6. Full shortlist, numbered as the selection gate numbers it.
+  lines.push("## All shortlisted candidates");
+  lines.push("");
+  if (shortlist.length === 0) {
+    lines.push("None.");
+  } else {
+    lines.push(
+      `**Excl**: ${METRIC_HELP.excl.replace(/^Exclusive packages: /, "")} **Runtime Δ**: ${METRIC_HELP.runtime.replace(/^Runtime Δ: /, "")}`,
+      "",
+    );
+    lines.push(
+      "| # | Repo | Package | Role | Verdict | Payoff | Effort | Risk | Confidence | Excl | Runtime Δ | Status | Why |",
+    );
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    shortlist.forEach((item, idx) => {
+      const status = item.candidatePhase ?? "shortlisted";
+      const label = shortlistLabel(item.packageName, item.slug);
+      const pkg = label === item.packageName ? label : `${label}: ${item.packageName}`;
       lines.push(
-        `- **${escapeMdText(k.repo)}** — \`${escapeMdText(k.packageName)}\` (\`${escapeMdText(k.verdict)}\`): ${escapeMdText(k.reason)}`,
+        `| ${idx + 1} | ${escapeMdCell(item.repo)} | ${escapeMdCell(pkg)} | ${escapeMdCell(item.role)} | \`${item.verdict}\` | ${item.payoff} | ${item.effort} | ${item.risk} | ${item.confidence} | ${item.exclusivePackages !== undefined ? `-${item.exclusivePackages}` : "—"} | ${formatDeltaCell(item.runtimeClosureDelta)} | \`${status}\` | ${escapeMdCell(item.reason)} |`,
+      );
+    });
+  }
+  lines.push("");
+
+  // 7. Reference material. Empty sections are left out.
+  const reference: string[] = [];
+  if (osvUpgrades.length > 0) {
+    reference.push("### Out of scope: upgrades", "");
+    for (const o of osvUpgrades) {
+      const ver = o.version ? `@${escapeMdText(o.version)}` : "";
+      const advList = Array.isArray(o.advisories) ? o.advisories : [];
+      const adv = advList.length ? ` (${advList.map(escapeMdText).join(", ")})` : "";
+      const fix = o.fixedVersion ? ` — fix >= ${escapeMdText(o.fixedVersion)}` : "";
+      const handoff = o.handoffTo ? ` → hand off to ${escapeMdText(o.handoffTo)}` : "";
+      const sum = o.summary ? `: ${escapeMdText(o.summary)}` : "";
+      reference.push(`- **${escapeMdText(o.repo)}** — \`${escapeMdText(o.packageName)}${ver}\`${adv}${fix}${handoff}${sum}`);
+    }
+    reference.push("");
+  }
+  if (ledgerRechecks.length > 0) {
+    reference.push("### Ledger re-checks", "");
+    for (const l of ledgerRechecks) {
+      const ver = l.sourceVersion ? `@${escapeMdText(l.sourceVersion)}` : "";
+      const advList = Array.isArray(l.advisories) ? l.advisories : [];
+      const adv = advList.length ? ` [${advList.map(escapeMdText).join(", ")}]` : "";
+      reference.push(`- **${escapeMdText(l.repo)}** — \`${escapeMdText(l.packageName)}${ver}\`${adv}: ${escapeMdText(l.note)}`);
+    }
+    reference.push("");
+  }
+  if (previouslyDecided.length > 0) {
+    reference.push("### Previously decided", "");
+    for (const pd of previouslyDecided) {
+      const when = pd.decidedAt ? ` (${escapeMdText(pd.decidedAt)})` : "";
+      reference.push(
+        `- **${escapeMdText(pd.repo)}** — \`${escapeMdText(pd.packageName)}\`: ${escapeMdText(pd.verdict)}${when} — ${escapeMdText(pd.note ?? (pd.revisitTriggered ? "revisit trigger met" : "revisit trigger not met"))}`,
       );
     }
-    lines.push("");
+    reference.push("");
   }
-
-  // 8. Suggested Guardrails
-  if (guardrails.length > 0) {
-    lines.push("## Suggested guardrails (not applied)");
-    lines.push("");
-    for (const g of guardrails) {
-      lines.push(`- **${escapeMdText(g.repo)}**: ${escapeMdText(g.guardrail)}`);
+  if (keptDeps.length > 0) {
+    reference.push("### Kept", "");
+    const byRepo = new Map<string, typeof keptDeps>();
+    for (const k of keptDeps) byRepo.set(k.repo, [...(byRepo.get(k.repo) ?? []), k]);
+    for (const [repo, items] of byRepo) {
+      const names = items.map((k) =>
+        `\`${escapeMdText(k.packageName)}\`${k.verdict === "keep-core" ? " (core)" : ""}`,
+      );
+      reference.push(`- **${escapeMdText(repo)}** (${items.length}): ${names.join(", ")}`);
     }
-    lines.push("");
+    reference.push("", "Reasons for each are in `report.html`.", "");
   }
-
-  // 9. Usage Breakdown
-  lines.push(...renderUsageMarkdown(meta, entries));
+  if (guardrails.length > 0) {
+    reference.push("### Suggested guardrails (not applied)", "");
+    for (const g of guardrails) {
+      reference.push(`- **${escapeMdText(g.repo)}**: ${escapeMdText(g.guardrail)}`);
+    }
+    reference.push("");
+  }
+  reference.push(...renderUsageMarkdown(meta, entries));
+  lines.push("## Reference", "", ...reference);
 
   return `${lines.join("\n").trimEnd()}\n`;
 }
@@ -636,6 +754,7 @@ export interface StaticRunData {
     }>;
     shortlist: FleetShortlistItem[];
     crossRepoOpportunities: CrossRepoOpportunity[];
+    decide: DecideView;
     osvUpgrades: FleetOsvAlert[];
     ledgerRechecks: FleetLedgerRecheck[];
     previouslyDecided: Array<PreviouslyDecidedItem & { repo: string }>;
@@ -730,9 +849,11 @@ export function buildStaticRunData(
   entries: ReportCandidateEntry[],
   counts: PruneScoreboardCounts,
   now: Date = new Date(),
+  decide?: DecideView,
 ): StaticRunData {
   const candStates = entries.map((e) => e.state);
   const { shortlist, crossRepoOpportunities } = buildFleetShortlist(repoStates, candStates);
+  const decideView = decide ?? buildRunDecisions(runDir, meta, repoStates, shortlist);
   const shortlistByKey = new Map<string, AuditCandidateSummary>();
   for (const item of shortlist) shortlistByKey.set(item.candId, item);
   const events = redactObjectSecrets(readEventsLenient(runDir));
@@ -772,6 +893,7 @@ export function buildStaticRunData(
         }),
       ),
       crossRepoOpportunities: redactObjectSecrets(crossRepoOpportunities),
+      decide: redactObjectSecrets(decideView),
       osvUpgrades: redactObjectSecrets(collectOsvUpgrades(repoStates)),
       ledgerRechecks: redactObjectSecrets(collectLedgerRechecks(repoStates)),
       previouslyDecided: redactObjectSecrets(collectPreviouslyDecided(repoStates)),
@@ -781,7 +903,10 @@ export function buildStaticRunData(
         const read = (name: string, max: number, tail = false) =>
           readTextCappedRedacted(e.candDir, join(e.candDir, name), max, tail);
         const embedded: StaticRunData["detail"]["candidates"][number]["embedded"] = {};
-        const usedSurface = read("used-surface.md", MAX_EMBEDDED_TEXT_BYTES);
+        const usedSurfaceAbs = findUsedSurfacePath(e.candDir);
+        const usedSurface = usedSurfaceAbs
+          ? readTextCappedRedacted(e.candDir, usedSurfaceAbs, MAX_EMBEDDED_TEXT_BYTES)
+          : undefined;
         if (usedSurface !== undefined) embedded.usedSurface = usedSurface;
         const verifierMd = read("verifier.md", MAX_EMBEDDED_TEXT_BYTES);
         if (verifierMd !== undefined) embedded.verifierMd = verifierMd;
@@ -930,12 +1055,14 @@ export function generateReport(options: {
     entries.map((e) => e.state),
     now,
   );
-  const scoreboard = formatScoreboardLine(counts);
+  const scoreboard = formatScoreboardLine(counts, meta);
 
   const mdPath = options.outMd ?? join(options.runDir, "report.md");
   const htmlPath = options.outHtml ?? join(options.runDir, "report.html");
 
-  const md = renderReportMarkdown(meta, discovery, repoStates, entries, counts, scoreboard);
+  const { shortlist } = buildFleetShortlist(repoStates, entries.map((e) => e.state));
+  const decide = buildRunDecisions(options.runDir, meta, repoStates, shortlist);
+  const md = renderReportMarkdown(meta, discovery, repoStates, entries, counts, scoreboard, decide);
   const staticData = buildStaticRunData(
     options.runDir,
     meta,
@@ -944,6 +1071,7 @@ export function generateReport(options: {
     entries,
     counts,
     now,
+    decide,
   );
   const html = renderReportHtml(staticData);
 

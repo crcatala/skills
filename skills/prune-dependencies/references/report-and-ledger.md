@@ -26,7 +26,8 @@ offline `report.html`:
       "confidence": "high",
       "exclusivePackages": 6,
       "runtimeClosureDelta": -6,
-      "reason": "3 call sites; Node 22 floor has native fetch; drops 6 transitive pkgs"
+      "reason": "3 call sites; Node 22 floor has native fetch; drops 6 transitive pkgs",
+      "summary": "Use Node's built-in fetch: 3 call sites, drops 6 packages"
     }
   ],
   "osvUpgrades": [
@@ -71,11 +72,29 @@ offline `report.html`:
 }
 ```
 
-`cli.ts report` renders both an inverted-pyramid `report.md` (Phase B outcomes,
-cross-repo duplicate opportunities, shortlist with both `Excl` and `Runtime Δ`,
-OSV upgrade handoffs, ledger re-checks, previously decided, leftover processes,
-kept deps, suggested guardrails, and usage) and a self-contained offline
-`report.html`. For `swap` verdicts, populate `runtimeClosureDelta` with the
+`cli.ts report` renders both `report.md` and a self-contained offline
+`report.html`, ordered around what the user has to decide:
+
+1. **Needs you** (Phase B): draft PRs to review, unverified or failed candidates.
+2. **Decide**: shortlist items not yet taken into Phase B, one entry per package
+   and verdict across repos, in tiers (quick wins / worth a look / risky, from
+   payoff against effort, risk and confidence), numbered as the gate numbers
+   them, with the `--from-audit <runId>` command to pursue them.
+3. **Since the last audit**: new, still open and resolved items compared with
+   the latest earlier audit of the same repos (found in the sibling run
+   directories; runs that only reused an audit are skipped).
+4. Other Phase B results, run health, and the full numbered shortlist with
+   `Excl` and `Runtime Δ` explained.
+5. **Reference** (folded in `report.html`; empty sections left out): OSV
+   upgrade handoffs, ledger re-checks, previously decided, kept deps, suggested
+   guardrails, and agent usage.
+
+`summary` is optional: one plain-English line (what to do and why it pays, under
+about 120 characters) shown in the Decide section. Without it the report uses
+the first sentence of `reason`. For a group of packages, set `slug` to a short
+name (`bundled-runtime-deps-to-dev`) or write `packageName` as
+`"<group name> (<pkg>, <pkg>, …)"`: the report labels the group by that name and
+its package count. For `swap` verdicts, populate `runtimeClosureDelta` with the
 estimated **net** change (or explicitly note gross vs net in `reason` when the
 replacement pulls in its own packages).
 

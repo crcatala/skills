@@ -26,8 +26,8 @@ export type ProofPath = "characterization" | "removal" | "differential";
 
 /**
  * Repo phases in Phase A order. `auditing` is set by `workspace audit-prepare`;
- * the audit steps after it (`inventorying` → `triaging` → `researching` →
- * `scanning`) are emitted by the auditing agent as it works, so the monitor can
+ * the audit steps after it (`inventorying` → `triaging` → `scanning` →
+ * `researching`) are emitted by the auditing agent as it works, so the monitor can
  * show where each repo's audit is.
  */
 export type RepoAuditPhase =
@@ -100,6 +100,27 @@ export const TERMINAL_CANDIDATE_PHASES: ReadonlySet<CandidatePhase> = new Set([
   "unverified",
   "failed",
 ]);
+
+/**
+ * Where a candidate's `used-surface.md` can live, relative to its candidate
+ * directory, in lookup order. Workers write it into `proof/` so the verifier
+ * receives it with the rest of the proof; older runs kept it beside `state.json`.
+ */
+export const USED_SURFACE_PATHS: ReadonlyArray<readonly string[]> = [
+  ["proof", "used-surface.md"],
+  ["used-surface.md"],
+];
+
+const LEDGER_SLUG_RE = /^ledger-\d{4}-?\d{2}(?:-?\d{2})?$/;
+
+/**
+ * The optional wrap-up draft PR that records researched `keep` / `not-pursued`
+ * decisions is emitted as candidate `ledger-<date>`. It is not a dependency
+ * change, so counts of draft PRs and candidates leave it out.
+ */
+export function isLedgerSlug(slug: string | undefined): boolean {
+  return typeof slug === "string" && LEDGER_SLUG_RE.test(slug);
+}
 
 export type MonitorAutoLaunch = "none" | "web";
 
@@ -343,6 +364,8 @@ export interface AuditCandidateSummary {
   risk: RubricLevel;
   confidence: RubricLevel;
   reason: string;
+  /** One plain-English line for the report's Decide section (defaults to the first sentence of `reason`). */
+  summary?: string;
   exclusivePackages?: number;
   runtimeClosureDelta?: number;
 }

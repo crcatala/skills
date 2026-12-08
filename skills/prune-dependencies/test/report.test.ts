@@ -70,21 +70,28 @@ describe("prune-dependencies executive reports (report.md & offline report.html)
       assert.match(md, /# Dependency Prune Report/);
       assert.match(md, /\*\*Scoreboard:\*\*/);
       assert.match(md, /\*\*Skill:\*\* build demo3a9f10c2/);
-      assert.match(md, /## Phase B Execution Outcomes/);
-      assert.match(md, /### Draft PRs Opened/);
-      assert.match(md, /### Dry-Run Verified \(Local Only\)/);
-      assert.match(md, /### Not Pursued, Unverified & Failed/);
-      assert.match(md, /## Cross-Repo Duplicate Opportunities/);
+      // Decisions first: what needs the user, then what is left to pick.
+      const order = ["## Needs you", "## Decide", "## Other results", "## Run health", "## All shortlisted candidates", "## Reference"];
+      const positions = order.map((h) => md.indexOf(`\n${h}\n`));
+      assert.ok(positions.every((pos) => pos > 0), `missing section: ${order[positions.indexOf(-1)]}`);
+      assert.deepEqual([...positions].sort((a, b) => a - b), positions);
+      assert.match(md, /### Draft PRs to review/);
+      assert.match(md, /### Unverified or failed/);
+      assert.match(md, /### Verified in dry run/);
+      assert.match(md, /### Not pursued/);
+      assert.match(md, /### Quick wins \(\d+\)/);
       assert.match(md, /`node-fetch`/);
       assert.match(md, /`lodash`/);
-      assert.match(md, /## Recommended Shortlist/);
-      assert.match(md, /## Out of scope: upgrades/);
+      assert.match(md, /resume it with `--from-audit 20261201-090000-demo01`/);
+      assert.match(md, /Repos: 5\/6 audited \(carried over\)/);
+      assert.match(md, /\*\*Excl\*\*: installed only because/);
+      assert.match(md, /### Out of scope: upgrades/);
       assert.match(md, /GHSA-demo-vite-fs-deny/);
-      assert.match(md, /## Ledger re-checks/);
+      assert.match(md, /### Ledger re-checks/);
       assert.match(md, /GHSA-demo-ms-redos/);
-      assert.match(md, /## Leftover Processes & Run Health/);
       assert.match(md, /pnpm vite --port 4173/);
-      assert.match(md, /## Agent Usage/);
+      assert.match(md, /### Agent usage/);
+      assert.doesNotMatch(md, /None\./);
 
       // Offline HTML CSP & embedded data integrity
       assert.match(html, /Content-Security-Policy/);
@@ -494,8 +501,8 @@ describe("prune-dependencies executive reports (report.md & offline report.html)
       assert.match(md, /orchestrator claude-code \(native\)\/claude-opus-5-5 · medium \(v2\.1\.337\)/);
       assert.match(md, /\| claude-code \(orchestrator\) \|/);
       assert.match(md, /\| Reasoning \|/);
-      assert.match(md, /\| Combined Runtime Δ \|/);
-      assert.match(md, /\| -5 \| -34 \|/);
+      // acme/cli-a's ora was taken into Phase B, so only acme/cli-b's is left to decide.
+      assert.match(md, /\*\*#\d+ · `ora`\*\* · inline · acme\/cli-b · Runtime Δ -17 · Excl -4\n/);
       assert.match(md, /\| Runtime Δ \|/);
       assert.match(md, /\| -1 \| -17 \|/);
       assert.match(md, /\| acme\/cli-a \| ora \| `not-pursued` \| `inline` \| — \| Skipped before verification \|/);
@@ -642,8 +649,10 @@ describe("prune-dependencies executive reports (report.md & offline report.html)
           dups2.findIndex((d) => d.packageName === "growth-swap"),
         "reductions must rank ahead of positive runtime growth",
       );
-      assert.match(md2, /\| `dev-tool` \| npm \| acme\/cli-a, acme\/cli-b \| remove \| — \| 0 \|/);
-      assert.match(md2, /\| `partial-pkg` \| npm \| acme\/cli-a, acme\/cli-b \| swap \| — \| — \|/);
+      // One decision per package across repos; a runtime delta missing in one repo is not summed.
+      assert.match(md2, /`dev-tool`\*\* · remove · 2 repos: acme\/cli-a, acme\/cli-b · Runtime Δ 0\n/);
+      assert.match(md2, /`partial-pkg`\*\* · swap · 2 repos: acme\/cli-a, acme\/cli-b\n/);
+      assert.match(md2, /`growth-swap`\*\* · swap · 2 repos: acme\/cli-a, acme\/cli-b · Runtime Δ \+20\n/);
 
       // proof/path.txt fallback populates Proof Path in report.md and report.html when state.proofPath is unset
       const proofDir = candidateProofDir(runDir, "acme/cli-a", "ora");

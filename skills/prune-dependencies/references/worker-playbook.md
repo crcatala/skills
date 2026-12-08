@@ -36,7 +36,8 @@ Pick one and record it in `proof/<slug>/path.txt`:
 Repeat the usage search and implicit-usage checklist (`ecosystems.md`),
 including phantom imports of the package's transitive dependencies, inside the
 worktree. Write the final list of used symbols/APIs and call sites to
-`<run-dir>/proof/<slug>/used-surface.md`. If it differs materially from the
+`<run-dir>/candidates/<candKey>/proof/used-surface.md` (the monitor and report
+read it from there, and the verifier receives it with the rest of `proof/`). If it differs materially from the
 inventory (much larger surface, hidden implicit use, a never-home-roll
 behavior in the used surface), stop and report.
 

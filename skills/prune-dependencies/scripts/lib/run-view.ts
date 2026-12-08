@@ -17,6 +17,7 @@ import { formatSkillBuild } from "./skill-build.ts";
 import { candidateKey, candidateSlug } from "./state.ts";
 import {
   ACTIVE_REPO_AUDIT_PHASES,
+  isLedgerSlug,
   TERMINAL_CANDIDATE_PHASES,
   type AgentSessionStats,
   type AgentUsageRecord,
@@ -553,6 +554,8 @@ export interface PruneScoreboardCounts {
   candidatesTotal: number;
   phaseBTotal: number;
   draftPrsOpened: number;
+  /** Draft PRs that only record ledger decisions (`ledger-<date>`), not counted in `draftPrsOpened`. */
+  ledgerPrsOpened: number;
   dryRunVerified: number;
   verified: number;
   notPursued: number;
@@ -930,6 +933,7 @@ export function computePruneScoreboardCounts(
   }
 
   let draftPrsOpened = 0;
+  let ledgerPrsOpened = 0;
   let dryRunVerified = 0;
   let verified = 0;
   let notPursued = 0;
@@ -939,6 +943,10 @@ export function computePruneScoreboardCounts(
   let phaseBTotal = 0;
 
   for (const c of candidates) {
+    if (isLedgerSlug(c.slug)) {
+      if (c.phase === "draft-pr-opened") ledgerPrsOpened += 1;
+      continue;
+    }
     if (c.phase !== "shortlisted") phaseBTotal += 1;
     switch (c.phase) {
       case "draft-pr-opened":
@@ -984,6 +992,7 @@ export function computePruneScoreboardCounts(
     candidatesTotal: candidates.length,
     phaseBTotal,
     draftPrsOpened,
+    ledgerPrsOpened,
     dryRunVerified,
     verified,
     notPursued,

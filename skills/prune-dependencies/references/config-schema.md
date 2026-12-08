@@ -11,7 +11,7 @@
   - `events.ndjson` — append-only structured run log
   - `report.md`, `report.html` — executive markdown report and self-contained offline HTML report
   - `repos/<repoKey>/state.json`, `inventory.md` — per-repo audit state, shortlisted candidates, OSV upgrades, ledger re-checks
-  - `candidates/<candKey>/state.json`, `used-surface.md`, `verifier.json`, `verifier.md`, `worker.log`, `verifier.log`, `proof/`
+  - `candidates/<candKey>/state.json`, `verifier.json`, `verifier.md`, `worker.log`, `verifier.log`, `proof/` (including `proof/used-surface.md`)
   - `pr/<candKey>.md` — draft PR body (kept outside `proof/` so the verifier stays blind)
 - **Mirror & worktree cache:** `${XDG_CACHE_HOME:-~/.cache}/prune-dependencies/`
   - `repos/<owner>/<repo>.git` — full-history bare mirrors (protected by `.lock`)

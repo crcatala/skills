@@ -1,0 +1,243 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import { generateReport, readEmbeddedReportData } from "../scripts/commands/report.ts";
+import {
+  buildDecideView,
+  buildRunDecisions,
+  decisionTier,
+  firstSentence,
+  shortlistLabel,
+} from "../scripts/lib/decisions.ts";
+import { buildRunDetail } from "../scripts/lib/monitor/data.ts";
+import { buildFleetShortlist, computePruneScoreboardCounts } from "../scripts/lib/run-view.ts";
+import { candidateDirPath, upsertCandidateState, upsertRepoState } from "../scripts/lib/state.ts";
+import {
+  isLedgerSlug,
+  type AuditCandidateSummary,
+  type CandidateStateRecord,
+  type RepoStateRecord,
+  type RunMeta,
+} from "../scripts/lib/types.ts";
+
+function item(packageName: string, extra: Partial<AuditCandidateSummary> = {}): AuditCandidateSummary {
+  return {
+    slug: packageName.replace(/[^a-z0-9.-]+/gi, "-").toLowerCase(),
+    packageName,
+    ecosystem: "npm",
+    role: "runtime",
+    verdict: "swap",
+    payoff: "medium",
+    effort: "low",
+    risk: "low",
+    confidence: "high",
+    reason: `Reason for ${packageName}.`,
+    ...extra,
+  };
+}
+
+function writeRun(
+  root: string,
+  runId: string,
+  meta: Partial<RunMeta>,
+  repos: Record<string, Partial<RepoStateRecord>>,
+): string {
+  const runDir = join(root, runId);
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(
+    join(runDir, "run.json"),
+    JSON.stringify({ runId, mode: "audit-only", startedAt: "2026-11-01T00:00:00Z", repos: Object.keys(repos), ...meta }),
+  );
+  for (const [repo, patch] of Object.entries(repos)) {
+    upsertRepoState(runDir, repo, { phase: "audited", ...patch });
+  }
+  return runDir;
+}
+
+describe("decision view: tiers, labels and grouping", () => {
+  test("tiers put payoff against effort, risk and confidence", () => {
+    const r = (payoff: string, effort: string, risk: string, confidence: string) =>
+      decisionTier({ payoff, effort, risk, confidence } as never);
+    assert.equal(r("high", "low", "low", "medium"), "quick-win");
+    assert.equal(r("medium", "low", "medium", "high"), "quick-win");
+    assert.equal(r("high", "low", "medium", "medium"), "worth-a-look");
+    assert.equal(r("low", "low", "low", "high"), "worth-a-look");
+    assert.equal(r("high", "medium", "low", "high"), "worth-a-look");
+    assert.equal(r("high", "low", "high", "high"), "risky");
+    assert.equal(r("high", "low", "low", "low"), "risky");
+  });
+
+  test("group candidates get a short label; reasons shorten to their first sentence", () => {
+    assert.equal(shortlistLabel("keytar", "keytar"), "keytar");
+    assert.equal(
+      shortlistLabel("commander, axios, @lasuillard/raindrop-client, cli-table3, ora, picocolors", "bundled-runtime-deps-to-dev"),
+      "bundled runtime deps to dev (6 packages)",
+    );
+    assert.equal(shortlistLabel("dev extra (pytest, ruff, mypy)", "dev-extra"), "dev extra (3 packages)");
+    assert.equal(shortlistLabel("a, b", "x".repeat(60)), "a (2 packages)");
+
+    assert.equal(
+      firstSentence("Only src/cli/spinner.ts uses it; e.g. a spinner. yocto-spinner covers it. More."),
+      "Only src/cli/spinner.ts uses it; e.g. a spinner.",
+    );
+    assert.equal(firstSentence("No full stop here"), "No full stop here");
+    const long = firstSentence(`${"word ".repeat(80)}end.`, 50);
+    assert.ok(long.length <= 50 && long.endsWith("…"), long);
+  });
+
+  test("one decision per package and verdict across repos, open items only", () => {
+    const repoStates = [
+      { repo: "acme/a", phase: "audited", shortlist: [item("keytar", { risk: "medium", confidence: "medium", exclusivePackages: 34, runtimeClosureDelta: -35, summary: "Swap to @napi-rs/keyring" }), item("ora", { runtimeClosureDelta: -15 })] },
+      { repo: "acme/b", phase: "audited", shortlist: [item("keytar", { exclusivePackages: 34, runtimeClosureDelta: -35 }), item("ora")] },
+      { repo: "acme/c", phase: "audited", shortlist: [item("left-pad", { verdict: "remove", risk: "high" }), item("zod", { verdict: "keep" })] },
+    ] as RepoStateRecord[];
+    const cands = [
+      { repo: "acme/c", slug: "left-pad", phase: "draft-pr-opened" },
+    ] as CandidateStateRecord[];
+    const { shortlist } = buildFleetShortlist(repoStates, cands);
+    const view = buildDecideView({ runId: "run-1", finishedAt: "x" } as RunMeta, shortlist, null);
+
+    assert.equal(view.open, 4);
+    assert.equal(view.picked, 1);
+    assert.equal(view.resumeRunId, "run-1");
+    const groups = view.tiers.flatMap((t) => t.groups.map((g) => ({ ...g, tier: t.id })));
+    assert.deepEqual(groups.map((g) => g.label).sort(), ["keytar", "ora"]);
+
+    const keytar = groups.find((g) => g.label === "keytar")!;
+    assert.deepEqual(keytar.repos, ["acme/a", "acme/b"]);
+    assert.equal(keytar.numbers.length, 2);
+    // The hardest repo sets the group's risk, so it is not a quick win.
+    assert.equal(keytar.risk, "medium");
+    assert.equal(keytar.confidence, "medium");
+    assert.equal(keytar.tier, "worth-a-look");
+    assert.equal(keytar.exclusivePackages, 68);
+    assert.equal(keytar.runtimeClosureDelta, -70);
+    assert.equal(keytar.summary, "Swap to @napi-rs/keyring");
+
+    const ora = groups.find((g) => g.label === "ora")!;
+    assert.equal(ora.tier, "quick-win");
+    // acme/b has no runtime delta, so a sum would understate the total.
+    assert.equal(ora.runtimeClosureDelta, undefined);
+    assert.equal(ora.summary, "Reason for ora.");
+
+    // A from-audit run resumes from the audit it reused; nothing open means no command.
+    const fromAudit = buildDecideView({ runId: "run-2", fromAuditRunId: "run-1" } as RunMeta, shortlist, null);
+    assert.equal(fromAudit.resumeRunId, "run-1");
+    const allPicked = buildDecideView({ runId: "run-1" } as RunMeta, shortlist.map((s) => ({ ...s, candidatePhase: "working" as const })), null);
+    assert.equal(allPicked.resumeRunId, null);
+    assert.equal(allPicked.open, 0);
+  });
+});
+
+describe("comparison with the previous audit", () => {
+  test("tags new and still-open items and explains what was resolved", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "prune-decisions-"));
+    try {
+      const runs = join(tmp, "runs");
+      writeRun(runs, "20261101-090000-aaaaaa", {}, {
+        "acme/a": { shortlist: [item("keytar"), item("ora", { verdict: "inline" }), item("tsx", { verdict: "remove" }), item("chalk"), item("moment")] },
+        "acme/gone": { shortlist: [item("lodash")] },
+      });
+      // Newer, but it reused an audit rather than auditing, so it is not "the last audit".
+      writeRun(runs, "20261115-090000-bbbbbb", { fromAuditRunId: "20261101-090000-aaaaaa", mode: "dry-run" }, {
+        "acme/a": { shortlist: [item("keytar")] },
+      });
+      const current = writeRun(runs, "20261201-090000-cccccc", {}, {
+        "acme/a": {
+          shortlist: [item("keytar"), item("ora"), item("new-dep")],
+          previouslyDecided: [{ packageName: "tsx", verdict: "remove", decidedAt: "2026-11-10", note: "Open draft PR #62" }],
+          keptDeps: [{ packageName: "chalk", verdict: "keep", reason: "Used in 30 files" }],
+        },
+        "acme/fresh": { shortlist: [item("debug")] },
+      });
+
+      const detail = buildRunDetail(current);
+      const c = detail.decide.comparison!;
+      assert.ok(c, "expected a comparison");
+      assert.equal(c.previousRunId, "20261101-090000-aaaaaa");
+      assert.deepEqual(c.comparedRepos, ["acme/a"]);
+      assert.deepEqual(c.firstAuditRepos, ["acme/fresh"]);
+      assert.equal(c.newCount, 1);
+      assert.equal(c.stillOpenCount, 2);
+      assert.deepEqual(
+        c.resolved.map((r) => [r.packageName, r.outcome]),
+        [
+          ["chalk", "Now kept: Used in 30 files"],
+          ["moment", "No longer flagged: removed, or no longer a candidate"],
+          ["tsx", "Decided: remove (2026-11-10). Open draft PR #62"],
+        ],
+      );
+      const groups = detail.decide.tiers.flatMap((t) => t.groups);
+      const by = (label: string) => groups.find((g) => g.label === label)!;
+      assert.equal(by("keytar").change, "still-open");
+      assert.equal(by("ora").change, "still-open");
+      assert.equal(by("ora").previousVerdict, "inline");
+      assert.equal(by("new-dep").change, "new");
+      assert.equal(by("debug").change, undefined);
+
+      // A --from-audit run compares the audit it reused with the one before it.
+      const resumed = writeRun(runs, "20261202-090000-dddddd", { fromAuditRunId: "20261201-090000-cccccc", mode: "dry-run" }, {
+        "acme/a": { shortlist: [item("keytar")] },
+      });
+      assert.equal(buildRunDetail(resumed).decide.comparison?.previousRunId, "20261101-090000-aaaaaa");
+
+      // The first audit has nothing to compare with.
+      const first = join(runs, "20261101-090000-aaaaaa");
+      assert.equal(buildRunDecisions(first, null, [], []).comparison, null);
+
+      const report = generateReport({ runDir: current });
+      const md = readFileSync(report.mdPath, "utf8");
+      assert.match(md, /## Since the last audit\n\nCompared with `20261101-090000-aaaaaa` \(2026-11-01\) for 1 repo: \*\*1 new\*\*, \*\*2 still open\*\*, \*\*3 resolved\*\*\. First audit for acme\/fresh\./);
+      assert.match(md, /`ora`\*\* · swap · acme\/a · _still open \(was inline\)_/);
+      assert.match(md, /- \*\*acme\/a\*\* — `tsx` \(remove\): Decided: remove/);
+      const embedded = readEmbeddedReportData(readFileSync(report.htmlPath, "utf8"))!;
+      assert.equal(embedded.detail.decide.comparison?.newCount, 1);
+      assert.ok(embedded.detail.decide.metricHelp.runtime.startsWith("Runtime Δ"));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("carry-overs: ledger PR and used-surface location", () => {
+  test("the ledger PR is not counted as a dependency draft PR", () => {
+    assert.ok(isLedgerSlug("ledger-2026-12-08"));
+    assert.ok(isLedgerSlug("ledger-20261208"));
+    assert.ok(!isLedgerSlug("ledger-utils"));
+    const counts = computePruneScoreboardCounts(null, null, [], [
+      { repo: "acme/a", slug: "ora", phase: "draft-pr-opened" },
+      { repo: "acme/a", slug: "ledger-2026-12-08", phase: "draft-pr-opened" },
+    ] as CandidateStateRecord[]);
+    assert.equal(counts.draftPrsOpened, 1);
+    assert.equal(counts.ledgerPrsOpened, 1);
+    assert.equal(counts.phaseBTotal, 1);
+  });
+
+  test("used-surface.md is read from proof/, and still from the candidate dir in older runs", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "prune-used-surface-"));
+    try {
+      const runDir = writeRun(join(tmp, "runs"), "20261201-090000-eeeeee", { mode: "dry-run" }, {
+        "acme/a": { shortlist: [item("ora"), item("chalk")] },
+      });
+      upsertCandidateState(runDir, "acme/a", "ora", { phase: "working", packageName: "ora" });
+      upsertCandidateState(runDir, "acme/a", "chalk", { phase: "working", packageName: "chalk" });
+      const oraDir = candidateDirPath(runDir, "acme/a", "ora");
+      mkdirSync(join(oraDir, "proof"), { recursive: true });
+      writeFileSync(join(oraDir, "proof", "used-surface.md"), "# ora surface\n");
+      writeFileSync(join(candidateDirPath(runDir, "acme/a", "chalk"), "used-surface.md"), "# chalk surface\n");
+
+      const detail = buildRunDetail(runDir);
+      for (const slug of ["ora", "chalk"]) {
+        assert.equal(detail.candidates.find((c) => c.state.slug === slug)?.artifacts.usedSurface, true, slug);
+      }
+      const embedded = readEmbeddedReportData(readFileSync(generateReport({ runDir }).htmlPath, "utf8"))!;
+      const surface = (slug: string) => embedded.detail.candidates.find((c) => c.state.slug === slug)?.embedded.usedSurface;
+      assert.equal(surface("ora"), "# ora surface\n");
+      assert.equal(surface("chalk"), "# chalk surface\n");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

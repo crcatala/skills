@@ -120,12 +120,15 @@ is (whoever audits the repo, orchestrator or audit subagent, emits these):
 
 ```bash
 node {baseDir}/scripts/cli.ts emit --run-dir <runDir> --repo <repo> \
-  --repo-phase <inventorying|triaging|researching|scanning> [--progress <done>/<total>] \
+  --repo-phase <inventorying|triaging|scanning|researching> [--progress <done>/<total>] \
   [--audit-json <runDir>/repos/<repoKey>/audit.json] [--message "<what you are doing>"]
 ```
 
-During `researching`, re-emit after each candidate with `--progress` and the
-`audit.json` written so far, so shortlist items appear as they are decided.
+Emit the steps in that order. **When a repo has more than 3 candidates to
+research, you must re-emit `researching` after each one** with
+`--progress <done>/<total>` and the `audit.json` written so far, so the monitor
+shows research progress and shortlist items appear as they are decided. With 3
+or fewer, a single `researching` emit is enough.
 
 1. **Prepare audit worktree** (skip if `--here`, reading cwd read-only instead):
 
@@ -151,13 +154,13 @@ During `researching`, re-emit after each candidate with `--progress` and the
    usage, `git log -S` rationale for unused/unclear deps, framework components,
    and audit-safe accelerator evidence. Write `inventory.md` under
    `<runDir>/repos/<repoKey>/`.
-3. **Triage, research & OSV scan** (emit `triaging`, then `researching`, then
-   `scanning`; `references/classification.md`): set aside
-   obvious `keep`/`keep-core` deps, classify candidates with the rubric, research
-   ambiguous ones up to `max_candidates`, re-check `inline`/`vendor` ledger
-   entries for new advisories, and run OSV `querybatch` per lockfile using
-   `lockweight.py --format osv --osv-chunk 1000` (routing upgrade-only
-   advisories to "Out of scope: upgrades").
+3. **Triage, OSV scan & research** (emit `triaging`, then `scanning`, then
+   `researching`; `references/classification.md`): set aside obvious
+   `keep`/`keep-core` deps and classify candidates with the rubric; run OSV
+   `querybatch` per lockfile using `lockweight.py --format osv --osv-chunk 1000`
+   (routing upgrade-only advisories to "Out of scope: upgrades") and re-check
+   `inline`/`vendor` ledger entries for new advisories; then research ambiguous
+   candidates up to `max_candidates`, using the advisories as evidence.
 4. **Emit repo audit state & clean up audit worktree:** emit each repo **as
    soon as its audit finishes** (do not batch all repos until the end, so live
    `monitor` updates incrementally). Write the repo's structured audit JSON
@@ -176,10 +179,11 @@ During `researching`, re-emit after each candidate with `--progress` and the
    node {baseDir}/scripts/cli.ts report --run-dir <runDir> [--finalize]
    ```
 
-   Present the ranked shortlist (including cross-repo duplicate opportunities
-   for fleet runs). If `mode === "audit-only"`, pass `--finalize` above, skip
-   to **Wrap-up**, and tell the user the `runId` so they can resume later with
-   `--from-audit <runId>`.
+   Present the report's **Decide** section (open candidates grouped by package
+   across repos, in quick-win / worth-a-look / risky tiers, numbered like the
+   gate) and its **Since the last audit** line. If `mode === "audit-only"`, pass
+   `--finalize` above, skip to **Wrap-up**, and tell the user the `runId` so they
+   can resume later with `--from-audit <runId>`.
 
 ## Gate: User Selection
 

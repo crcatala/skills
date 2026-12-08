@@ -136,15 +136,15 @@ function replayAuditSteps(
     ["auditing", 0, "Audit worktree ready at main"],
     ["inventorying", 0.06, "Reading manifests and lockfiles; computing lockfile weight"],
     ["triaging", 0.3, "Classifying direct dependencies against the rubric"],
-    ["researching", 0.42, `Researching ${researchTotal} ambiguous candidates`],
-    ["scanning", 0.88, "OSV querybatch across lockfiles"],
+    ["scanning", 0.42, "OSV querybatch across lockfiles"],
+    ["researching", 0.5, `Researching ${researchTotal} ambiguous candidates`],
   ];
   for (const [phase, f, message] of plan) {
     if (phase === "researching") {
       const done = options.stopAt === "researching" ? (options.researchDone ?? 0) : researchTotal;
       emit(phase, at(f), message, { done: 0, total: researchTotal });
       for (let i = 1; i <= done; i += 1) {
-        emit(phase, at(f + ((0.88 - f) * i) / (researchTotal + 1)), `Researched candidate ${i}/${researchTotal}`, { done: i, total: researchTotal });
+        emit(phase, at(f + ((0.96 - f) * i) / (researchTotal + 1)), `Researched candidate ${i}/${researchTotal}`, { done: i, total: researchTotal });
       }
     } else {
       emit(phase, at(f), message);
@@ -955,7 +955,7 @@ export function seedDemoState(
   const nfProofDir = candidateProofDir(activeRunDir, "acme/web-app", "node-fetch");
   mkdirSync(nfProofDir, { recursive: true });
   writeFileSync(
-    join(nfDir, "used-surface.md"),
+    join(nfProofDir, "used-surface.md"),
     "# Used Surface: `node-fetch` in `acme/web-app`\n\n- `src/http/client.ts`: `fetch(url, { method, headers, body, signal })`, `Response.ok`, `Response.json()`, `Response.text()`\n- `src/webhooks/dispatch.ts`: `fetch` POST with JSON body and 5s timeout\n- Implicit usage check: 0 config/plugin/bin references.\n",
     "utf8",
   );
@@ -1093,7 +1093,7 @@ export function seedDemoState(
   const chalkProofDir = candidateProofDir(activeRunDir, "acme/cli-tool", "chalk");
   mkdirSync(chalkProofDir, { recursive: true });
   writeFileSync(
-    join(chalkDir, "used-surface.md"),
+    join(chalkProofDir, "used-surface.md"),
     "# Used Surface: `chalk` in `acme/cli-tool`\n\n- `src/format.ts`: `chalk.bold`, `chalk.green`, `chalk.red`, `chalk.dim` (7 call sites).\n",
     "utf8",
   );

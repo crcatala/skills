@@ -48,6 +48,7 @@ describe("prune-dependencies step tracking for the live monitor", () => {
 
       assert.equal(emitRepo("--repo-phase", "inventorying").status, 0);
       assert.equal(emitRepo("--repo-phase", "triaging").status, 0);
+      assert.equal(emitRepo("--repo-phase", "scanning").status, 0);
 
       // A partial shortlist shows up while research is still running.
       const partial = join(tmp, "partial.json");
@@ -69,7 +70,6 @@ describe("prune-dependencies step tracking for the live monitor", () => {
         assert.notEqual(res.status, 0, `--progress ${bad} should be rejected`);
       }
 
-      assert.equal(emitRepo("--repo-phase", "scanning").status, 0);
       // Research dropped is-odd: its untouched stub goes when the final shortlist lands.
       // Research also revised left-pad: the still-shortlisted stub takes the final entry.
       const final = join(tmp, "final.json");
@@ -92,7 +92,7 @@ describe("prune-dependencies step tracking for the live monitor", () => {
       const phases = readEventsTolerant(runDir)
         .filter((e) => e.type === "repo-phase")
         .map((e) => e.phase);
-      assert.deepEqual(phases, ["inventorying", "triaging", "researching", "scanning", "audited"]);
+      assert.deepEqual(phases, ["inventorying", "triaging", "scanning", "researching", "audited"]);
       const progressEvent = readEventsTolerant(runDir).find((e) => e.phase === "researching");
       assert.deepEqual(progressEvent?.data, { progress: { done: 2, total: 3 } });
 
@@ -298,5 +298,52 @@ describe("dashboard timeline model", () => {
     };
     const model = buildModel(detail, [candEv(20, "working")], T0 + 60_000);
     assert.deepEqual(model.items.map((p) => p.kind), ["cand"]);
+  });
+
+  test("a --from-audit run draws the pick wait as the gate, open until work starts", () => {
+    const buildModel = loadModel() as unknown as (d: unknown, e: unknown[], n: number) => {
+      gate: { start: number; end: number; open: boolean } | null;
+      runSteps: Array<{ id: string; status: string }>;
+    };
+    const detail = (phase: string, active: boolean) => ({
+      runId: "r",
+      active,
+      meta: { mode: "dry-run", startedAt: at(0), fromAuditRunId: "older", repos: ["acme/app"], ...(active ? {} : { finishedAt: at(900) }) },
+      discovery: { discoveredAt: at(10) },
+      repos: [],
+      candidates: [{ candId: "c1", state: { repo: "acme/app", slug: "kleur", packageName: "kleur", phase, updatedAt: at(800) } }],
+    });
+    const waiting = buildModel({ ...detail("shortlisted", true) }, [], T0 + 120_000);
+    assert.deepEqual(waiting.gate, { start: 10, end: 120, open: true });
+    assert.equal(waiting.runSteps.find((r) => r.id === "pick")?.status, "running");
+
+    const picked = buildModel(detail("dry-run-verified", false), [candEv(250, "preparing"), candEv(800, "dry-run-verified")], T0 + 900_000);
+    assert.deepEqual(picked.gate, { start: 10, end: 250, open: false });
+    assert.deepEqual(picked.runSteps.map((r) => r.id), ["pick", "execute", "report"]);
+  });
+
+  test("group candidates and the ledger PR get readable names", () => {
+    const buildModel = loadModel() as unknown as (d: unknown, e: unknown[], n: number) => {
+      items: Array<Item & { name: string; fullName: string; sub: string; outcomeMeta: { needs: boolean; cta?: string } | null }>;
+    };
+    const pkgs = "commander, axios, @lasuillard/raindrop-client, cli-table3, ora, picocolors";
+    const detail = {
+      runId: "r",
+      active: false,
+      meta: { mode: "draft-pr", startedAt: at(0), finishedAt: at(900), repos: ["acme/app"] },
+      repos: [],
+      candidates: [
+        { candId: "c1", state: { repo: "acme/app", slug: "bundled-runtime-deps-to-dev", packageName: pkgs, verdict: "regroup", phase: "dry-run-verified", updatedAt: at(500) } },
+        { candId: "c2", state: { repo: "acme/app", slug: "ledger-2026-12-08", phase: "draft-pr-opened", updatedAt: at(800) } },
+      ],
+    };
+    const model = buildModel(detail, [], T0 + 900_000);
+    const group = model.items.find((p) => p.id === "c1")!;
+    assert.equal(group.name, "bundled runtime deps to dev (6 packages)");
+    assert.equal(group.fullName, pkgs);
+    const ledger = model.items.find((p) => p.id === "c2")!;
+    assert.equal(ledger.name, "Decision ledger");
+    assert.equal(ledger.sub, "ledger");
+    assert.equal(ledger.outcomeMeta?.cta, "Review the ledger PR →");
   });
 });

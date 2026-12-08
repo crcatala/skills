@@ -1,0 +1,476 @@
+/**
+ * The report's decision layer: groups the open shortlist into the choices the
+ * user has to make (one per package and verdict, across repos), sorts them into
+ * tiers by payoff against effort and risk, and compares the shortlist with the
+ * previous audit of the same repositories (new / still open / resolved).
+ */
+import { readdirSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import type { FleetShortlistItem } from "./run-view.ts";
+import { listRepoStates, readRunMeta } from "./state.ts";
+import type {
+  PruneVerdict,
+  RepoStateRecord,
+  RubricLevel,
+  RunMeta,
+} from "./types.ts";
+
+export type DecisionTier = "quick-win" | "worth-a-look" | "risky";
+
+/** How a shortlist item relates to the previous audit of its repository. */
+export type ChangeTag = "new" | "still-open";
+
+export const DECISION_TIERS: ReadonlyArray<{ id: DecisionTier; label: string; hint: string }> = [
+  {
+    id: "quick-win",
+    label: "Quick wins",
+    hint: "Medium or high payoff, low effort, and low risk (or medium risk with high confidence).",
+  },
+  {
+    id: "worth-a-look",
+    label: "Worth a look",
+    hint: "Lower payoff, more effort, or medium risk: read the reason before picking.",
+  },
+  {
+    id: "risky",
+    label: "Risky",
+    hint: "High risk or low confidence: expect the worker to stop or the verifier to push back.",
+  },
+];
+
+/** What the shortlist's `Excl` and `Runtime Δ` columns mean, for legends and tooltips. */
+export const METRIC_HELP = {
+  excl: "Exclusive packages: installed only because of this dependency, so removing it drops them from the lockfile.",
+  runtime:
+    "Runtime Δ: change in what a production install (or a user installing the published package) gets, including the package itself and net of any replacement. Negative is fewer.",
+} as const;
+
+export interface DecisionGroup {
+  key: string;
+  tier: DecisionTier;
+  verdict: PruneVerdict;
+  /** Short display name: the package, or for a group of packages a name plus count. */
+  label: string;
+  packageName: string;
+  packages: string[];
+  ecosystem: string;
+  repos: string[];
+  /** 1-based positions in the full shortlist, as the selection gate numbers them. */
+  numbers: number[];
+  candIds: string[];
+  payoff: RubricLevel;
+  effort: RubricLevel;
+  risk: RubricLevel;
+  confidence: RubricLevel;
+  exclusivePackages?: number;
+  runtimeClosureDelta?: number;
+  summary: string;
+  /** Set when the previous audit covered these repos. */
+  change?: ChangeTag;
+  /** Repos where the item is new, when it is new in some repos and still open in others. */
+  newIn?: string[];
+  /** The verdict the last audit gave, when it differs. */
+  previousVerdict?: PruneVerdict;
+}
+
+export interface ResolvedItem {
+  repo: string;
+  /** Short display name (see `shortlistLabel`). */
+  label: string;
+  packageName: string;
+  ecosystem: string;
+  verdict: PruneVerdict;
+  /** What became of it, from this audit's ledger and kept lists. */
+  outcome: string;
+}
+
+export interface AuditComparison {
+  previousRunId: string;
+  previousStartedAt?: string;
+  /** Repos audited both times. Only these are compared. */
+  comparedRepos: string[];
+  /** Repos audited now that the previous audit did not cover. */
+  firstAuditRepos: string[];
+  newCount: number;
+  stillOpenCount: number;
+  resolved: ResolvedItem[];
+  /** Change tag per current shortlist `candId`. */
+  tags: Record<string, ChangeTag>;
+  /** The previous verdict of a still-open item whose verdict changed, per `candId`. */
+  previousVerdicts: Record<string, PruneVerdict>;
+}
+
+export interface DecideView {
+  /** Run id to pass to `--from-audit` to pursue open items; null when nothing is open. */
+  resumeRunId: string | null;
+  /** Shortlist items not yet taken into Phase B. */
+  open: number;
+  /** Shortlist items this run already took into Phase B. */
+  picked: number;
+  tiers: Array<{ id: DecisionTier; label: string; hint: string; groups: DecisionGroup[] }>;
+  comparison: AuditComparison | null;
+  /** Explanations of the `Excl` and `Runtime Δ` figures, for legends and tooltips. */
+  metricHelp: { excl: string; runtime: string };
+}
+
+const PAYOFF_RANK: Record<RubricLevel, number> = { high: 0, medium: 1, low: 2 };
+const LEVEL_RANK: Record<RubricLevel, number> = { low: 0, medium: 1, high: 2 };
+const LEVELS: RubricLevel[] = ["low", "medium", "high"];
+
+/**
+ * A group candidate names several packages in `packageName`, either as a plain
+ * comma list (`commander, axios, ora`) or as a name with the list in
+ * parentheses (`dev extra (pytest, ruff, mypy)`).
+ */
+function parsePackageName(packageName: string): { head: string; packages: string[] } {
+  const name = String(packageName ?? "").trim();
+  const split = (list: string) => list.split(",").map((p) => p.trim()).filter(Boolean);
+  const m = name.match(/^([^(]*?)\s*\((.*)\)\s*$/);
+  if (m && m[1] && m[2].includes(",")) return { head: m[1], packages: split(m[2]) };
+  const packages = split(name);
+  return { head: packages.length > 1 ? "" : name, packages };
+}
+
+function splitPackages(packageName: string): string[] {
+  return parsePackageName(packageName).packages;
+}
+
+/** Identity of a shortlist item across runs: a named group by its name, a plain list by its members. */
+function packageKey(ecosystem: string, packageName: string): string {
+  const { head, packages } = parsePackageName(packageName);
+  const id = head ? head.toLowerCase() : packages.map((p) => p.toLowerCase()).sort().join(",");
+  return `${ecosystem.toLowerCase()}::${id}`;
+}
+
+/**
+ * Display name for a shortlist item or candidate. A group candidate lists its
+ * packages in `packageName`; name it by its group name (or slug) and count instead.
+ */
+export function shortlistLabel(packageName: string, slug: string): string {
+  const { head, packages } = parsePackageName(packageName);
+  if (packages.length <= 1) return packageName;
+  const fromSlug = String(slug ?? "").replace(/[-_]+/g, " ").trim();
+  const name = head || (fromSlug && fromSlug.length <= 40 ? fromSlug : packages[0]);
+  return `${name} (${packages.length} packages)`;
+}
+
+const ABBREVIATIONS = /(?:\b(?:e\.g|i\.e|vs|etc|approx|cf|incl)|\b[A-Z])$/i;
+
+/** First sentence of `text`, capped at `max` characters on a word boundary. */
+export function firstSentence(text: string, max = 200): string {
+  const t = String(text ?? "").replace(/\s+/g, " ").trim();
+  let cut = t.length;
+  const re = /[.!?](?=\s)/g;
+  for (let m = re.exec(t); m; m = re.exec(t)) {
+    if (!ABBREVIATIONS.test(t.slice(0, m.index))) {
+      cut = m.index + 1;
+      break;
+    }
+  }
+  const sentence = t.slice(0, cut);
+  if (sentence.length <= max) return sentence;
+  const clipped = sentence.slice(0, max - 1);
+  const space = clipped.lastIndexOf(" ");
+  return `${(space > max * 0.6 ? clipped.slice(0, space) : clipped).replace(/[,;:\s]+$/, "")}…`;
+}
+
+export function decisionTier(r: {
+  payoff: RubricLevel;
+  effort: RubricLevel;
+  risk: RubricLevel;
+  confidence: RubricLevel;
+}): DecisionTier {
+  if (r.risk === "high" || r.confidence === "low") return "risky";
+  const lowRisk = r.risk === "low" || (r.risk === "medium" && r.confidence === "high");
+  if (r.payoff !== "low" && r.effort === "low" && lowRisk) return "quick-win";
+  return "worth-a-look";
+}
+
+function isOpen(item: FleetShortlistItem): boolean {
+  return !item.candidatePhase || item.candidatePhase === "shortlisted";
+}
+
+function isActionable(item: FleetShortlistItem): boolean {
+  return item.verdict !== "keep" && item.verdict !== "keep-core";
+}
+
+function weight(g: DecisionGroup): number {
+  return Math.max(g.exclusivePackages ?? 0, -(g.runtimeClosureDelta ?? 0));
+}
+
+export function buildDecideView(
+  meta: RunMeta | null,
+  shortlist: FleetShortlistItem[],
+  comparison: AuditComparison | null,
+): DecideView {
+  const groups = new Map<string, DecisionGroup & { deltaCount: number; items: number; written: boolean }>();
+  let open = 0;
+  let picked = 0;
+  shortlist.forEach((item, idx) => {
+    if (!isActionable(item)) return;
+    if (!isOpen(item)) {
+      picked += 1;
+      return;
+    }
+    open += 1;
+    const key = `${packageKey(item.ecosystem, item.packageName)}::${item.verdict}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = {
+        key,
+        tier: "worth-a-look",
+        verdict: item.verdict,
+        label: shortlistLabel(item.packageName, item.slug),
+        packageName: item.packageName,
+        packages: splitPackages(item.packageName),
+        ecosystem: item.ecosystem,
+        repos: [],
+        numbers: [],
+        candIds: [],
+        payoff: item.payoff,
+        effort: item.effort,
+        risk: item.risk,
+        confidence: item.confidence,
+        summary: firstSentence(item.reason),
+        deltaCount: 0,
+        items: 0,
+        written: false,
+      };
+      groups.set(key, g);
+    }
+    // A summary the auditor wrote beats one cut from a reason, whichever repo it is on.
+    if (!g.written && item.summary?.trim()) {
+      g.summary = firstSentence(item.summary, 240);
+      g.written = true;
+    }
+    g.items += 1;
+    if (!g.repos.includes(item.repo)) g.repos.push(item.repo);
+    g.numbers.push(idx + 1);
+    g.candIds.push(item.candId);
+    // A group is as good as its best payoff and as hard as its hardest repo.
+    if (PAYOFF_RANK[item.payoff] < PAYOFF_RANK[g.payoff]) g.payoff = item.payoff;
+    g.effort = LEVELS[Math.max(LEVEL_RANK[g.effort], LEVEL_RANK[item.effort])];
+    g.risk = LEVELS[Math.max(LEVEL_RANK[g.risk], LEVEL_RANK[item.risk])];
+    g.confidence = LEVELS[Math.min(LEVEL_RANK[g.confidence], LEVEL_RANK[item.confidence])];
+    if (typeof item.exclusivePackages === "number" && item.exclusivePackages > 0) {
+      g.exclusivePackages = (g.exclusivePackages ?? 0) + item.exclusivePackages;
+    }
+    if (typeof item.runtimeClosureDelta === "number" && Number.isFinite(item.runtimeClosureDelta)) {
+      g.runtimeClosureDelta = (g.runtimeClosureDelta ?? 0) + item.runtimeClosureDelta;
+      g.deltaCount += 1;
+    }
+    const tag = comparison?.tags[item.candId];
+    const previousVerdict = comparison?.previousVerdicts[item.candId];
+    if (previousVerdict) g.previousVerdict = previousVerdict;
+    if (tag === "new") g.newIn = [...(g.newIn ?? []), item.repo];
+    if (tag === "still-open") g.change = "still-open";
+    else if (tag === "new" && g.change !== "still-open") g.change = "new";
+  });
+
+  const tiers = DECISION_TIERS.map((t) => ({ ...t, groups: [] as DecisionGroup[] }));
+  for (const raw of groups.values()) {
+    const { deltaCount, items, written: _written, ...g } = raw;
+    // A summed runtime delta that misses some repos would understate the total.
+    if (deltaCount !== items) delete g.runtimeClosureDelta;
+    if (g.change !== "still-open" || !g.newIn?.length) delete g.newIn;
+    g.repos.sort();
+    g.tier = decisionTier(g);
+    tiers.find((t) => t.id === g.tier)?.groups.push(g);
+  }
+  for (const t of tiers) {
+    t.groups.sort(
+      (a, b) =>
+        PAYOFF_RANK[a.payoff] - PAYOFF_RANK[b.payoff] ||
+        b.repos.length - a.repos.length ||
+        weight(b) - weight(a) ||
+        a.numbers[0] - b.numbers[0],
+    );
+  }
+
+  return {
+    resumeRunId: open > 0 ? (meta?.fromAuditRunId ?? meta?.runId ?? null) : null,
+    open,
+    picked,
+    tiers,
+    comparison,
+    metricHelp: { ...METRIC_HELP },
+  };
+}
+
+// ── Comparison with the previous audit ──────────────────────────────────────
+
+const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const MAX_RUNS_SCANNED = 200;
+
+interface PreviousAudit {
+  runId: string;
+  startedAt?: string;
+  repoStates: RepoStateRecord[];
+}
+
+const previousCache = new Map<string, PreviousAudit | null>();
+
+/**
+ * The latest earlier audit that covered at least one of `repos`. A run that
+ * reused another audit (`--from-audit`) did not audit anything itself, so it is
+ * skipped, and for such a run the search starts before the audit it reused.
+ * Run ids start with a sortable UTC timestamp, so name order is time order.
+ */
+export function findPreviousAudit(
+  runDir: string,
+  meta: RunMeta | null,
+  repos: string[],
+): PreviousAudit | null {
+  if (repos.length === 0) return null;
+  const root = dirname(runDir);
+  const anchor = meta?.fromAuditRunId ?? meta?.runId ?? basename(runDir);
+  const wanted = new Set(repos.map((r) => r.toLowerCase()));
+  const cacheKey = `${root}\u0000${anchor}\u0000${[...wanted].sort().join(",")}`;
+  if (previousCache.has(cacheKey)) return previousCache.get(cacheKey) ?? null;
+
+  let found: PreviousAudit | null = null;
+  try {
+    const names = readdirSync(root, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && RUN_ID_RE.test(d.name) && d.name < anchor)
+      .map((d) => d.name)
+      .sort()
+      .reverse()
+      .slice(0, MAX_RUNS_SCANNED);
+    for (const name of names) {
+      const dir = join(root, name);
+      const prevMeta = readRunMeta(dir);
+      if (!prevMeta || prevMeta.fromAuditRunId) continue;
+      const audited = listRepoStates(dir).filter(
+        (rs) => rs.phase === "audited" && typeof rs.repo === "string",
+      );
+      if (audited.some((rs) => wanted.has(rs.repo.toLowerCase()))) {
+        found = {
+          runId: typeof prevMeta.runId === "string" ? prevMeta.runId : name,
+          ...(typeof prevMeta.startedAt === "string" ? { startedAt: prevMeta.startedAt } : {}),
+          repoStates: audited,
+        };
+        break;
+      }
+    }
+  } catch {
+    found = null;
+  }
+  if (previousCache.size > 32) previousCache.clear();
+  previousCache.set(cacheKey, found);
+  return found;
+}
+
+type ShortlistKey = { label: string; packageName: string; ecosystem: string; verdict: PruneVerdict };
+
+function shortlistKeys(rs: RepoStateRecord): Map<string, ShortlistKey> {
+  const out = new Map<string, ShortlistKey>();
+  for (const item of Array.isArray(rs.shortlist) ? rs.shortlist : []) {
+    if (!item || typeof item !== "object" || typeof item.packageName !== "string") continue;
+    if (item.verdict === "keep" || item.verdict === "keep-core") continue;
+    const ecosystem = typeof item.ecosystem === "string" && item.ecosystem.trim() ? item.ecosystem.trim() : "unknown";
+    out.set(packageKey(ecosystem, item.packageName), {
+      label: shortlistLabel(item.packageName.trim(), typeof item.slug === "string" ? item.slug : ""),
+      packageName: item.packageName.trim(),
+      ecosystem,
+      verdict: item.verdict,
+    });
+  }
+  return out;
+}
+
+function resolvedOutcome(current: RepoStateRecord, ecosystem: string, packageName: string): string {
+  const key = packageKey(ecosystem, packageName);
+  const named = (x: { packageName?: unknown; ecosystem?: unknown }) =>
+    typeof x?.packageName === "string" &&
+    packageKey(typeof x.ecosystem === "string" && x.ecosystem.trim() ? x.ecosystem.trim() : ecosystem, x.packageName) === key;
+  const decided = (Array.isArray(current.previouslyDecided) ? current.previouslyDecided : []).find(named);
+  if (decided) {
+    const when = decided.decidedAt ? ` (${decided.decidedAt})` : "";
+    return `Decided: ${decided.verdict}${when}${decided.note ? `. ${decided.note}` : ""}`;
+  }
+  const kept = (Array.isArray(current.keptDeps) ? current.keptDeps : []).find(named);
+  if (kept) return `Now kept${kept.reason ? `: ${kept.reason}` : ""}`;
+  return "No longer flagged: removed, or no longer a candidate";
+}
+
+/**
+ * Compares this run's audited repos with the previous audit that covered any
+ * of them. Repos still being audited, or not covered before, are not compared.
+ */
+export function compareWithPreviousAudit(
+  runDir: string,
+  meta: RunMeta | null,
+  repoStates: RepoStateRecord[],
+  shortlist: FleetShortlistItem[],
+): AuditComparison | null {
+  const audited = repoStates.filter((rs) => rs?.phase === "audited" && typeof rs.repo === "string");
+  const previous = findPreviousAudit(runDir, meta, audited.map((rs) => rs.repo));
+  if (!previous) return null;
+  const prevByRepo = new Map(previous.repoStates.map((rs) => [rs.repo.toLowerCase(), rs]));
+
+  const comparedRepos: string[] = [];
+  const firstAuditRepos: string[] = [];
+  const resolved: ResolvedItem[] = [];
+  const currentKeysByRepo = new Map<string, Set<string>>();
+  for (const rs of audited) {
+    const prev = prevByRepo.get(rs.repo.toLowerCase());
+    if (!prev) {
+      firstAuditRepos.push(rs.repo);
+      continue;
+    }
+    comparedRepos.push(rs.repo);
+    const now = shortlistKeys(rs);
+    currentKeysByRepo.set(rs.repo, new Set(now.keys()));
+    for (const [key, item] of shortlistKeys(prev)) {
+      if (now.has(key)) continue;
+      resolved.push({ repo: rs.repo, ...item, outcome: resolvedOutcome(rs, item.ecosystem, item.packageName) });
+    }
+  }
+
+  const tags: Record<string, ChangeTag> = {};
+  const previousVerdicts: Record<string, PruneVerdict> = {};
+  let newCount = 0;
+  let stillOpenCount = 0;
+  for (const item of shortlist) {
+    if (!isActionable(item)) continue;
+    const prev = prevByRepo.get(item.repo.toLowerCase());
+    if (!prev || !currentKeysByRepo.has(item.repo)) continue;
+    const before = shortlistKeys(prev).get(packageKey(item.ecosystem, item.packageName));
+    if (before) {
+      tags[item.candId] = "still-open";
+      if (before.verdict !== item.verdict) previousVerdicts[item.candId] = before.verdict;
+      stillOpenCount += 1;
+    } else {
+      tags[item.candId] = "new";
+      newCount += 1;
+    }
+  }
+
+  return {
+    previousRunId: previous.runId,
+    ...(previous.startedAt ? { previousStartedAt: previous.startedAt } : {}),
+    comparedRepos: comparedRepos.sort(),
+    firstAuditRepos: firstAuditRepos.sort(),
+    newCount,
+    stillOpenCount,
+    resolved: resolved.sort((a, b) => a.repo.localeCompare(b.repo) || a.packageName.localeCompare(b.packageName)),
+    tags,
+    previousVerdicts,
+  };
+}
+
+/** The decision view for a run directory, never throwing (the report must still render). */
+export function buildRunDecisions(
+  runDir: string,
+  meta: RunMeta | null,
+  repoStates: RepoStateRecord[],
+  shortlist: FleetShortlistItem[],
+): DecideView {
+  let comparison: AuditComparison | null = null;
+  try {
+    comparison = compareWithPreviousAudit(runDir, meta, repoStates, shortlist);
+  } catch {
+    comparison = null;
+  }
+  return buildDecideView(meta, shortlist, comparison);
+}
