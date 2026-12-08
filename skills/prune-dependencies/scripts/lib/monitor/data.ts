@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { extname, isAbsolute, join, relative } from "node:path";
 import { UsageError } from "../args.ts";
+import { buildRunDecisions, type DecideView } from "../decisions.ts";
 import { redactObjectSecrets } from "../security.ts";
 import {
   buildCandidateViewExtras,
@@ -41,6 +42,7 @@ import {
 import { candidateKey, runsDir } from "../state.ts";
 import {
   TERMINAL_CANDIDATE_PHASES,
+  USED_SURFACE_PATHS,
   type AuditCandidateSummary,
   type CandidatePhase,
   type CandidateStateRecord,
@@ -140,6 +142,7 @@ export interface RunDetailPayload {
   repos: MonitorRepoEntry[];
   shortlist: FleetShortlistItem[];
   crossRepoOpportunities: CrossRepoOpportunity[];
+  decide: DecideView;
   osvUpgrades: FleetOsvAlert[];
   ledgerRechecks: FleetLedgerRecheck[];
   previouslyDecided: Array<PreviouslyDecidedItem & { repo: string }>;
@@ -293,6 +296,15 @@ export function readContainedJsonSafe<T>(containerDir: string, fileName: string)
 
 function hasRegularFile(containerDir: string, fileName: string): boolean {
   return resolveContainedPath(containerDir, [fileName], "file").ok;
+}
+
+/** The contained path of a candidate's `used-surface.md` (see `USED_SURFACE_PATHS`), or null. */
+export function findUsedSurface(candDir: string): string | null {
+  for (const segments of USED_SURFACE_PATHS) {
+    const check = resolveContainedPath(candDir, [...segments], "file");
+    if (check.ok && check.path) return check.path;
+  }
+  return null;
 }
 
 function readContainedRepoStates(
@@ -563,7 +575,7 @@ export function buildRunDetail(
       verifier: safeVerifier,
       view: safeCandidateView(meta, safeState, safeVerifier, shortlistByKey.get(id)),
       artifacts: {
-        usedSurface: hasRegularFile(candDir, "used-surface.md"),
+        usedSurface: findUsedSurface(candDir) !== null,
         verifierMd: hasRegularFile(candDir, "verifier.md"),
         verifierJson: hasRegularFile(candDir, "verifier.json"),
         workerLog: hasRegularFile(candDir, "worker.log"),
@@ -582,6 +594,7 @@ export function buildRunDetail(
     repos,
     shortlist: redactObjectSecrets(shortlist),
     crossRepoOpportunities: redactObjectSecrets(crossRepoOpportunities),
+    decide: redactObjectSecrets(buildRunDecisions(runDir, meta, repoStates, shortlist)),
     osvUpgrades: redactObjectSecrets(collectOsvUpgrades(repoStates)),
     ledgerRechecks: redactObjectSecrets(collectLedgerRechecks(repoStates)),
     previouslyDecided: redactObjectSecrets(collectPreviouslyDecided(repoStates)),

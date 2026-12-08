@@ -10,10 +10,22 @@ separately unless they carry `metadata.version` for their own breaking changes.
 - `prune-dependencies`: the web monitor and `report.html` now have Board, Stage matrix and Waterfall views
   (gear menu), covering both repository audits (Phase A) and candidates (Phase B), with a "Needs you" list
   and per-item step detail. Audits record their steps (`emit --repo-phase inventorying | triaging |
-  researching | scanning`, `--progress DONE/TOTAL`), and shortlist items can be emitted as research
+  scanning | researching`, `--progress DONE/TOTAL`), and shortlist items can be emitted as research
   finishes. `workspace diff-scope` marks a candidate `scoped`, `verify-prepare` logs the verify step, and a
   persisted `REQUEST_CHANGES` verdict moves the candidate back to `working`. The TUI lists audits in
   progress, and `monitor --demo` adds a live audit-only run.
+- `prune-dependencies`: `report.md` and `report.html` are now ordered around decisions: "Needs you" (draft PRs
+  to review, unverified or failed candidates), then "Decide" (open candidates, one per package and verdict
+  across repos, in quick-win / worth-a-look / risky tiers, numbered like the gate, with the `--from-audit`
+  command), then "Since the last audit" (new, still open and resolved items, each repo compared with its own
+  previous audit). OSV handoffs, ledger, prior decisions, kept deps, guardrails and usage move to a folded
+  Reference area, empty sections are left out, and `Excl` / `Runtime Δ` are explained. Shortlist items take an
+  optional one-line `summary`; group candidates get a short label. A `--from-audit` run shows the pick wait as
+  the gate and labels its repo count as carried over; the `ledger-<date>` PR is no longer counted as a
+  dependency draft PR. Every category label (tiers, verdicts, ratings, statuses, changes, steps, modes) shows a
+  plain-language popover on hover (section-level labels such as tier headings and column headers also on
+  keyboard focus), and a "What the labels mean" glossary (the ? button or the ? key) lists them all; it can
+  open over a detail sheet, and Esc closes the top layer first.
 - `prune-dependencies`: promoted from `skills/.experimental/` to `skills/prune-dependencies/`. Periodic,
   stack-agnostic dependency-reduction workflow across one repository or a GitHub owner's fleet (`--audit-only`,
   `--dry-run`, `--mode draft-pr`, and split `--from-audit <runId>` resumption). Bundles a stdlib lockfile weight
@@ -43,6 +55,9 @@ separately unless they carry `metadata.version` for their own breaking changes.
   builds the sandbox image; `references/remote-execution.md` has the one-time account setup.
 
 ### Changed
+- `prune-dependencies`: Phase A steps run in the order inventory → triage → OSV scan → research, so research
+  can use the advisories. Research progress emits are required when a repo has more than 3 candidates.
+  `used-surface.md` lives in the candidate's `proof/` directory (older runs' location still read).
 - `renovate-update-dependencies`: introduced provider-agnostic remote executor (`SandboxProvider` in
   `lib/executors/{provider,boat,index}.ts`) and PR source (`PrSource` in `lib/sources/{source,renovate,index}.ts`)
   extension seams, extracted bot-agnostic SHA-pinned GitHub Action age verification into `lib/action-age.ts`,

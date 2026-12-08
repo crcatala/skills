@@ -164,17 +164,46 @@
     .b-teal { background: var(--teal-bg); color: var(--teal); }
     .b-skip { background: var(--skip-bg); color: var(--skip); }
 
-    /* Cross-repo duplicate callout */
-    .dup-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
-    .dup-card {
-      border: 0; text-align: left; cursor: pointer; background: var(--accent-bg);
-      border-radius: 11px; padding: 10px 12px; display: grid; gap: 5px; color: var(--text);
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+    /* Decide: open candidates grouped by tier */
+    .decide-wrap { display: grid; gap: 20px; }
+    .resume {
+      display: flex; gap: 8px 10px; align-items: center; flex-wrap: wrap; font-size: 12.5px; color: var(--muted);
+      background: var(--card-2); border-radius: 10px; padding: 8px 10px; box-shadow: inset 0 0 0 1px var(--line);
     }
-    .dup-card:hover { box-shadow: inset 0 0 0 1.5px var(--accent); }
-    .dup-card .top { display: flex; align-items: center; gap: 7px; }
-    .dup-card .pkg { font-weight: 650; font-size: 13px; }
-    .dup-card .repos { font-size: 11.5px; color: var(--muted); }
+    .resume code { font-family: var(--mono); font-size: 12px; color: var(--text); background: var(--col); padding: 3px 7px; border-radius: 6px; user-select: all; overflow-wrap: anywhere; }
+    .tier { display: grid; gap: 8px; margin-top: 14px; }
+    .tier-h { display: flex; gap: 4px 10px; align-items: baseline; flex-wrap: wrap; }
+    .tier-h h3 { margin: 0; font-size: 13px; font-weight: 650; }
+    .tier-h .hint { color: var(--muted); font-size: 12px; }
+    .tier.quick-win .tier-h h3 { color: var(--ok); }
+    .tier.risky .tier-h h3 { color: var(--fail); }
+    .dec-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 10px; }
+    .dec-card {
+      border: 0; text-align: left; cursor: pointer; background: var(--card-2); font: inherit;
+      border-radius: 11px; padding: 10px 12px; display: grid; gap: 5px; align-content: start; color: var(--text);
+      box-shadow: inset 0 0 0 1px var(--line);
+    }
+    .dec-card:hover, .dec-card:focus-visible { box-shadow: inset 0 0 0 1.5px var(--accent); outline: none; }
+    .dec-card .top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .dec-card .num { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+    .dec-card .pkg { font-weight: 650; font-size: 13px; overflow-wrap: anywhere; }
+    .dec-card .repos { font-size: 11.5px; color: var(--muted); }
+    .dec-card .why { font-size: 12.5px; line-height: 1.45; }
+    .dec-card .facts { display: flex; gap: 4px 12px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
+    .dec-card .facts b { font-family: var(--mono); font-weight: 600; color: var(--text); }
+    .metric { text-decoration: underline dotted; text-underline-offset: 2px; cursor: help; }
+    .chg-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); margin-bottom: 10px; }
+    details.ref-fold > summary { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+    details.ref-fold > summary .sub { color: var(--muted); font-size: 12px; font-weight: 400; }
+    .ref-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 960px) { .ref-grid { grid-template-columns: 1fr; } }
+    .ref-grid h3 { margin: 0 0 8px; font-size: 12.5px; font-weight: 650; }
+    .ref-grid .wide { grid-column: 1 / -1; }
+    .kept-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 4px 18px; margin: 4px 0 0; }
+    .kept-list { font-size: 12px; }
+    .kept-list > div { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+    .kept-list dt { margin: 0; flex: none; }
+    .kept-list dd { margin: 0; color: var(--muted); min-width: 0; }
 
     /* Shortlist table */
     .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
@@ -510,6 +539,52 @@
     .lane.root .lab { font-weight: 600; }
     .tip { position: fixed; z-index: 60; pointer-events: none; background: var(--text); color: var(--bg); border-radius: 10px; padding: 8px 11px; font-size: 12px; max-width: 320px; box-shadow: 0 10px 30px rgba(0,0,0,.25); opacity: 0; transition: opacity .1s; }
     .tip.on { opacity: 1; }
+
+    /* Glossary: hover popovers on labels, and the "What the labels mean" sheet */
+    [data-term] { cursor: help; }
+    .badge[data-term], .outc[data-term] { text-decoration: none; }
+    th [data-term], th[data-term], .tier-h h3[data-term], .rf[data-term] { text-decoration: underline dotted; text-underline-offset: 3px; text-decoration-color: var(--faint); }
+    .gtip {
+      position: fixed; z-index: 80; pointer-events: none; width: max-content; max-width: min(340px, calc(100vw - 24px));
+      background: var(--card); color: var(--text); border-radius: 12px; padding: 10px 12px 9px;
+      box-shadow: 0 0 0 1px var(--line-2), 0 14px 36px rgba(0,0,0,.22); font-size: 12.5px; line-height: 1.45;
+      opacity: 0; transform: translateY(3px); transition: opacity .12s, transform .12s;
+    }
+    .gtip.on { opacity: 1; transform: none; }
+    .gtip .gt-h { display: flex; gap: 8px; align-items: center; margin-bottom: 5px; flex-wrap: wrap; }
+    .gtip .gt-g { font-size: 10.5px; text-transform: uppercase; letter-spacing: .07em; color: var(--faint); font-weight: 650; }
+    .gtip .gt-v { margin-top: 6px; font-size: 12px; color: var(--muted); }
+    .gtip .gt-v b { color: var(--text); }
+    .gtip .gt-f { margin-top: 7px; padding-top: 6px; border-top: 1px solid var(--line); font-size: 11px; color: var(--faint); }
+    .gtip kbd, .gloss kbd { font: 600 11.5px var(--mono); color: var(--text); padding: 0 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line-2); background: var(--card-2); }
+    .help-btn {
+      all: unset; cursor: pointer; width: 30px; height: 30px; border-radius: 9px; display: inline-grid; place-items: center;
+      background: var(--card); box-shadow: var(--shadow); font-weight: 650; font-size: 13px; color: var(--muted);
+    }
+    .help-btn:hover { color: var(--text); box-shadow: var(--shadow-up); }
+    .help-btn:focus-visible, .help-link:focus-visible, [data-term][tabindex]:focus-visible { outline: 2px solid var(--run); outline-offset: 2px; border-radius: 4px; }
+    .help-link { border: 0; background: none; padding: 0; cursor: pointer; font: inherit; font-size: 12px; color: var(--run); }
+    .help-link:hover { text-decoration: underline; }
+    .sh-head .head-btns { display: flex; gap: 6px; align-items: start; }
+    .modal.gloss { z-index: 65; }
+    .gloss .sheet { width: min(880px, 100%); }
+    .gloss .sh-body { grid-template-columns: 190px minmax(0, 1fr); }
+    @media (max-width: 760px) { .gloss .sh-body { grid-template-columns: 1fr; } .gloss .sh-left { display: none; } }
+    .gloss-nav { display: grid; gap: 2px; }
+    .gloss-nav button { all: unset; cursor: pointer; padding: 5px 8px; border-radius: 7px; font-size: 12.5px; color: var(--muted); }
+    .gloss-nav button:hover, .gloss-nav button:focus-visible { background: var(--col); color: var(--text); }
+    .gloss-search { width: 100%; box-sizing: border-box; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--card-2); color: var(--text); font-size: 12.5px; }
+    .gloss-grp { display: grid; gap: 8px; scroll-margin-top: 8px; }
+    .gloss-grp h3 { margin: 0; font-size: 13.5px; font-weight: 650; text-transform: none; letter-spacing: 0; color: var(--text); }
+    .gloss-grp .intro { margin: 0; font-size: 12.5px; color: var(--muted); }
+    .gloss-row { display: grid; grid-template-columns: 22px 150px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 7px 8px; border-radius: 9px; font-size: 12.5px; line-height: 1.5; scroll-margin-top: 8px; }
+    .gloss-row:nth-child(odd) { background: var(--card-2); }
+    .gloss-row .rk { font: 11px var(--mono); color: var(--faint); text-align: right; }
+    .gloss-row .tm { justify-self: start; }
+    .gloss-row .scale { display: block; margin-top: 2px; font-size: 11.5px; color: var(--muted); }
+    .gloss-row.hit { box-shadow: inset 0 0 0 1.5px var(--accent); }
+    .gl-code { font: 11.5px var(--mono); color: var(--text); white-space: nowrap; padding: 0 4px; border-radius: 4px; background: var(--col); }
+    @media (max-width: 560px) { .gloss-row { grid-template-columns: 22px minmax(0, 1fr); } .gloss-row .tx { grid-column: 2; } }
     .tip b { display: block; margin-bottom: 2px; }
     .tip .m { font-family: var(--mono); font-size: 11px; opacity: .7; }
     .tip ul { margin: 6px 0 0; padding-left: 14px; opacity: .85; }
@@ -542,6 +617,7 @@
       </div>
       <div class="hmeta">
         <button class="pill-btn hidden" id="usage-pill" type="button"></button>
+        <button class="help-btn" id="help-btn" type="button" aria-label="What the labels mean (press ?)" title="What the labels mean (?)">?</button>
         <div class="settings">
           <button class="gear" id="gear" type="button" aria-haspopup="true" aria-expanded="false" aria-label="View and theme settings"></button>
           <div class="menu" id="menu" role="menu"></div>
@@ -556,18 +632,14 @@
 
   <main id="main">
     <div class="alerts" id="alerts"></div>
+    <div class="decide-wrap hidden" id="decide-wrap">
+      <section class="panel hidden" id="sec-decide" aria-labelledby="decide-h"></section>
+      <section class="panel hidden" id="sec-changes"></section>
+    </div>
     <div id="view"></div>
-    <h2 class="results-h" id="results-h">Audit results</h2>
-    <section class="panel hidden" id="sec-dups"></section>
+    <h2 class="results-h" id="results-h">Details</h2>
     <section class="panel" id="sec-shortlist"></section>
-    <div class="twocol">
-      <section class="panel" id="sec-osv"></section>
-      <section class="panel" id="sec-ledger"></section>
-    </div>
-    <div class="twocol">
-      <section class="panel" id="sec-kept"></section>
-      <section class="panel" id="sec-guardrails"></section>
-    </div>
+    <details class="panel fold ref-fold hidden" id="sec-reference"></details>
   </main>
 
   <footer class="foot-bar" id="foot-bar"></footer>
@@ -577,6 +649,10 @@
   </div>
   <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" tabindex="-1"></div>
   <div class="tip" id="tip" aria-hidden="true"></div>
+  <div class="modal gloss" id="gloss">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="gloss-h" id="gloss-sheet"></div>
+  </div>
+  <div class="gtip" id="gtip" role="tooltip"></div>
 
   <script>
     (() => {
@@ -762,7 +838,7 @@
         zoom: "fit",
         collapsed: new Set(),
         repo: null,
-        shortlistFilters: { verdict: "", payoff: "", risk: "", search: "" },
+        shortlistFilters: { verdict: "", payoff: "", risk: "", search: "", ids: null, idsLabel: "" },
         openModal: null, // { kind: "candidate", candId } | { kind: "usage" } | { kind: "repo", repoId, repo }
         openModalSig: "",
         activeTab: "verifierMd",
@@ -827,7 +903,7 @@
         } else if (runId) {
           subItems.push(el("span", { class: "mono", text: runId }));
         }
-        if (meta.mode) subItems.push(el("span", { class: "badge " + (meta.mode === "draft-pr" ? "b-accent" : meta.mode === "dry-run" ? "b-teal" : "b-skip"), text: meta.mode }));
+        if (meta.mode) subItems.push(el("span", { class: "badge " + (meta.mode === "draft-pr" ? "b-accent" : meta.mode === "dry-run" ? "b-teal" : "b-skip"), text: meta.mode, ...focusTerm("mode", meta.mode) }));
         if (meta.fromAuditRunId) subItems.push(el("span", { class: "mono", text: `from-audit ${meta.fromAuditRunId}` }));
         if (d && d.view && d.view.agents) subItems.push(el("span", { text: d.view.agents }));
         if (sub._sig !== subSig) {
@@ -843,7 +919,7 @@
           if (model) {
             model.runSteps.forEach((r, i) => {
               if (i) rf.appendChild(el("i", { class: "rf-sep" }));
-              rf.appendChild(el("span", { class: "rf " + r.status }, icon(stepIcon(r.status)), r.label, r.status !== "pending" ? el("span", { class: "t", text: fmtDur(r.elapsed) }) : null));
+              rf.appendChild(el("span", { class: "rf " + r.status, ...focusTerm("step", r.id) }, icon(stepIcon(r.status)), r.label, r.status !== "pending" ? el("span", { class: "t", text: fmtDur(r.elapsed) }) : null));
             });
           }
         }
@@ -882,6 +958,7 @@
           add(c.shortlistTotal, "n-accent", "shortlisted");
           if (c.removableExclusivePackages) bits.push(el("span", null, el("span", { class: "n n-ok", text: `-${c.removableExclusivePackages}` }), " excl pkgs"));
           add(c.draftPrsOpened, "n-ok", "draft PR" + (c.draftPrsOpened === 1 ? "" : "s"));
+          add(c.ledgerPrsOpened, "n-ok", "ledger PR");
           add(c.dryRunVerified, "n-ok", "dry-run verified");
           add(c.inProgress, "n-run", "active");
           add(c.notPursued, "n-warn", "not pursued");
@@ -893,8 +970,9 @@
           const live = mc && model.active
             ? [mc.auditing ? `${mc.auditing} auditing` : "", mc.working ? `${mc.working} in Phase B` : "", mc.queued ? `${mc.queued} queued` : ""].filter(Boolean).join(", ")
             : "";
-          const big = live || `${c.reposAudited || 0}/${c.reposTotal || 0} repos audited` + (c.reposBusy ? ` (${c.reposBusy} busy)` : "");
-          put(sl, el("span", { class: "big", text: big }), bits);
+          const carried = meta.fromAuditRunId && !live;
+          const big = live || `${c.reposAudited || 0}/${c.reposTotal || 0} repos audited` + (carried ? " (carried over)" : "") + (c.reposBusy ? ` (${c.reposBusy} busy)` : "");
+          put(sl, el("span", { class: "big", text: big, title: carried ? `Audit results reused from run ${meta.fromAuditRunId}` : null }), bits);
         }
 
         const rc = $("repo-chips");
@@ -933,132 +1011,208 @@
         }
         put(alertsRoot, alertNodes);
 
-        // 2. Cross-Repo Duplicate Opportunities
-        const dupsRoot = $("sec-dups");
-        const dups = (d.crossRepoOpportunities || []).filter((g) => !state.repo || g.repos.includes(state.repo));
-        dupsRoot.classList.toggle("hidden", dups.length === 0);
-        if (dups.length > 0) {
-          put(dupsRoot,
-            el("div", { class: "sec-head" },
-              el("h2", { text: "Cross-Repo Duplicate Opportunities" }),
-              el("span", { class: "cnt", text: dups.length }),
-              el("span", { class: "sub", text: "Same dependency flagged across multiple repositories — click to filter shortlist" }),
-            ),
-            el("div", { class: "dup-grid" }, dups.map((g) => el("button", {
-              type: "button",
-              class: "dup-card",
-              onclick: () => {
-                state.shortlistFilters.search = g.packageName;
-                renderShortlist();
-                $("sec-shortlist").scrollIntoView({ behavior: "smooth", block: "start" });
-              },
-            },
-              el("div", { class: "top" },
-                el("span", { class: "pkg", text: g.packageName }),
-                el("span", { class: "badge b-accent", text: `${g.repos.length} repos` }),
-                g.totalExclusivePackages ? el("span", { class: "badge b-ok", text: `-${g.totalExclusivePackages} excl` }) : null,
-                g.totalRuntimeClosureDelta !== undefined ? el("span", { class: "badge " + (g.totalRuntimeClosureDelta > 0 ? "b-warn" : g.totalRuntimeClosureDelta < 0 ? "b-ok" : "b-skip"), text: `${g.totalRuntimeClosureDelta > 0 ? "+" : ""}${g.totalRuntimeClosureDelta} runtime` }) : null,
-              ),
-              el("div", { class: "repos", text: `${g.ecosystem} · ${g.verdicts.join(" / ")} · ${g.repos.join(", ")}` }),
-            ))),
-          );
-        }
+        // 2. Decide (open candidates by tier) and what changed since the last audit.
+        renderDecide();
+        renderChanges();
+        // A finished audit-only run is all about the decision, so it leads; during a
+        // run, or once Phase B has results, the live view comes first.
+        const wrap = $("decide-wrap");
+        wrap.classList.toggle("hidden", $("sec-decide").classList.contains("hidden") && $("sec-changes").classList.contains("hidden"));
+        const decideFirst = !d.active && d.meta && d.meta.mode === "audit-only";
+        const anchor = decideFirst ? $("view") : $("results-h");
+        if (wrap.nextElementSibling !== anchor) anchor.parentNode.insertBefore(wrap, anchor);
 
-        // 3. Recommended Shortlist
+        // 3. All shortlisted candidates
         renderShortlist();
 
-        // 4. Out of Scope: OSV Upgrades
-        const osvRoot = $("sec-osv");
-        const osvItems = (d.osvUpgrades || []).filter((x) => repoFilter(x.repo));
-        put(osvRoot,
-          el("div", { class: "sec-head" },
-            el("h2", { text: "Out of Scope: Upgrades (OSV Handoffs)" }),
-            el("span", { class: "cnt", text: osvItems.length }),
-          ),
-          osvItems.length === 0
-            ? el("div", { class: "empty-box", text: "No OSV upgrade handoffs reported." })
-            : el("div", { class: "item-list" }, osvItems.map((o) => el("div", { class: "item-row" },
-                el("div", { class: "top" },
-                  el("b", { text: o.version ? `${o.packageName}@${o.version}` : o.packageName }),
-                  el("span", { class: "badge b-skip", text: o.repo }),
-                  o.fixedVersion ? el("span", { class: "badge b-ok", text: `fix >= ${o.fixedVersion}` }) : null,
-                  ...(o.advisories || []).map((id) => el("span", { class: "badge b-warn", text: id })),
-                ),
-                el("div", { class: "note", text: [o.summary, o.handoffTo ? `Handoff: ${o.handoffTo}` : ""].filter(Boolean).join(" · ") }),
-              ))),
-        );
-
-        // 5. Ledger Re-checks & Previously Decided
-        const ledRoot = $("sec-ledger");
-        const ledItems = (d.ledgerRechecks || []).filter((x) => repoFilter(x.repo));
-        const prevItems = (d.previouslyDecided || []).filter((x) => repoFilter(x.repo));
-        put(ledRoot,
-          el("div", { class: "sec-head" },
-            el("h2", { text: "Ledger Re-checks & Prior Decisions" }),
-            el("span", { class: "cnt", text: ledItems.length + prevItems.length }),
-          ),
-          ledItems.length === 0 && prevItems.length === 0
-            ? el("div", { class: "empty-box", text: "No ledger re-check hits or prior decisions." })
-            : el("div", { class: "item-list" },
-                ledItems.map((l) => el("div", { class: "item-row" },
-                  el("div", { class: "top" },
-                    el("b", { text: l.sourceVersion ? `${l.packageName}@${l.sourceVersion}` : l.packageName }),
-                    el("span", { class: "badge b-skip", text: l.repo }),
-                    l.verdict ? el("span", { class: "badge " + verdictTone(l.verdict), text: l.verdict }) : null,
-                    ...(l.advisories || []).map((id) => el("span", { class: "badge b-fail", text: id })),
-                  ),
-                  el("div", { class: "note", text: l.note }),
-                )),
-                prevItems.map((p) => el("div", { class: "item-row" },
-                  el("div", { class: "top" },
-                    el("b", { text: p.packageName }),
-                    el("span", { class: "badge b-skip", text: p.repo }),
-                    el("span", { class: "badge b-skip", text: `${p.verdict}${p.decidedAt ? ` (${p.decidedAt})` : ""}` }),
-                  ),
-                  el("div", { class: "note", text: p.note || (p.revisitTriggered ? "Revisit trigger met." : "Revisit trigger not met.") }),
-                )),
-              ),
-        );
-
-        // 6. Kept Dependencies (collapsed) & Suggested Guardrails
-        const keptRoot = $("sec-kept");
-        const keptItems = (d.keptDeps || []).filter((x) => repoFilter(x.repo));
-        put(keptRoot,
-          el("details", { class: "fold" },
-            el("summary", { text: `Kept Dependencies (${keptItems.length})` }),
-            keptItems.length === 0
-              ? el("div", { class: "empty-box", text: "No explicit kept dependencies recorded in state." })
-              : el("div", { class: "item-list" }, keptItems.map((k) => el("div", { class: "item-row" },
-                  el("div", { class: "top" },
-                    el("b", { text: k.packageName }),
-                    el("span", { class: "badge b-skip", text: k.repo }),
-                    el("span", { class: "badge " + (k.verdict === "keep-core" ? "b-accent" : "b-skip"), text: k.verdict }),
-                  ),
-                  el("div", { class: "note", text: k.reason }),
-                ))),
-          ),
-        );
-
-        const guardRoot = $("sec-guardrails");
-        const guardItems = (d.suggestedGuardrails || []).filter((x) => repoFilter(x.repo));
-        put(guardRoot,
-          el("div", { class: "sec-head" },
-            el("h2", { text: "Suggested Guardrails (Not Applied)" }),
-            el("span", { class: "cnt", text: guardItems.length }),
-          ),
-          guardItems.length === 0
-            ? el("div", { class: "empty-box", text: "No guardrails suggested." })
-            : el("div", { class: "item-list" }, guardItems.map((g) => el("div", { class: "item-row" },
-                el("div", { class: "top" }, el("span", { class: "badge b-skip", text: g.repo })),
-                el("div", { class: "note", text: g.guardrail }),
-              ))),
-        );
+        // 4. Reference: OSV handoffs, ledger, prior decisions, kept deps, guardrails.
+        renderReference(repoFilter);
 
         // Footer
         const foot = $("foot-bar");
         put(foot,
           el("span", { text: d.view && d.view.skillBuild ? `prune-dependencies · ${d.view.skillBuild}` : "prune-dependencies" }),
           el("span", { text: state.isStatic && STATIC_DATA ? `Generated ${fmtTimeShort(STATIC_DATA.generatedAt)} · Offline report (draft PRs only, never auto-merges)` : "Draft PRs only · never auto-merges" }),
+        );
+      }
+
+      const fmtDelta = (n) => (n > 0 ? `+${n}` : String(n));
+      const shortRepo = (r) => String(r).split("/")[1] || r;
+      function fmtNumbers(nums) {
+        const sorted = nums.slice().sort((a, b) => a - b);
+        const parts = [];
+        for (let i = 0; i < sorted.length; i += 1) {
+          let j = i;
+          while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j += 1;
+          parts.push(j > i ? `#${sorted[i]}–${sorted[j]}` : `#${sorted[i]}`);
+          i = j;
+        }
+        return parts.join(", ");
+      }
+      function focusShortlist(g) {
+        state.shortlistFilters = { verdict: "", payoff: "", risk: "", search: "", ids: g.candIds, idsLabel: g.label };
+        renderShortlist();
+        $("sec-shortlist").scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+
+      function renderDecide() {
+        const d = state.detail;
+        const dv = d.decide;
+        const root = $("sec-decide");
+        const tiers = dv ? dv.tiers.map((t) => ({ ...t, groups: t.groups.filter((g) => !state.repo || g.repos.includes(state.repo)) })) : [];
+        const total = tiers.reduce((a, t) => a + t.groups.length, 0);
+        root.classList.toggle("hidden", total === 0);
+        if (!total) {
+          put(root);
+          return;
+        }
+        let resume = null;
+        if (dv.resumeRunId && d.active) {
+          resume = el("div", { class: "resume" }, "When the run finishes, resume with ", el("code", { text: `--from-audit ${dv.resumeRunId}` }), " to pursue any of these.");
+        } else if (dv.resumeRunId) {
+          const cmd = `/prune-dependencies --from-audit ${dv.resumeRunId} --dry-run`;
+          const copy = el("button", { type: "button", class: "chip", text: "Copy", onclick: () => {
+            try {
+              navigator.clipboard.writeText(cmd).then(() => { copy.textContent = "Copied"; }, () => {});
+            } catch {
+              // Clipboard unavailable (file:// in some browsers): the command is selectable.
+            }
+          } });
+          resume = el("div", { class: "resume" }, el("span", { text: "To pursue any of these, resume from this audit:" }), el("code", { text: cmd }), copy,
+            el("span", { text: "then pick them by number at the gate. Use --mode draft-pr instead of --dry-run to open draft PRs." }));
+        }
+        const rubric = (g) => [["payoff", true], ["effort", false], ["risk", false], ["confidence", true]].map(([k, up]) =>
+          el("span", term("rating", k, g[k]), k === "confidence" ? "conf. " : k + " ", el("b", { class: "rubric " + rubricClass(g[k], up), text: g[k] })));
+        const card = (g) => el("button", {
+          type: "button",
+          class: "dec-card",
+          title: g.packages.length > 1 ? g.packageName : "Show in the shortlist",
+          onclick: () => focusShortlist(g),
+        },
+          el("div", { class: "top" },
+            el("span", { class: "num", text: fmtNumbers(g.numbers) }),
+            el("span", { class: "pkg", text: g.label }),
+            el("span", { class: "badge " + verdictTone(g.verdict), text: g.verdict, ...term("verdict", g.verdict) }),
+            g.change ? el("span", { class: "badge " + (g.change === "new" ? "b-accent" : "b-skip"), text: g.change === "new" ? "new" : g.newIn ? `still open · new in ${g.newIn.map(shortRepo).join(", ")}` : "still open", ...term("change", g.change) }) : null,
+            g.previousVerdict ? el("span", { class: "badge b-skip", text: `was ${g.previousVerdict}`, ...term("change", "was") }) : null),
+          el("div", { class: "repos", text: (g.repos.length > 1 ? `${g.repos.length} repos: ` : "") + g.repos.map(shortRepo).join(", "), title: g.repos.join(", ") }),
+          g.summary ? el("div", { class: "why", text: g.summary }) : null,
+          el("div", { class: "facts" },
+            g.runtimeClosureDelta !== undefined ? el("span", { class: "metric", ...term("metric", "runtime") }, "Runtime Δ ", el("b", { text: fmtDelta(g.runtimeClosureDelta) })) : null,
+            g.exclusivePackages ? el("span", { class: "metric", ...term("metric", "excl") }, "Excl ", el("b", { text: `-${g.exclusivePackages}` })) : null,
+            rubric(g)),
+        );
+        put(root,
+          el("div", { class: "sec-head" },
+            el("h2", { id: "decide-h", text: "Decide" }),
+            el("span", { class: "cnt", text: total }),
+            helpLink("tier", "What do the tiers mean?"),
+            el("span", { class: "sub", text: "One card per package and verdict across repos" + (dv.picked ? ` · ${dv.picked} already taken into Phase B` : "") }),
+          ),
+          resume,
+          tiers.filter((t) => t.groups.length).map((t) => el("div", { class: "tier " + t.id },
+            el("div", { class: "tier-h" }, el("h3", { text: `${t.label} (${t.groups.length})`, ...focusTerm("tier", t.id) }), el("span", { class: "hint", text: t.hint })),
+            el("div", { class: "dec-grid" }, t.groups.map(card)))),
+        );
+      }
+
+      function renderChanges() {
+        const d = state.detail;
+        const c = d.decide && d.decide.comparison;
+        const root = $("sec-changes");
+        root.classList.toggle("hidden", !c);
+        if (!c) {
+          put(root);
+          return;
+        }
+        const resolved = c.resolved.filter((r) => !state.repo || r.repo === state.repo);
+        // With a repo chip selected, count only that repo's items.
+        const repoOf = new Map((d.shortlist || []).map((item) => [item.candId, item.repo]));
+        const tagged = Object.entries(c.tags || {}).filter(([candId]) => !state.repo || repoOf.get(candId) === state.repo);
+        const newCount = tagged.filter(([, t]) => t === "new").length;
+        const openCount = tagged.filter(([, t]) => t === "still-open").length;
+        const audits = c.previousAudits || [];
+        const label = (a) => `${a.runId}${a.startedAt ? ` (${String(a.startedAt).slice(0, 10)})` : ""}`;
+        const against = audits.length === 1
+          ? `Compared with ${label(audits[0])} for ${c.comparedRepos.length} repo${c.comparedRepos.length === 1 ? "" : "s"}`
+          : `Compared each repo with its previous audit: ${audits.map((a) => `${label(a)} for ${a.repos.map(shortRepo).join(", ")}`).join("; ")}`;
+        put(root,
+          el("div", { class: "sec-head" },
+            el("h2", { text: "Since the last audit" }),
+            helpLink("change"),
+            el("span", { class: "sub", text: against }),
+          ),
+          el("div", { class: "chg-line" },
+            el("span", { class: "badge b-accent", text: `${newCount} new`, ...focusTerm("change", "new") }),
+            el("span", { class: "badge b-skip", text: `${openCount} still open`, ...focusTerm("change", "still-open") }),
+            el("span", { class: "badge b-ok", text: `${resolved.length} resolved`, ...focusTerm("change", "resolved") }),
+            c.firstAuditRepos.length ? el("span", { text: `First audit for ${c.firstAuditRepos.map(shortRepo).join(", ")}.` }) : null,
+          ),
+          resolved.length
+            ? el("div", { class: "item-list" }, resolved.map((r) => el("div", { class: "item-row" },
+                el("div", { class: "top" },
+                  el("b", { text: r.label || r.packageName, title: r.packageName }),
+                  el("span", { class: "badge b-skip", text: r.repo }),
+                  el("span", { class: "badge " + verdictTone(r.verdict), text: `was ${r.verdict}`, ...term("verdict", r.verdict) }),
+                ),
+                el("div", { class: "note", text: r.outcome }),
+              )))
+            : null,
+        );
+      }
+
+      function renderReference(repoFilter) {
+        const d = state.detail;
+        const root = $("sec-reference");
+        const osvItems = (d.osvUpgrades || []).filter((x) => repoFilter(x.repo));
+        const ledItems = (d.ledgerRechecks || []).filter((x) => repoFilter(x.repo));
+        const prevItems = (d.previouslyDecided || []).filter((x) => repoFilter(x.repo));
+        const keptItems = (d.keptDeps || []).filter((x) => repoFilter(x.repo));
+        const guardItems = (d.suggestedGuardrails || []).filter((x) => repoFilter(x.repo));
+        const bits = [
+          [osvItems.length, "OSV upgrade"], [ledItems.length, "ledger re-check"], [prevItems.length, "prior decision"],
+          [keptItems.length, "kept"], [guardItems.length, "guardrail"],
+        ].filter(([n]) => n).map(([n, label]) => `${n} ${label}${n === 1 || label === "kept" ? "" : "s"}`);
+        root.classList.toggle("hidden", bits.length === 0);
+        if (!bits.length) {
+          put(root);
+          return;
+        }
+        const block = (title, rows) => (rows.length ? el("section", null, el("h3", { text: title }), el("div", { class: "item-list" }, rows)) : null);
+        const row = (top, note) => el("div", { class: "item-row" }, el("div", { class: "top" }, top), note ? el("div", { class: "note", text: note }) : null);
+        put(root,
+          el("summary", null, "Reference", el("span", { class: "sub", text: bits.join(" · ") })),
+          el("div", { class: "ref-grid" },
+            block("Out of scope: upgrades (hand off to Renovate)", osvItems.map((o) => row([
+              el("b", { text: o.version ? `${o.packageName}@${o.version}` : o.packageName }),
+              el("span", { class: "badge b-skip", text: o.repo }),
+              o.fixedVersion ? el("span", { class: "badge b-ok", text: `fix >= ${o.fixedVersion}` }) : null,
+              ...(o.advisories || []).map((id) => el("span", { class: "badge b-warn", text: id })),
+            ], [o.summary, o.handoffTo ? `Handoff: ${o.handoffTo}` : ""].filter(Boolean).join(" · ")))),
+            block("Ledger re-checks & prior decisions", [
+              ...ledItems.map((l) => row([
+                el("b", { text: l.sourceVersion ? `${l.packageName}@${l.sourceVersion}` : l.packageName }),
+                el("span", { class: "badge b-skip", text: l.repo }),
+                l.verdict ? el("span", { class: "badge " + verdictTone(l.verdict), text: l.verdict, ...term("verdict", l.verdict) }) : null,
+                ...(l.advisories || []).map((id) => el("span", { class: "badge b-fail", text: id })),
+              ], l.note)),
+              ...prevItems.map((pd) => row([
+                el("b", { text: pd.packageName }),
+                el("span", { class: "badge b-skip", text: pd.repo }),
+                el("span", { class: "badge b-skip", text: `${pd.verdict}${pd.decidedAt ? ` (${pd.decidedAt})` : ""}` }),
+              ], pd.note || (pd.revisitTriggered ? "Revisit trigger met." : "Revisit trigger not met."))),
+            ]),
+            keptItems.length ? el("section", { class: "wide" }, el("h3", { text: `Kept (${keptItems.length})` }),
+              el("div", { class: "item-list" }, Array.from(new Set(keptItems.map((k) => k.repo))).map((repo) => {
+                const ks = keptItems.filter((k) => k.repo === repo);
+                return el("div", { class: "item-row" },
+                  el("div", { class: "top" }, el("b", { text: `${repo} (${ks.length})` })),
+                  el("dl", { class: "kept-list" }, ks.map((k) => el("div", null,
+                    el("dt", null, el("span", { class: "badge " + (k.verdict === "keep-core" ? "b-accent" : "b-skip"), text: k.packageName, ...term("verdict", k.verdict) })),
+                    el("dd", { text: k.reason || "—" })))));
+              }))) : null,
+            block("Suggested guardrails (not applied)", guardItems.map((g) => row([el("span", { class: "badge b-skip", text: g.repo })], g.guardrail))),
+          ),
         );
       }
 
@@ -1078,6 +1232,7 @@
         const selEnd = hadFocus ? existingSearch.selectionEnd : null;
 
         const filteredCount = all.filter((item) => {
+          if (f.ids && !f.ids.includes(item.candId)) return false;
           if (f.verdict && item.verdict !== f.verdict) return false;
           if (f.payoff && item.payoff !== f.payoff) return false;
           if (f.risk && item.risk !== f.risk) return false;
@@ -1119,17 +1274,19 @@
 
         put(root,
           el("div", { class: "sec-head" },
-            el("h2", { text: "Recommended Shortlist" }),
+            el("h2", { text: "All shortlisted candidates" }),
             el("span", { class: "cnt", text: `${filteredCount}/${all.length}` }),
-            el("span", { class: "sub", text: "Sorted by payoff vs effort + risk" }),
+            helpLink("verdict", "What do the columns mean?"),
+            el("span", { class: "sub", text: "Numbered as the selection gate numbers them · sorted by payoff vs effort + risk" }),
           ),
           el("div", { class: "controls" },
             searchInput,
             makeSelect("Verdict", "verdict", verdicts),
             makeSelect("Payoff", "payoff", ["high", "medium", "low"]),
             makeSelect("Risk", "risk", ["low", "medium", "high"]),
-            (f.verdict || f.payoff || f.risk || f.search)
-              ? el("button", { type: "button", class: "chip", text: "Reset filters", onclick: () => { state.shortlistFilters = { verdict: "", payoff: "", risk: "", search: "" }; renderShortlist(); } })
+            f.ids ? el("span", { class: "badge b-accent", text: `Showing ${f.idsLabel}` }) : null,
+            (f.verdict || f.payoff || f.risk || f.search || f.ids)
+              ? el("button", { type: "button", class: "chip", text: "Reset filters", onclick: () => { state.shortlistFilters = { verdict: "", payoff: "", risk: "", search: "", ids: null, idsLabel: "" }; renderShortlist(); } })
               : null,
           ),
           filteredRoot,
@@ -1143,6 +1300,7 @@
       function renderShortlistTable(container, all, candSet) {
         const f = state.shortlistFilters;
         const rows = all.filter((item) => {
+          if (f.ids && !f.ids.includes(item.candId)) return false;
           if (f.verdict && item.verdict !== f.verdict) return false;
           if (f.payoff && item.payoff !== f.payoff) return false;
           if (f.risk && item.risk !== f.risk) return false;
@@ -1159,27 +1317,31 @@
           return;
         }
 
+        const d = state.detail;
+        const numberOf = new Map((d.shortlist || []).map((item) => [item.candId, item.number]));
         const tbody = el("tbody", null, rows.map((item) => {
           const clickable = candSet.has(item.candId);
+          const label = candLabel({ packageName: item.packageName, slug: item.slug });
           return el("tr", {
             class: clickable ? "clickable" : "",
             onclick: clickable ? () => openCandidateModal(item.candId) : undefined,
           },
+            el("td", { class: "mono", style: { color: "var(--muted)" }, text: numberOf.get(item.candId) || "—", title: numberOf.get(item.candId) ? null : "Its audit did not finish, so --from-audit does not load it" }),
             el("td", null,
-              el("b", { text: item.packageName }),
+              el("b", { text: label, title: label !== item.packageName ? item.packageName : undefined }),
               " ",
               el("span", { class: "mono", style: { color: "var(--muted)" }, text: item.ecosystem }),
               item.crossRepoCount > 1 ? [" ", el("span", { class: "badge b-accent", text: `×${item.crossRepoCount} repos` })] : null,
             ),
             el("td", { class: "mono", text: item.repo }),
-            el("td", { text: item.role }),
-            el("td", null, el("span", { class: "badge " + verdictTone(item.verdict), text: item.verdict })),
-            el("td", null, el("span", { class: "rubric " + rubricClass(item.payoff, true), text: item.payoff })),
-            el("td", null, el("span", { class: "rubric " + rubricClass(item.effort, false), text: item.effort })),
-            el("td", null, el("span", { class: "rubric " + rubricClass(item.risk, false), text: item.risk })),
+            el("td", null, el("span", { text: item.role, ...term("role", item.role) })),
+            el("td", null, el("span", { class: "badge " + verdictTone(item.verdict), text: item.verdict, ...term("verdict", item.verdict) })),
+            el("td", null, el("span", { class: "rubric " + rubricClass(item.payoff, true), text: item.payoff, ...term("rating", "payoff", item.payoff) })),
+            el("td", null, el("span", { class: "rubric " + rubricClass(item.effort, false), text: item.effort, ...term("rating", "effort", item.effort) })),
+            el("td", null, el("span", { class: "rubric " + rubricClass(item.risk, false), text: item.risk, ...term("rating", "risk", item.risk) })),
             el("td", { class: "mono", text: item.exclusivePackages !== undefined ? `-${item.exclusivePackages}` : "—" }),
             el("td", { class: "mono", text: item.runtimeClosureDelta !== undefined ? (item.runtimeClosureDelta > 0 ? `+${item.runtimeClosureDelta}` : String(item.runtimeClosureDelta)) : "—" }),
-            el("td", null, item.candidatePhase ? el("span", { class: "badge " + phaseTone(item.candidatePhase), text: item.candidatePhase }) : el("span", { style: { color: "var(--faint)" }, text: "shortlisted" })),
+            el("td", null, item.candidatePhase ? el("span", { class: "badge " + phaseTone(item.candidatePhase), text: item.candidatePhase, ...term("status", item.candidatePhase) }) : el("span", { style: { color: "var(--faint)" }, text: "shortlisted", ...term("status", "shortlisted") })),
             el("td", { text: item.reason }),
           );
         }));
@@ -1187,7 +1349,12 @@
         put(container,
           el("table", { class: "tbl" },
             el("thead", null, el("tr", null,
-              ["Package", "Repo", "Role", "Verdict", "Payoff", "Effort", "Risk", "Excl", "Runtime Δ", "Status", "Why"].map((h) => el("th", { text: h })),
+              ["#", "Package", "Repo", "Role", "Verdict", "Payoff", "Effort", "Risk", "Excl", "Runtime Δ", "Status", "Why"].map((h) => {
+                const key = { Role: ["role", "runtime"], Payoff: ["rating", "payoff"], Effort: ["rating", "effort"], Risk: ["rating", "risk"], Excl: ["metric", "excl"], "Runtime Δ": ["metric", "runtime"] }[h];
+                if (key) return el("th", null, el("span", { text: h, ...focusTerm(key[0], key[1]) }));
+                if (h === "Verdict" || h === "Status") return el("th", null, el("button", { type: "button", class: "help-link", style: { color: "inherit", fontSize: "inherit", textTransform: "inherit", letterSpacing: "inherit", textDecoration: "underline dotted" }, text: h, title: "Open the glossary", onclick: () => openGlossary(h === "Verdict" ? "verdict" : "status") }));
+                return el("th", { text: h });
+              }),
             )),
             tbody,
           ),
@@ -1201,8 +1368,8 @@
         { id: "prepare", phase: "auditing", label: "Prepare", color: "var(--s-a-prepare)" },
         { id: "inventory", phase: "inventorying", label: "Inventory", color: "var(--s-a-inventory)" },
         { id: "triage", phase: "triaging", label: "Triage", color: "var(--s-a-triage)" },
-        { id: "research", phase: "researching", label: "Research", color: "var(--s-a-research)" },
         { id: "osv", phase: "scanning", label: "OSV scan", color: "var(--s-a-osv)" },
+        { id: "research", phase: "researching", label: "Research", color: "var(--s-a-research)" },
       ];
       const CAND_STEPS = [
         { id: "prepare", phase: "preparing", label: "Prepare", color: "var(--s-c-prepare)" },
@@ -1241,6 +1408,21 @@
         },
       };
       const NEED_RANK = { failed: 0, unverified: 1, unfinished: 2, "draft-pr-opened": 3 };
+      // The wrap-up PR that records ledger decisions is a candidate named `ledger-<date>`.
+      const LEDGER_SLUG = /^ledger-\d{4}-?\d{2}(?:-?\d{2})?$/;
+      const isLedger = (s) => LEDGER_SLUG.test((s && s.slug) || "");
+      /** Display name; a group candidate lists its packages in `packageName`, so name it by slug and count. */
+      function candLabel(s) {
+        if (isLedger(s)) return "Decision ledger";
+        const name = String(s.packageName || s.slug || "").trim();
+        const split = (list) => list.split(",").map((x) => x.trim()).filter(Boolean);
+        const m = name.match(/^([^(]*?)\s*\((.*)\)\s*$/);
+        if (m && m[1] && m[2].includes(",")) return `${m[1]} (${split(m[2]).length} packages)`;
+        const pkgs = split(name);
+        if (pkgs.length <= 1) return name;
+        const fromSlug = String(s.slug || "").replace(/[-_]+/g, " ").trim();
+        return `${fromSlug && fromSlug.length <= 40 ? fromSlug : pkgs[0]} (${pkgs.length} packages)`;
+      }
       const stepIcon = (st) => ({ done: "done", running: "running", pending: "pending", skipped: "skipped", notrun: "notrun", failed: "failed", held: "held", waiting: "waiting", stalled: "stalled" })[st] || "pending";
       const itemIcon = (p) => (!p.finished ? (p.started ? "running" : "queued") : { ok: "done", ready: "waiting", held: "held", fail: "failed", skip: p.outcome === "unfinished" ? "stalled" : "skipped" }[p.outcomeMeta.tone]);
       const itemTone = (p) => (!p.finished ? (p.started ? "run" : "queued") : p.outcomeMeta.tone);
@@ -1346,7 +1528,9 @@
           else if (outcome === "audited") d.steps[0] = { ...d.steps[0], label: "Audit", status: "done" };
         }
         if (Number.isFinite(queuedSince)) d.firstSeen = Math.min(d.firstSeen, queuedSince);
-        const outcomeMeta = outcome ? OUTCOMES[kind][outcome] : null;
+        const ledger = kind === "cand" && isLedger(s);
+        let outcomeMeta = outcome ? OUTCOMES[kind][outcome] : null;
+        if (ledger && outcome === "draft-pr-opened") outcomeMeta = { ...outcomeMeta, label: "Ledger PR opened", short: "Ledger PR", cta: "Review the ledger PR →" };
         const current = outcome ? null : d.steps.find((st) => st.status === "running") || null;
         const fresh = d.messages.filter((m) => m.t >= d.phaseSince);
         const latestMsg = fresh.length ? fresh[fresh.length - 1].text : null;
@@ -1361,7 +1545,8 @@
           else if (!started) message = "Waiting to be audited";
           else message = latestMsg || (current ? `${current.label}…` : "Auditing…");
         } else {
-          if (outcome === "draft-pr-opened") message = s.metricDelta || s.message || latestMsg || outcomeMeta.label;
+          if (ledger && outcome === "draft-pr-opened") message = s.message || "Records the researched keep and not-pursued decisions";
+          else if (outcome === "draft-pr-opened") message = s.metricDelta || s.message || latestMsg || outcomeMeta.label;
           else if (outcome) message = s.reason || s.message || latestMsg || outcomeMeta.label;
           else if (!started) message = s.message || "Queued";
           else message = s.message || latestMsg || (current ? `${current.label}…` : "Working…");
@@ -1369,8 +1554,9 @@
         const elapsed = started ? Math.max(0, d.endT - d.startT) : 0;
         return {
           id, kind, fam, entry, state: s, repo: s.repo, phase: s.phase,
-          name: kind === "audit" ? s.repo : s.packageName || s.slug,
-          sub: kind === "audit" ? (s.stacks || []).join(", ") : s.verdict || "",
+          name: kind === "audit" ? s.repo : candLabel(s),
+          fullName: kind === "audit" ? s.repo : s.packageName || s.slug,
+          sub: kind === "audit" ? (s.stacks || []).join(", ") : ledger ? "ledger" : s.verdict || "",
           outcome, outcomeMeta, finished: outcome !== null, started,
           running: !outcome && d.hasWork, startT: d.startT, endT: d.endT, elapsed,
           firstSeen: d.firstSeen, currentStep: current, steps: d.steps, messages: d.messages, message, progress,
@@ -1430,11 +1616,19 @@
           const stop = end !== null ? end : ctx.t;
           runSteps.push({ id, label, status, start, end: stop, elapsed: start === null ? 0 : Math.max(0, stop - start) });
         };
+        // The gate: the wait while the user picks candidates. A --from-audit run starts
+        // there (the audit is reused), right after discovery.
+        let gate = null;
+        const gateStart = audits.length ? aSpan.end : fromAudit && Number.isFinite(discoveredT) ? discoveredT : null;
+        if (meta.mode !== "audit-only" && gateStart !== null) {
+          if (cSpan.start !== null && cSpan.start > gateStart) gate = { start: gateStart, end: cSpan.start, open: false };
+          else if (cSpan.start === null && active) gate = { start: gateStart, end: ctx.t, open: true };
+        }
         if (audits.length) rs("audit", `Audit ${aSpan.done}/${aSpan.total}`, aSpan.start, aSpan.end);
+        if (gate) rs("pick", "Pick", gate.start, gate.open ? null : gate.end);
         if (meta.mode !== "audit-only" && (cands.length || active)) rs("execute", cands.length ? `Execute ${cSpan.done}/${cSpan.total}` : "Execute", cSpan.start, cSpan.end);
         const lastEnd = Math.max(aSpan.end ?? 0, cSpan.end ?? 0);
         rs("report", "Report", active ? null : lastEnd || ctx.t, active ? null : ctx.t);
-        const gate = aSpan.end !== null && cSpan.start !== null && cSpan.start > aSpan.end ? { start: aSpan.end, end: cSpan.start } : null;
 
         const counts = { auditing: 0, working: 0, queued: 0, needs: 0, done: 0 };
         for (const p of items) {
@@ -1461,13 +1655,28 @@
           VIEW_DEFS.map((v) => {
             const thumb = el("span", { class: "thumb" });
             thumb.appendChild(svgFrom(VIEW_THUMBS[v.id], "0 0 22 16"));
-            return el("button", { class: "opt" + (state.view === v.id ? " on" : ""), type: "button", role: "menuitemradio", "aria-checked": String(state.view === v.id), onclick: () => { setView(v.id); renderMenu(); } },
+            return el("button", { class: "opt" + (state.view === v.id ? " on" : ""), type: "button", role: "menuitemradio", "aria-checked": String(state.view === v.id), onclick: () => { setView(v.id); renderMenu(); focusMenuItem(".opt.on"); } },
               thumb, el("div", null, el("b", { text: v.label }), el("span", { text: v.sub })), icon("done", "check"));
           }),
           el("hr"), el("h4", { text: "Theme" }),
           el("div", { class: "seg3", role: "radiogroup", "aria-label": "Theme" }, THEME_DEFS.map(([id, label]) =>
-            el("button", { type: "button", role: "radio", "aria-checked": String(state.theme === id), class: state.theme === id ? "on" : "", onclick: () => { state.theme = id; store.set("prune-monitor.theme", id); applyTheme(); renderMenu(); } }, icon(id), label))));
+            el("button", { type: "button", role: "radio", "aria-checked": String(state.theme === id), class: state.theme === id ? "on" : "", onclick: () => { state.theme = id; store.set("prune-monitor.theme", id); applyTheme(); renderMenu(); focusMenuItem('.seg3 [aria-checked="true"]'); } }, icon(id), label))));
       }
+      function focusMenuItem(selector) {
+        const target = $("menu").querySelector(selector);
+        if (target) target.focus();
+      }
+      // Arrow keys, Home and End move between the menu's options.
+      $("menu").addEventListener("keydown", (e) => {
+        if (!["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)) return;
+        const items = Array.from($("menu").querySelectorAll("button"));
+        if (!items.length) return;
+        e.preventDefault();
+        const i = items.indexOf(document.activeElement);
+        const step = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
+        const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : i < 0 ? 0 : (i + step + items.length) % items.length;
+        items[next].focus();
+      });
       function toggleMenu(open) {
         const m = $("menu");
         const isOpen = open !== undefined ? open : !m.classList.contains("open");
@@ -1544,12 +1753,12 @@
         const cta = p.outcomeMeta.cta || "Open →";
         const where = p.outcome === "unfinished" ? `Stopped at ${p.phase}` : p.message;
         return el("button", { type: "button", class: "card need " + tone, onclick: () => openItem(p) },
-          el("div", { class: "l1" }, el("span", { class: "dep", text: p.name, title: p.name }), el("span", { class: "ver", text: p.sub })),
-          el("div", { class: "l2" }, p.kind === "audit" ? kindTag(p) : el("span", { class: "repo", text: p.repo }), el("span", { class: "outc oc-" + tone, text: p.outcomeMeta.short })),
+          el("div", { class: "l1" }, el("span", { class: "dep", text: p.name, title: p.fullName || p.name }), el("span", { class: "ver", text: p.sub })),
+          el("div", { class: "l2" }, p.kind === "audit" ? kindTag(p) : el("span", { class: "repo", text: p.repo }), el("span", { class: "outc oc-" + tone, text: p.outcomeMeta.short, ...outcomeTerm(p) })),
           el("div", { class: "why", text: where }),
           el("span", { class: "cta", text: cta }));
       }
-      const legendFor = (fam) => fam.steps.map((st) => el("span", null, el("i", { style: { background: st.color } }), st.label));
+      const legendFor = (fam) => fam.steps.map((st) => el("span", focusTerm("step", STEP_TERM[st.id]), el("i", { style: { background: st.color } }), st.label));
       const famsPresent = () => [FAMILY.audit, FAMILY.cand].filter((f) => model.items.some((p) => p.kind === f.kind));
 
       // ===== Board =====
@@ -1578,7 +1787,7 @@
           if (mode === "mini") {
             c.className = "card mini";
             c.title = `${p.kind === "audit" ? "Audit · " : p.repo + " · "}${p.outcomeMeta.label}`;
-            put(c, icon(itemIcon(p)), el("span", { class: "dep", text: p.name }), el("span", { class: "outc oc-" + itemTone(p), text: p.outcomeMeta.tone === "skip" || !p.elapsed ? p.outcomeMeta.short : fmtDur(p.elapsed) }));
+            put(c, icon(itemIcon(p)), el("span", { class: "dep", text: p.name }), el("span", { class: "outc oc-" + itemTone(p), text: p.outcomeMeta.tone === "skip" || !p.elapsed ? p.outcomeMeta.short : fmtDur(p.elapsed), ...outcomeTerm(p) }));
             return c;
           }
           if (mode === "need") {
@@ -1589,7 +1798,7 @@
             return c;
           }
           c.className = "card" + (p.started ? "" : " is-queued");
-          c.title = p.name;
+          c.title = p.fullName || p.name;
           const st = p.currentStep;
           put(c,
             el("div", { class: "l1" }, el("span", { class: "dep", text: p.name }), el("span", { class: "ver", text: p.sub })),
@@ -1696,7 +1905,7 @@
           if (fams[fam.kind]) return fams[fam.kind];
           const count = el("span", { class: "c" });
           const mx = el("div", { class: "matrix", role: "table", "aria-label": fam.label + " by step" });
-          mx.appendChild(el("div", { class: "m-row m-head", role: "row" }, el("div", { text: fam.kind === "audit" ? "Repository" : "Candidate" }), fam.steps.map((st) => el("div", { text: st.label })), el("div", { text: "Outcome" }), el("div", { text: "Time" })));
+          mx.appendChild(el("div", { class: "m-row m-head", role: "row" }, [fam.kind === "audit" ? "Repository" : "Candidate", ...fam.steps.map((st) => st.label), "Outcome", "Time"].map((h) => el("div", { role: "columnheader", text: h }))));
           const node = el("section", null, el("div", { class: "sec-h" }, el("h2", { text: fam.label }), count, el("span", { class: "r", text: "click a row for details" })), el("div", { class: "panel mx-wrap" }, mx));
           fams[fam.kind] = { node, count, mx, rows: new Map() };
           return fams[fam.kind];
@@ -1708,7 +1917,7 @@
           row.classList.toggle("queued", !p.started && !p.finished);
           const cells = row.children;
           put(cells[0], icon(itemIcon(p)),
-            el("div", { class: "pr-l1" }, el("b", { text: p.name, title: p.name }), el("span", { class: "ver", text: p.sub })),
+            el("div", { class: "pr-l1" }, el("b", { text: p.name, title: p.fullName || p.name }), el("span", { class: "ver", text: p.sub })),
             el("div", { class: "pr-l2" }, el("span", { class: "msg", text: p.message + progressText(p), title: p.message })));
           const longest = p.steps.reduce((a, b) => (b.status === "done" && b.duration > (a ? a.duration : 0) ? b : a), null);
           const n = p.steps.length;
@@ -1720,14 +1929,14 @@
             cell.title = `${st.label}: ${st.status}${label ? " · " + label : ""}${st.intervals.length > 1 ? ` (${st.intervals.length} passes)` : ""}`;
             put(cell, el("span", { class: "pip" }, st.status === "pending" ? null : icon(stepIcon(st.status)), label ? el("span", { text: label }) : null));
           });
-          put(cells[1 + n], el("span", { class: "outc oc-" + itemTone(p), text: p.finished ? p.outcomeMeta.short : p.started ? "Running" : "Queued" }));
+          put(cells[1 + n], el("span", { class: "outc oc-" + itemTone(p), text: p.finished ? p.outcomeMeta.short : p.started ? "Running" : "Queued", ...outcomeTerm(p) }));
           put(cells[2 + n], el("span", { text: p.started ? fmtDur(p.elapsed) : "—" }), el("span", { class: "tb" }, el("i", { style: { width: Math.min(100, (p.elapsed / maxDur) * 100) + "%" } })));
         }
         function rowFor(sec, p) {
           let row = sec.rows.get(p.id);
           if (!row) {
             row = el("div", { class: "m-row m-item", role: "row", tabindex: "0", onclick: () => openItem(p), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openItem(p); } } },
-              el("div", { class: "pr-cell" }), p.fam.steps.map(() => el("div", { class: "st" })), el("div"), el("div", { class: "tot" }));
+              el("div", { class: "pr-cell", role: "rowheader" }), p.fam.steps.map(() => el("div", { class: "st", role: "cell" })), el("div", { role: "cell" }), el("div", { class: "tot", role: "cell" }));
             sec.rows.set(p.id, row);
           }
           return row;
@@ -1821,7 +2030,7 @@
             if (i) parts.push(el("span", { class: "sep" }));
             parts.push(legendFor(f));
           });
-          parts.push(el("span", { class: "sep" }), el("span", null, el("i", { class: "q" }), "Queued / waiting for you at the gate"));
+          parts.push(el("span", { class: "sep" }), el("span", focusTerm("step", "pick"), el("i", { class: "q" }), "Queued / waiting for you at the gate"));
           put(legend, parts);
         }
         function renderAtt() {
@@ -1882,7 +2091,7 @@
           const lsig = itemIcon(p) + p.name + p.sub + Boolean(solo);
           if (lab._sig !== lsig) {
             lab._sig = lsig;
-            put(lab, icon(itemIcon(p)), el("div", { class: "lab-main", title: p.name },
+            put(lab, icon(itemIcon(p)), el("div", { class: "lab-main", title: p.fullName || p.name },
               el("b", { text: p.kind === "audit" && !solo ? "Audit" : p.name }), solo ? kindTag(p) : el("span", { class: "v", text: p.sub })));
           }
           const [q, wrap] = track.children;
@@ -1945,12 +2154,12 @@
             nodes.set("root", rootLane);
           }
           const cols = { audit: "var(--s-a-research)", execute: "var(--s-c-work)", report: "var(--ok)" };
-          const bars = model.runSteps.filter((r) => r.status !== "pending").map((r) =>
+          const bars = model.runSteps.filter((r) => r.status !== "pending" && r.id !== "pick").map((r) =>
             el("div", { class: "bar-wrap", style: { left: pct(r.start, end), width: `max(3px, ${pct(r.elapsed, end)})` }, title: `${r.label} · ${fmtDur(r.elapsed)}` },
               el("div", { class: "segs" }, el("div", { class: "seg" + (r.status === "running" ? " running" : ""), style: { left: "0", width: "100%", background: cols[r.id], opacity: r.id === "execute" ? ".55" : "1" } }))));
           if (model.gate) {
             const g = model.gate;
-            bars.push(el("div", { class: "bar-wrap", style: { left: pct(g.start, end), width: `max(3px, ${pct(g.end - g.start, end)})` }, title: `Gate: waiting for you to pick candidates · ${fmtDur(g.end - g.start)}` },
+            bars.push(el("div", { class: "bar-wrap", style: { left: pct(g.start, end), width: `max(3px, ${pct(g.end - g.start, end)})` }, title: `Gate: ${g.open ? "waiting for you to pick" : "you picked"} candidates · ${fmtDur(g.end - g.start)}` },
               el("div", { class: "segs" }, el("div", { class: "seg gate", style: { left: "0", width: "100%" } }))));
           }
           put(rootLane.children[1], bars);
@@ -2026,7 +2235,276 @@
       }
       const itemById = (id) => (model ? model.items.find((p) => p.id === id) : null);
 
+      // ── Glossary: plain-language meaning of every category label ───────────
+      // One source for the hover popovers (any element with data-term="group:key")
+      // and the "What the labels mean" sheet (the ? button, or the ? key).
+      const GLOSSARY = [
+        { id: "tier", title: "Decision tiers", ranked: true,
+          intro: "How the Decide section sorts what's left to pick. Best bets first.",
+          terms: [
+            { key: "quick-win", label: "Quick win", tone: "b-ok", text: "Clearly worth it and unlikely to cause trouble: a real payoff for little work and low risk. Start here." },
+            { key: "worth-a-look", label: "Worth a look", tone: "b-warn", text: "Probably worth doing, with a catch: a smaller payoff, more work, or some risk. Read the reason first." },
+            { key: "risky", label: "Risky", tone: "b-fail", text: "Could break something, or the audit isn't sure. Expect the worker to stop or the reviewer to push back." },
+          ],
+          note: "Tier rules: a quick win has medium or high payoff, low effort, and low risk (or medium risk the audit is very sure about). High risk or low confidence makes it risky. Everything else is worth a look." },
+        { id: "verdict", title: "Verdicts",
+          intro: "What the audit suggests doing with a dependency, roughly from least to most code you end up owning.",
+          terms: [
+            { key: "remove", label: "remove", tone: "b-ok", text: "Delete it. Nothing uses it, or nothing needs to." },
+            { key: "regroup", label: "regroup", tone: "b-teal", text: "Move it where it belongs, such as from runtime to dev-only, so users stop installing it." },
+            { key: "trim", label: "trim", tone: "b-teal", text: "Keep the package but turn off the parts you don't use, like unused framework modules." },
+            { key: "replace-native", label: "replace-native", tone: "b-ok", text: "Use what the language or runtime already provides instead, such as Node's built-in fetch in place of node-fetch." },
+            { key: "swap", label: "swap", tone: "b-teal", text: "Switch to a smaller or better-maintained package that does the same job." },
+            { key: "inline", label: "inline", tone: "b-accent", text: "Copy the few lines you actually use into your own code, then drop the package." },
+            { key: "vendor", label: "vendor", tone: "b-accent", text: "Copy the whole small package into the repo with its license, then drop the install. Only for permissive licenses." },
+            { key: "keep", label: "keep", tone: "b-skip", text: "Keep it: it earns its place." },
+            { key: "keep-core", label: "keep-core", tone: "b-accent", text: "Keep it: it does something you should never write yourself, such as crypto, security or parsing." },
+          ] },
+        { id: "rating", title: "Ratings",
+          intro: "Each shortlisted candidate is rated low, medium or high on four scales. Green is good, amber is so-so, red is a concern.",
+          terms: [
+            { key: "payoff", label: "Payoff", up: true, text: "How much you gain: fewer packages, smaller installs, less to keep patched." },
+            { key: "effort", label: "Effort", up: false, text: "How much work the change takes, including tests and proof." },
+            { key: "risk", label: "Risk", up: false, text: "How likely the change is to alter behavior users depend on." },
+            { key: "confidence", label: "Confidence", up: true, text: "How sure the audit is about this call. Low means it is partly a guess." },
+          ] },
+        { id: "metric", title: "Numbers",
+          terms: [
+            { key: "excl", label: "Excl", text: "Exclusive packages: ones installed only because of this dependency. Removing it drops them from the lockfile. Shown as a negative number." },
+            { key: "runtime", label: "Runtime Δ", text: "How the install your users get changes: packages a production install pulls in, counting the package itself and any replacement. Negative means fewer." },
+          ] },
+        { id: "role", title: "Dependency roles",
+          terms: [
+            { key: "runtime", label: "runtime", text: "Needed when the software runs, so every user installs it." },
+            { key: "dev", label: "dev", text: "Only used while developing, building or testing. Users don't install it." },
+            { key: "optional", label: "optional", text: "Installed when possible, but the software works without it." },
+            { key: "peer", label: "peer", text: "Expected to be provided by whoever uses this package." },
+          ] },
+        { id: "change", title: "Since the last audit",
+          intro: "Compared with the previous audit of the same repositories.",
+          terms: [
+            { key: "new", label: "new", tone: "b-accent", text: "Flagged for the first time in this audit." },
+            { key: "still-open", label: "still open", tone: "b-skip", text: "Flagged last time too, and still not done." },
+            { key: "resolved", label: "resolved", tone: "b-ok", text: "Flagged last time, gone now: decided in the ledger, now kept, or the dependency is gone." },
+            { key: "was", label: "was …", tone: "b-skip", text: "The verdict changed since the last audit; this shows the old one." },
+          ] },
+        { id: "status", title: "Candidate status",
+          intro: "Where a candidate is, in the order it moves. Nothing is ever merged automatically.",
+          terms: [
+            { key: "shortlisted", label: "shortlisted", tone: "b-skip", text: "Recommended by the audit, not picked yet." },
+            { key: "queued", label: "queued", tone: "b-skip", text: "Picked and waiting for a free slot." },
+            { key: "preparing", label: "preparing", tone: "b-run", text: "Setting up a separate copy of the repo to work in, so your checkout is never touched." },
+            { key: "working", label: "working", tone: "b-run", text: "A worker agent is making the change, writing tests and collecting proof." },
+            { key: "scoped", label: "scoped", tone: "b-run", text: "The changed files were checked for anything off-limits, such as new install scripts." },
+            { key: "verifying", label: "verifying", tone: "b-run", text: "A separate reviewer agent, which never saw the worker's reasoning, is checking the change." },
+            { key: "verified", label: "verified", tone: "b-ok", text: "The reviewer approved; publishing is next." },
+            { key: "draft-pr-opened", label: "draft PR", tone: "b-ok", text: "A draft pull request is open for you to review." },
+            { key: "dry-run-verified", label: "verified (dry run)", tone: "b-ok", text: "Approved, but kept on this machine because this was a dry run. Run again with `--mode draft-pr` to open a PR." },
+            { key: "not-pursued", label: "not pursued", tone: "b-skip", text: "Dropped: the idea didn't hold up in practice, or the reviewer rejected it." },
+            { key: "unverified", label: "unverified", tone: "b-warn", text: "The change was made, but no independent reviewer could check it, so it was not pushed." },
+            { key: "failed", label: "failed", tone: "b-fail", text: "Something went wrong. Open it to see where." },
+            { key: "unfinished", label: "unfinished", tone: "b-skip", text: "The run ended before this finished." },
+            { key: "ledger", label: "Decision ledger", tone: "b-ok", text: "A separate draft PR that records the dependencies you decided to keep or not pursue, so later audits don't suggest them again." },
+          ] },
+        { id: "audit", title: "Repository audit status",
+          terms: [
+            { key: "auditing", label: "auditing", tone: "b-run", text: "Reading the repo: no code is run and nothing is changed." },
+            { key: "audited", label: "audited", tone: "b-ok", text: "Audit finished; its shortlist is final." },
+            { key: "repo-busy", label: "busy", tone: "b-skip", text: "Skipped because another run is working on this repo." },
+            { key: "skipped", label: "skipped", tone: "b-skip", text: "Left out of this run." },
+            { key: "failed", label: "failed", tone: "b-fail", text: "The audit hit an error. Open it to see where." },
+            { key: "unfinished", label: "unfinished", tone: "b-skip", text: "The run ended before this audit finished." },
+          ] },
+        { id: "step", title: "Steps",
+          intro: "The stages shown in the run header and the Board, Matrix and Waterfall views.",
+          terms: [
+            { key: "audit", label: "Audit", text: "Reading every repository and building the shortlist (Phase A)." },
+            { key: "pick", label: "Pick", text: "Waiting for you to choose which candidates to pursue." },
+            { key: "execute", label: "Execute", text: "Making and checking the chosen changes (Phase B)." },
+            { key: "report", label: "Report", text: "Writing `report.md` and `report.html`." },
+            { key: "inventory", label: "Inventory", text: "Listing direct dependencies and weighing what each pulls in." },
+            { key: "triage", label: "Triage", text: "Setting aside the obvious keeps and rating the rest." },
+            { key: "osv", label: "OSV scan", text: "Checking every installed package against the OSV vulnerability database." },
+            { key: "research", label: "Research", text: "Looking closer at the unclear candidates before deciding." },
+            { key: "work", label: "Work", text: "The worker makes the change and gathers proof." },
+            { key: "scope", label: "Scope", text: "Checking the change touched only what it should." },
+            { key: "verify", label: "Verify", text: "The independent reviewer checks the change." },
+            { key: "publish", label: "Publish", text: "Pushing the branch and opening the draft PR (skipped in a dry run)." },
+            { key: "prepare", label: "Prepare", text: "Setting up a separate working copy of the repo." },
+          ] },
+        { id: "mode", title: "Run modes",
+          terms: [
+            { key: "audit-only", label: "audit-only", tone: "b-skip", text: "Only reads and reports. Nothing is changed." },
+            { key: "dry-run", label: "dry-run", tone: "b-teal", text: "Makes and verifies changes on this machine, but never pushes or opens PRs." },
+            { key: "draft-pr", label: "draft-pr", tone: "b-accent", text: "Opens a draft PR for each verified change. You review and merge them yourself." },
+          ] },
+        { id: "proof", title: "Proof paths",
+          intro: "How a change shows it keeps behavior the same.",
+          terms: [
+            { key: "characterization", label: "characterization", text: "Tests that pin down today's behavior are committed first; the change must keep them passing." },
+            { key: "removal", label: "removal", text: "Shows nothing uses the dependency: everything builds and passes without it." },
+            { key: "differential", label: "differential", text: "Runs the old and new code side by side and compares the results." },
+          ] },
+      ];
+      const GLOSS_INDEX = new Map();
+      for (const g of GLOSSARY) g.terms.forEach((t, i) => GLOSS_INDEX.set(`${g.id}:${t.key}`, { group: g, term: t, rank: i + 1 }));
+      const STEP_TERM = { prepare: "prepare", inventory: "inventory", triage: "triage", research: "research", osv: "osv", work: "work", scope: "scope", verify: "verify", publish: "publish" };
+      /** data-term attributes for an element, when the glossary knows the term. */
+      function term(group, key, value) {
+        const k = `${group}:${key}`;
+        if (!GLOSS_INDEX.has(k)) return {};
+        return value === undefined ? { "data-term": k } : { "data-term": k, "data-term-value": value };
+      }
+      /** Like term(), and focusable, so keyboard users get the popover too. Used for section-level labels. */
+      function focusTerm(group, key, value) {
+        const attrs = term(group, key, value);
+        return attrs["data-term"] ? { ...attrs, tabindex: "0" } : attrs;
+      }
+      /** Glossary key for an item's outcome chip on the board, matrix and need cards. */
+      const outcomeTerm = (p) => (!p.finished ? {} : p.kind === "audit" ? term("audit", p.outcome) : isLedger(p.state) ? term("status", "ledger") : term("status", p.outcome));
+
+      /** Glossary text with `code` spans for flags and file names. */
+      const richText = (text) => String(text).split("`").map((part, i) => (i % 2 ? el("code", { class: "gl-code", text: part }) : part));
+      function termBadge(t, extraClass) {
+        return el("span", { class: "badge " + (t.tone || "b-skip") + (extraClass ? " " + extraClass : ""), text: t.label });
+      }
+
+      // Hover popover
+      const gtip = $("gtip");
+      let tipFor = null;
+      let tipTimer = 0;
+      function placeTip(target) {
+        const r = target.getBoundingClientRect();
+        const w = gtip.offsetWidth;
+        const h = gtip.offsetHeight;
+        const left = Math.max(12, Math.min(window.innerWidth - w - 12, r.left + r.width / 2 - w / 2));
+        const below = r.bottom + 8;
+        gtip.style.left = left + "px";
+        gtip.style.top = (below + h > window.innerHeight - 8 && r.top - h - 8 > 8 ? r.top - h - 8 : below) + "px";
+      }
+      function showTip(target) {
+        const hit = GLOSS_INDEX.get(target.dataset.term);
+        if (!hit) return;
+        const { group, term: t } = hit;
+        const value = target.dataset.termValue;
+        const valueLine = group.id === "rating" && value
+          ? el("div", { class: "gt-v" }, "This one: ", el("b", { text: value }), `. ${t.up ? "Higher" : "Lower"} is better.`)
+          : null;
+        put(gtip,
+          el("div", { class: "gt-h" }, t.tone ? termBadge(t) : el("b", { text: t.label }), el("span", { class: "gt-g", text: group.title })),
+          el("div", null, richText(t.text)),
+          valueLine,
+          el("div", { class: "gt-f" }, "Press ", el("kbd", { text: "?" }), " or the ? button for every label"));
+        tipFor = target;
+        gtip.classList.add("on");
+        placeTip(target);
+      }
+      function hideTip() {
+        clearTimeout(tipTimer);
+        tipFor = null;
+        gtip.classList.remove("on");
+      }
+      document.addEventListener("pointerover", (e) => {
+        if (e.pointerType === "touch") return;
+        const target = e.target.closest && e.target.closest("[data-term]");
+        if (!target) return;
+        if (target === tipFor) return;
+        clearTimeout(tipTimer);
+        // Moving between labels switches at once; the first one waits a beat.
+        if (gtip.classList.contains("on")) showTip(target);
+        else tipTimer = setTimeout(() => showTip(target), 220);
+      });
+      document.addEventListener("pointerout", (e) => {
+        const from = e.target.closest && e.target.closest("[data-term]");
+        if (!from) return;
+        if (e.relatedTarget && from.contains(e.relatedTarget)) return;
+        hideTip();
+      });
+      document.addEventListener("focusin", (e) => {
+        const target = e.target.closest && e.target.closest("[data-term]");
+        if (target) showTip(target);
+        else hideTip();
+      });
+      window.addEventListener("scroll", hideTip, true);
+      document.addEventListener("pointerdown", hideTip);
+
+      // The "What the labels mean" sheet. It can open over a detail sheet; Esc closes the top one.
+      let glossReturnFocus = null;
+      function glossRow(g, t, rank) {
+        const scale = g.id === "rating" ? el("span", { class: "scale" }, "low · medium · high — ", el("b", { text: t.up ? "higher is better" : "lower is better" })) : null;
+        return el("div", { class: "gloss-row", id: `gl-${g.id}-${t.key}`, "data-search": `${t.label} ${t.key} ${t.text} ${g.title}`.toLowerCase() },
+          el("span", { class: "rk", text: g.ranked ? `${rank}.` : "" }),
+          el("span", { class: "tm" }, t.tone ? termBadge(t) : el("b", { text: t.label })),
+          el("span", { class: "tx" }, richText(t.text), scale));
+      }
+      function openGlossary(focus) {
+        hideTip();
+        const modal = $("gloss");
+        if (!modal.classList.contains("open")) glossReturnFocus = document.activeElement;
+        const groups = GLOSSARY.map((g) => el("section", { class: "gloss-grp", id: `gl-${g.id}` },
+          el("h3", { text: g.title }),
+          g.intro ? el("p", { class: "intro", text: g.intro }) : null,
+          el("div", null, g.terms.map((t, i) => glossRow(g, t, i + 1))),
+          g.note ? el("p", { class: "intro", text: g.note }) : null));
+        const search = el("input", { type: "search", class: "gloss-search", placeholder: "Filter labels…", "aria-label": "Filter labels", oninput: (e) => {
+          const q = e.target.value.trim().toLowerCase();
+          for (const grp of groups) {
+            let any = false;
+            for (const row of grp.querySelectorAll(".gloss-row")) {
+              const show = !q || row.dataset.search.includes(q);
+              row.classList.toggle("hidden", !show);
+              any = any || show;
+            }
+            grp.classList.toggle("hidden", !any);
+          }
+        } });
+        const right = el("div", { class: "sh-right" }, search, groups);
+        put($("gloss-sheet"),
+          el("div", { class: "sh-head" },
+            el("div", null,
+              el("h2", { id: "gloss-h", text: "What the labels mean" }),
+              el("div", { class: "sub", text: "Hover any label on the page for a quick definition. Press ? to open this again." })),
+            el("button", { type: "button", class: "close-btn", text: "✕", "aria-label": "Close", onclick: closeGlossary })),
+          el("div", { class: "sh-body" },
+            el("nav", { class: "sh-left", "aria-label": "Glossary sections" }, el("div", { class: "gloss-nav" },
+              GLOSSARY.map((g) => el("button", { type: "button", text: g.title, onclick: () => $(`gl-${g.id}`).scrollIntoView({ block: "start" }) })))),
+            right));
+        modal.classList.add("open");
+        const target = focus && (document.getElementById(`gl-${focus.replace(":", "-")}`) || document.getElementById(`gl-${focus}`));
+        if (target) {
+          target.scrollIntoView({ block: "start" });
+          if (target.classList.contains("gloss-row")) target.classList.add("hit");
+        }
+        $("gloss-sheet").querySelector(".close-btn").focus();
+      }
+      function closeGlossary() {
+        $("gloss").classList.remove("open");
+        if (glossReturnFocus && document.contains(glossReturnFocus)) glossReturnFocus.focus();
+        glossReturnFocus = null;
+      }
+      const helpLink = (focus, text) => el("button", { type: "button", class: "help-link", text: text || "What do these mean?", onclick: (e) => { e.stopPropagation(); openGlossary(focus); } });
+      $("help-btn").addEventListener("click", () => openGlossary());
+      $("gloss").addEventListener("click", (e) => { if (e.target === $("gloss")) closeGlossary(); });
+      document.addEventListener("keydown", (e) => {
+        const typing = e.target.closest && e.target.closest("input, textarea, select, [contenteditable]");
+        if (e.key === "?" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          e.preventDefault();
+          openGlossary();
+        } else if (e.key === "Tab" && $("gloss").classList.contains("open")) {
+          // Keep focus inside the glossary while it is open.
+          const f = Array.from($("gloss-sheet").querySelectorAll("button, input")).filter((x) => x.offsetParent !== null);
+          if (!f.length) return;
+          const i = f.indexOf(document.activeElement);
+          if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); }
+          else if (!e.shiftKey && (i === f.length - 1 || i < 0)) { e.preventDefault(); f[0].focus(); }
+        }
+      });
+
       // ── Modals ──────────────────────────────────────────────────────────────
+      /** Help and close buttons for a detail sheet; the glossary opens on top of it. */
+      const sheetButtons = () => el("div", { class: "head-btns" },
+        el("button", { type: "button", class: "close-btn", text: "?", "aria-label": "What the labels mean", title: "What the labels mean (?)", onclick: () => openGlossary(state.openModal && state.openModal.kind === "repo" ? "audit" : "status") }),
+        el("button", { type: "button", class: "close-btn", text: "✕", "aria-label": "Close", onclick: closeModal }));
       function closeModal() {
         if (state.logSource) { state.logSource.close(); state.logSource = null; }
         state.openModal = null;
@@ -2069,7 +2547,7 @@
                 el("h2", { text: "Agents & Usage Attribution" }),
                 el("div", { class: "sub", text: (d.view && d.view.agents) || "No agent configuration recorded" }),
               ),
-              el("button", { type: "button", class: "close-btn", text: "✕", "aria-label": "Close", onclick: closeModal }),
+              sheetButtons(),
             ),
             el("div", { class: "sh-body single" },
               el("div", { class: "sh-right" },
@@ -2118,10 +2596,10 @@
           put(sheet,
             el("div", { class: "sh-head" },
               el("div", null,
-                el("h2", null, el("span", { text: repo }), el("span", { class: "badge " + repoPhaseTone(rs.phase), text: rs.phase || "—" })),
+                el("h2", null, el("span", { text: repo }), el("span", { class: "badge " + repoPhaseTone(rs.phase), text: rs.phase || "—", ...term("audit", rs.phase) })),
                 el("div", { class: "sub" }, el("span", { text: "Phase A repository audit" }), rs.defaultBranch ? el("span", { class: "mono", text: rs.defaultBranch }) : null, rs.auditHeadSha ? el("span", { class: "mono", text: rs.auditHeadSha.slice(0, 8) }) : null),
               ),
-              el("button", { type: "button", class: "close-btn", text: "✕", "aria-label": "Close", onclick: closeModal }),
+              sheetButtons(),
             ),
             el("div", { class: "sh-body" },
               el("div", { class: "sh-left" },
@@ -2143,8 +2621,8 @@
                   shortlisted.length === 0
                     ? el("div", { class: "empty-box", text: "Nothing shortlisted (yet)." })
                     : el("div", { class: "item-list" }, shortlisted.map((x) => el("div", { class: "item-row" },
-                        el("div", { class: "top" }, el("b", { text: x.packageName }), el("span", { class: "badge " + verdictTone(x.verdict), text: x.verdict }),
-                          el("span", { class: "rubric " + rubricClass(x.payoff, true), text: `payoff ${x.payoff}` }), el("span", { class: "rubric " + rubricClass(x.risk, false), text: `risk ${x.risk}` })),
+                        el("div", { class: "top" }, el("b", { text: x.packageName }), el("span", { class: "badge " + verdictTone(x.verdict), text: x.verdict, ...term("verdict", x.verdict) }),
+                          el("span", { class: "rubric " + rubricClass(x.payoff, true), text: `payoff ${x.payoff}`, ...term("rating", "payoff", x.payoff) }), el("span", { class: "rubric " + rubricClass(x.risk, false), text: `risk ${x.risk}`, ...term("rating", "risk", x.risk) })),
                         el("div", { class: "note", text: x.reason }),
                       ))),
                 ),
@@ -2310,17 +2788,17 @@
             el("div", null,
               el("h2", null,
                 el("span", { text: s.packageName || s.slug }),
-                s.verdict ? el("span", { class: "badge " + verdictTone(s.verdict), text: s.verdict }) : null,
-                el("span", { class: "badge " + phaseTone(s.phase), text: s.phase }),
+                s.verdict ? el("span", { class: "badge " + verdictTone(s.verdict), text: s.verdict, ...term("verdict", s.verdict) }) : null,
+                el("span", { class: "badge " + phaseTone(s.phase), text: s.phase, ...(isLedger(s) ? term("status", "ledger") : term("status", s.phase)) }),
               ),
               el("div", { class: "sub" },
                 el("span", { class: "mono", text: s.repo }),
                 s.branchName ? el("span", { class: "mono", text: s.branchName }) : null,
-                s.proofPath ? el("span", { text: `proof: ${s.proofPath}` }) : null,
+                s.proofPath ? el("span", term("proof", s.proofPath), `proof: ${s.proofPath}`) : null,
                 prHref ? el("a", { href: prHref, target: "_blank", rel: "noopener noreferrer", text: `Draft PR #${s.prNumber || ""} ↗` }) : null,
               ),
             ),
-            el("button", { type: "button", class: "close-btn", text: "✕", "aria-label": "Close", onclick: closeModal }),
+            sheetButtons(),
           ),
           el("div", { class: "sh-body" },
             el("div", { class: "sh-left" }, leftChildren),
@@ -2410,7 +2888,9 @@
       $("lightbox").addEventListener("click", (e) => { if (e.target === $("lightbox")) closeLightbox(); });
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
+          hideTip();
           if ($("lightbox").classList.contains("open")) closeLightbox();
+          else if ($("gloss").classList.contains("open")) closeGlossary();
           else if ($("modal").classList.contains("open")) closeModal();
         }
       });

@@ -17,6 +17,7 @@ import { formatSkillBuild } from "./skill-build.ts";
 import { candidateKey, candidateSlug } from "./state.ts";
 import {
   ACTIVE_REPO_AUDIT_PHASES,
+  isLedgerSlug,
   TERMINAL_CANDIDATE_PHASES,
   type AgentSessionStats,
   type AgentUsageRecord,
@@ -500,6 +501,12 @@ const CONF_RANK: Record<RubricLevel, number> = { high: 0, medium: 1, low: 2 };
 export interface FleetShortlistItem extends AuditCandidateSummary {
   repo: string;
   candId: string;
+  /**
+   * 1-based position among items from finished audits, the ones `--from-audit`
+   * loads, so the report and the selection gate number them the same way.
+   * Unset for an item from a repo whose audit has not finished.
+   */
+  number?: number;
   candidatePhase?: CandidatePhase;
   prUrl?: string;
   prNumber?: number;
@@ -553,6 +560,8 @@ export interface PruneScoreboardCounts {
   candidatesTotal: number;
   phaseBTotal: number;
   draftPrsOpened: number;
+  /** Draft PRs that only record ledger decisions (`ledger-<date>`), not counted in `draftPrsOpened`. */
+  ledgerPrsOpened: number;
   dryRunVerified: number;
   verified: number;
   notPursued: number;
@@ -752,6 +761,14 @@ export function buildFleetShortlist(
     return a.packageName.localeCompare(b.packageName) || a.repo.localeCompare(b.repo);
   });
 
+  const auditedRepos = new Set(
+    repoStates.filter((rs) => rs && rs.phase === "audited").map((rs) => rs.repo),
+  );
+  let next = 1;
+  for (const item of shortlist) {
+    if (auditedRepos.has(item.repo)) item.number = next++;
+  }
+
   return { shortlist, crossRepoOpportunities };
 }
 
@@ -930,6 +947,7 @@ export function computePruneScoreboardCounts(
   }
 
   let draftPrsOpened = 0;
+  let ledgerPrsOpened = 0;
   let dryRunVerified = 0;
   let verified = 0;
   let notPursued = 0;
@@ -939,6 +957,10 @@ export function computePruneScoreboardCounts(
   let phaseBTotal = 0;
 
   for (const c of candidates) {
+    if (isLedgerSlug(c.slug)) {
+      if (c.phase === "draft-pr-opened") ledgerPrsOpened += 1;
+      continue;
+    }
     if (c.phase !== "shortlisted") phaseBTotal += 1;
     switch (c.phase) {
       case "draft-pr-opened":
@@ -984,6 +1006,7 @@ export function computePruneScoreboardCounts(
     candidatesTotal: candidates.length,
     phaseBTotal,
     draftPrsOpened,
+    ledgerPrsOpened,
     dryRunVerified,
     verified,
     notPursued,

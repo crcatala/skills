@@ -36,6 +36,7 @@ import {
   ALLOWED_ARTIFACTS,
   ALLOWED_LOG_KINDS,
   buildRunDetail,
+  findUsedSurface,
   isLoopbackHostHeader,
   isSafeSegment,
   listRuns,
@@ -635,7 +636,10 @@ export async function startMonitorWebServer(
             return;
           }
 
-          const artCheck = resolveContainedPath(candDir, [name], "file");
+          const usedSurface = name === "used-surface.md" ? findUsedSurface(candDir) : null;
+          const artCheck = usedSurface
+            ? { ok: true, status: 200, path: usedSurface }
+            : resolveContainedPath(candDir, [name], "file");
           if (!artCheck.ok || !artCheck.path) {
             sendError(res, artCheck.status, artCheck.error ?? "Artifact not found", headOnly);
             return;

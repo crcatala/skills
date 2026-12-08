@@ -125,9 +125,10 @@ export function renderTuiFrame(
 
   const headerLine = `${style(ansi, "1", `Prune Monitor · ${stripTerminalControlChars(detail.runId)}`)}  [${stripTerminalControlChars(mode)}]  ${statusLabel}  Elapsed: ${elapsed}`;
   const scoreboardLine = [
-    `Repos: ${c.reposAudited}/${c.reposTotal} audited${c.reposBusy ? ` (${c.reposBusy} busy)` : ""}`,
+    `Repos: ${c.reposAudited}/${c.reposTotal} audited${detail.meta?.fromAuditRunId ? " (carried over)" : ""}${c.reposBusy ? ` (${c.reposBusy} busy)` : ""}`,
     `Shortlist: ${c.shortlistTotal}${c.crossRepoDuplicates ? ` (${c.crossRepoDuplicates} cross-repo)` : ""}`,
     `Draft PRs: ${c.draftPrsOpened}`,
+    ...(c.ledgerPrsOpened ? [`Ledger PR: ${c.ledgerPrsOpened}`] : []),
     ...(c.dryRunVerified ? [`Dry-Run: ${c.dryRunVerified}`] : []),
     `Not Pursued: ${c.notPursued}`,
     ...(c.unverified ? [`Unverified: ${c.unverified}`] : []),

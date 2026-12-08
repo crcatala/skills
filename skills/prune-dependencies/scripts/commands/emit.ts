@@ -81,7 +81,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
         "    cli.ts emit --run-dir <dir> --repo <o/r> --repo-phase <phase>",
         "                [--audit-json <audit.json>] [--direct-deps N] [--candidates N]",
         "                [--osv-alerts N] [--ledger-hits N] [--progress DONE/TOTAL] [--message <text>]",
-        "    Phases: discovered | auditing | inventorying | triaging | researching | scanning | audited | skipped | failed",
+        "    Phases: discovered | auditing | inventorying | triaging | scanning | researching | audited | skipped | failed",
         "    Note: --audit-json accepts either a shortlist array or an object:",
         "          { shortlist, osvUpgrades?, ledgerRechecks?, previouslyDecided?, keptDeps?, suggestedGuardrails?, stacks?, methodNotes? }",
         "          It may be passed on any audit step (a partial shortlist shows up live);",
@@ -181,6 +181,9 @@ export async function cliEmit(argv: string[]): Promise<void> {
             risk: asLevel(rec.risk),
             confidence: asLevel(rec.confidence),
             reason: typeof rec.reason === "string" ? rec.reason : "",
+            ...(typeof rec.summary === "string" && rec.summary.trim()
+              ? { summary: rec.summary.trim() }
+              : {}),
             ...(typeof rec.exclusivePackages === "number" && Number.isFinite(rec.exclusivePackages)
               ? { exclusivePackages: rec.exclusivePackages }
               : {}),
