@@ -104,7 +104,26 @@ describe("glossary in the web monitor and report.html", () => {
     const literal = [...html.matchAll(/(?:term|focusTerm)\("([a-z]+)", "([a-z0-9-]+)"/g)];
     assert.ok(literal.length > 20, "expected many literal data-terms");
     for (const m of literal) assert.ok(index.has(`${m[1]}:${m[2]}`), `data-term ${m[1]}:${m[2]} has no glossary entry`);
-    // Dynamic keys use a group that exists.
+    // Keys built at runtime from fixed lists in the page.
+    const found = (re: RegExp, src = html) => [...src.matchAll(re)].map((m) => m[1]);
+    const usageColumns = html.match(/const USAGE_COLUMNS = (\[[^\n]*\]);/);
+    assert.ok(usageColumns, "USAGE_COLUMNS moved");
+    expectKeys("usage", (JSON.parse(usageColumns[1]) as Array<[string, string]>).map(([, k]) => k));
+    const facts = html.match(/function factsBlock\(p\) \{([\s\S]*?)\n {6}\}/);
+    assert.ok(facts, "factsBlock moved");
+    const factKeys = found(/, "([a-z-]+)"(?:, [^\n]*)?\],$/gm, facts[1]);
+    assert.ok(factKeys.length >= 9, `expected the detail keys in factsBlock, found ${factKeys.join()}`);
+    expectKeys("detail", factKeys);
+    const cols = found(/\{ id: "([a-z]+)", label: "[^"]+", dot:/g);
+    assert.equal(cols.length, 6, "board columns moved");
+    expectKeys("column", cols);
+    expectKeys("step", found(/\brs\("([a-z]+)",/g));
+    expectKeys("detail", found(/lazyDetails\("[^"]+", "[^"]+", "[^"]+", "([a-z-]+)"\)/g));
+    const summary = found(/add\(c\.\w+, "[^"]*", "[^"]*", "([a-z-]+)"\)/g);
+    assert.ok(summary.length >= 8, "summary-line counts moved");
+    expectKeys("outcome", summary);
+    expectKeys("verifier", union(typesSrc, /severity\?:([^;]+);/));
+    // Any other dynamic key uses a group that exists.
     const groups = new Set(GLOSSARY.map((g) => g.id));
     for (const m of html.matchAll(/(?:term|focusTerm)\("([a-z]+)", [^"]/g)) assert.ok(groups.has(m[1]), `no glossary group "${m[1]}"`);
     // Every help link opens an existing group.

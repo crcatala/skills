@@ -506,7 +506,7 @@
     }
     @media print {
       header.top { position: static; }
-      .settings, .modal, .tip, .gtip, .help-btn { display: none !important; }
+      .settings, .modal, .tip, .gtip, .help-btn, .help-link { display: none !important; }
     }
   </style>
 </head>
@@ -870,7 +870,7 @@
             { key: "migrated-merged", label: "Migrated · merged", tone: "ok", text: "The update broke something, so the agent changed the code to fit (a migration). The blind verifier approved those edits, CI passed, and it was merged." },
             { key: "merged", label: "merged", tone: "ok", text: "The run's total of merged PRs: merged clean plus migrated · merged." },
             { key: "dry-run-verified", label: "Dry-run verified", tone: "ok", text: "All the work and checks were done on this machine, but this was a dry run, so nothing was pushed or merged. The “would …” chip says what a real run would have done." },
-            { key: "ready-for-human-merge", label: "Ready for review", tone: "ready", text: "Verified and green, but left for a person to merge: the run was pr-only, branch protection needs an approval, a changed deploy or publish workflow never ran on the PR, or the change adds a brand-new package." },
+            { key: "ready-for-human-merge", label: "Ready for review", tone: "ready", text: "Verified and green, but left for a person to merge: the run was pr-only, branch protection needs an approval, or a deploy or publish workflow changed beyond a version bump and never ran on the PR." },
             { key: "held", label: "Held · decision needed", tone: "held", text: "Stopped on purpose because a person has to decide something. Open it for the decision brief and the options. See “Why a PR is held”." },
             { key: "failed", label: "Failed", tone: "fail", text: "The agent couldn't finish, for example a setup error, or CI that stayed red after the allowed retries. Open it to see which step failed." },
             { key: "skipped", label: "Skipped", tone: "skip", text: "Not worked on in this run, for a reason found during discovery (see “Why a PR is skipped”), or because it was merged or closed elsewhere mid-run." },
@@ -884,7 +884,7 @@
           terms: [
             { key: "merged-clean", label: "would merge clean", tone: "ok", text: "No code changes were needed. A real run would merge it as is once CI passes." },
             { key: "migrated-merged", label: "would migrate & merge", tone: "ok", text: "The agent's code changes were approved. A real run would push them, wait for CI and merge." },
-            { key: "ready-for-human-merge", label: "would need a human merge", tone: "ready", text: "A changed workflow that publishes or deploys never ran on the PR, so a real run would leave the merge to a person." },
+            { key: "ready-for-human-merge", label: "would need a human merge", tone: "ready", text: "A workflow that publishes or deploys changed beyond a version or Action bump and never ran on the PR, so a real run would leave the merge to a person." },
           ] },
         { id: "priority", title: "Priority", ranked: true,
           intro: "Each repository works its PRs in this order, most urgent first. A PR gets the first label that fits.",
@@ -1029,6 +1029,7 @@
           intro: "The run sheet (the tokens button in the header).",
           terms: [
             { key: "agents", label: "Agents", text: "Which harness and model played each role: the worker that does the work and the blind verifier that reviews it." },
+            { key: "agent", label: "Agent", text: "The role a row counts (worker, verifier, triage) and the harness it ran on, or the host agent for roles it ran itself." },
             { key: "sessions", label: "Sessions", text: "How many agent sessions ran, and how many of them had stats to read." },
             { key: "responses", label: "Responses", text: "Replies the agents wrote." },
             { key: "tool-calls", label: "Tool calls", text: "Commands, file reads and other tool uses the agents made." },
@@ -1296,17 +1297,20 @@
           put(sub, pieces);
         }
         const rf = $("runflow");
-        const rsig = m ? m.runSteps.map((r) => r.status + r.label + Math.round(r.elapsed)).join() : "";
+        // Rebuild the pills only when a status or label changes; the timers tick in
+        // place, so a focused or hovered pill keeps its focus and popover.
+        const rsig = m ? m.runSteps.map((r) => r.status + r.label).join() : "";
         if (rf._sig !== rsig) {
           rf._sig = rsig;
           clear(rf);
           if (m) {
             m.runSteps.forEach((r, i) => {
               if (i) rf.appendChild(el("i", { class: "rf-sep" }));
-              rf.appendChild(el("span", { class: "rf " + r.status, ...focusTerm("step", r.id) }, icon(stepIcon(r.status)), r.label, r.status !== "pending" ? el("span", { class: "t", text: fmtDur(r.elapsed) }) : null));
+              rf.appendChild(el("span", { class: "rf " + r.status, ...focusTerm("step", r.id) }, icon(stepIcon(r.status)), r.label, r.status !== "pending" ? el("span", { class: "t", "data-rf": r.id }) : null));
             });
           }
         }
+        if (m) for (const r of m.runSteps) setText(rf.querySelector(`[data-rf="${r.id}"]`), fmtDur(r.elapsed));
         const clock = $("clock");
         const conn = state.isStatic ? "static" : !m ? state.connection : m.active ? state.connection : "finished";
         clock.className = "clock " + conn;
@@ -1558,13 +1562,13 @@
             if (col.live && !model.active && items.length === 0) continue;
             list.push(colEl);
             const time = items.reduce((a, p) => a + (p.currentStep ? p.currentStep.duration : 0), 0);
+            // Built once; counts and times update in place so a focused label keeps focus.
             const head = colEl.children[0];
-            const hsig = items.length + ":" + Math.round(time / 5);
-            if (head._sig !== hsig) {
-              head._sig = hsig;
-              put(head, el("span", { class: "dot", style: { background: col.dot } }), el("span", { text: col.label, ...focusTerm("column", col.id) }), el("span", { class: "c", text: items.length }),
-                col.live && col.id !== "queued" && items.length ? el("span", { class: "tm", text: fmtDur(time) }) : null);
-            }
+            if (!head.firstChild) put(head, el("span", { class: "dot", style: { background: col.dot } }), el("span", { text: col.label, ...focusTerm("column", col.id) }), el("span", { class: "c" }), el("span", { class: "tm" }));
+            setText(head.children[2], items.length);
+            const showTime = col.live && col.id !== "queued" && items.length;
+            head.children[3].classList.toggle("hidden", !showTime);
+            if (showTime) setText(head.children[3], fmtDur(Math.round(time / 5) * 5));
             const nodes = [];
             if (col.id === "done") {
               const main = items.filter((p) => p.outcome !== "skipped");
@@ -2098,14 +2102,46 @@
           el("div", null, richText(t.text)),
           lines,
           el("div", { class: "gt-f" }, "Press ", el("kbd", { text: "?" }), " or the ? button for every label"));
+        if (tipFor && tipFor !== target) tipFor.removeAttribute("aria-describedby");
         tipFor = target;
+        // Screen readers read the popover as the label's description.
+        target.setAttribute("aria-describedby", "gtip");
         gtip.classList.add("on");
         placeTip(target);
       }
       function hideTip() {
         clearTimeout(tipTimer);
+        if (tipFor) tipFor.removeAttribute("aria-describedby");
         tipFor = null;
         gtip.classList.remove("on");
+      }
+      const termSelector = (n) => `[data-term="${n.dataset.term}"]` + (n.dataset.termValue !== undefined ? `[data-term-value="${CSS.escape(n.dataset.termValue)}"]` : "");
+      /** The node a live re-render put in place of `n` (same term and value), if any. */
+      function replacementFor(n) {
+        if (!n || n.isConnected) return n;
+        if (n.dataset && n.dataset.term) return document.querySelector(termSelector(n) + (n.hasAttribute("tabindex") ? "[tabindex]" : ""));
+        if (n.matches && n.matches(".x.q")) return $("sheet").querySelector(".head-btns .x.q");
+        return null;
+      }
+      let focusedTerm = null;
+      let lastPointer = null;
+      document.addEventListener("pointermove", (e) => { lastPointer = { x: e.clientX, y: e.clientY }; }, { passive: true });
+      /** After a live re-render: move focus and the popover to the label that replaced theirs. */
+      function reattachTerm() {
+        if (focusedTerm && !focusedTerm.isConnected && (document.activeElement === document.body || !document.activeElement)) {
+          const next = replacementFor(focusedTerm);
+          focusedTerm = null;
+          if (next) {
+            next.focus({ preventScroll: true });
+            return;
+          }
+        }
+        if (!tipFor || tipFor.isConnected) return;
+        const old = tipFor;
+        const hovered = lastPointer && document.elementFromPoint(lastPointer.x, lastPointer.y);
+        const next = hovered && hovered.closest && hovered.closest("[data-term]");
+        hideTip();
+        if (next && next.dataset.term === old.dataset.term) showTip(next);
       }
       document.addEventListener("pointerover", (e) => {
         if (e.pointerType === "touch") return;
@@ -2125,6 +2161,7 @@
       });
       document.addEventListener("focusin", (e) => {
         const target = e.target.closest && e.target.closest("[data-term]");
+        focusedTerm = target && target === e.target ? target : null;
         if (target) showTip(target);
         else hideTip();
       });
@@ -2184,7 +2221,9 @@
       }
       function closeGlossary() {
         $("gloss").classList.remove("open");
-        if (glossReturnFocus && document.contains(glossReturnFocus)) glossReturnFocus.focus();
+        // The sheet may have re-rendered underneath: return to the node that replaced it.
+        const back = replacementFor(glossReturnFocus);
+        if (back && back.isConnected) back.focus();
         glossReturnFocus = null;
       }
       function helpLink(focus, text) {
@@ -2217,7 +2256,7 @@
         hideTip();
         $("modal").classList.add("open");
         renderSheet();
-        const x = $("sheet").querySelector(".x");
+        const x = $("sheet").querySelector(".x:not(.q)");
         if (x) x.focus();
       }
       function openRunSheet() {
@@ -2268,8 +2307,11 @@
           return;
         }
         if (e.key !== "Escape") return;
-        hideTip();
-        // The top layer closes first: glossary, then the menu, then a detail sheet.
+        // The top layer closes first: a popover, the glossary, the menu, then a detail sheet.
+        if (gtip.classList.contains("on")) {
+          hideTip();
+          return;
+        }
         if (glossOpen()) {
           closeGlossary();
           return;
@@ -2287,6 +2329,8 @@
         return { left: Math.max(0, ((iv.start - p.startT) / span) * 100) + "%", width: `max(2px, ${Math.min(100, ((iv.end - iv.start) / span) * 100)}%)` };
       }
 
+      /** Usage table headers and their glossary keys. */
+      const USAGE_COLUMNS = [["Agent", "agent"], ["Sessions", "sessions"], ["Responses", "responses"], ["Tool calls", "tool-calls"], ["Tokens", "tokens"], ["Models", "models"], ["Notes", "notes"]];
       function renderRunSheet() {
         const sheet = $("sheet");
         const d = model.detail;
@@ -2301,7 +2345,7 @@
           el("div", { class: "sh-body single" }, el("div", { class: "side" },
             v.agents ? el("div", null, el("h3", { text: "Agents", ...focusTerm("usage", "agents") }), el("p", { class: "lead", style: { fontSize: "13px" }, text: v.agents })) : null,
             el("div", null, el("h3", { text: "Usage" }), (v.usageRows || []).length
-              ? el("table", { class: "usage-table" }, el("thead", null, el("tr", null, ["Agent", "Sessions", "Responses", "Tool calls", "Tokens", "Models", "Notes"].map((t) => el("th", { text: t, ...focusTerm("usage", t.toLowerCase().replace(" ", "-")) })))),
+              ? el("table", { class: "usage-table" }, el("thead", null, el("tr", null, USAGE_COLUMNS.map(([t, key]) => el("th", { text: t, ...focusTerm("usage", key) })))),
                 el("tbody", null, v.usageRows.map((r) => el("tr", null, el("td", { text: r.agent }), el("td", { text: r.sessions }), el("td", { text: r.responses ?? "—" }), el("td", { text: r.toolCalls ?? "—" }), el("td", { text: r.tokens !== undefined ? fmtTokens(r.tokens) : "—" }), el("td", { text: r.models.join(", ") || "—" }), el("td", { text: r.note + (r.costUsd !== undefined ? ` · reported cost $${r.costUsd.toFixed(2)}` : "") })))))
               : el("div", { class: "empty", text: model.active ? "Usage is measured when the report is written." : "No session stats recorded." }),
               v.usageNote ? el("p", { class: "muted", text: v.usageNote }) : null),
@@ -2543,8 +2587,8 @@
           renderAlerts();
           mountView();
           renderSheet();
-          // A live re-render can replace the label the popover belongs to.
-          if (tipFor && !tipFor.isConnected) hideTip();
+          // A live re-render can replace the label the popover or focus belongs to.
+          reattachTerm();
         });
       }
       window.addEventListener("scroll", () => $("top").classList.toggle("scrolled", window.scrollY > 4), { passive: true });
