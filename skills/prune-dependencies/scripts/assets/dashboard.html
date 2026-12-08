@@ -192,6 +192,9 @@
     .dec-card .note-l { font-size: 12px; line-height: 1.45; color: var(--muted); }
     .dec-card .note-l b { color: var(--text); font-weight: 600; }
     .dec-card .note-l.ix { border-left: 2px solid var(--warn); padding-left: 7px; }
+    .dec-card .note-l.warn { color: var(--warn); }
+    .dec-card .note-l.hist { display: grid; gap: 3px; padding: 5px 7px; border-radius: 7px; background: var(--card); }
+    .dec-card .hist-top { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
     .dec-card .facts { display: flex; gap: 4px 12px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
     .dec-card .facts b { font-family: var(--mono); font-weight: 600; color: var(--text); }
     .metric { text-decoration: underline dotted; text-underline-offset: 2px; cursor: help; }
@@ -1058,6 +1061,35 @@
         $("sec-shortlist").scrollIntoView({ behavior: "smooth", block: "start" });
       }
 
+      /** A card's per-repo history, narrowed to the selected repo, merged where repos read the same. */
+      function cardHistory(g) {
+        const hist = (g.history || []).filter((h) => !state.repo || h.repo === state.repo);
+        const segments = [];
+        for (const h of hist) {
+          const { repo, ...rest } = h;
+          const sig = JSON.stringify(rest, Object.keys(rest).sort());
+          const seg = segments.find((x) => x.sig === sig);
+          if (seg) seg.repos.push(repo);
+          else segments.push({ ...rest, sig, repos: [repo] });
+        }
+        const shown = g.repos.filter((r) => !state.repo || r === state.repo).length;
+        return { segments, single: segments.length === 1 && segments[0].repos.length === shown ? segments[0] : null };
+      }
+      const historyBadges = (h) => [
+        h.change ? el("span", {
+          class: "badge " + (h.change === "new" ? "b-accent" : h.change === "reconsidered" ? "b-warn" : "b-skip"),
+          text: h.change === "new" ? "new" : h.change === "reconsidered" ? "kept last time" : "still open",
+          ...term("change", h.change),
+        }) : null,
+        h.previousVerdict ? el("span", { class: "badge b-skip", text: `was ${h.previousVerdict}`, ...term("change", "was") }) : null,
+        h.sameCommit ? el("span", { class: "badge b-warn", text: "same commit", ...term("change", "same-commit") }) : null,
+      ];
+      const historyLines = (h) => [
+        h.change === "reconsidered" && h.keptReason ? el("div", { class: "note-l" }, el("b", { text: "Kept last time: " }), h.keptReason) : null,
+        h.changeReason ? el("div", { class: "note-l" }, el("b", { text: "What changed: " }), h.changeReason) : null,
+        h.unexplained ? el("div", { class: "note-l warn" }, "No reason given for the change, although the repo is at the same commit.") : null,
+      ];
+
       function renderDecide() {
         const d = state.detail;
         const dv = d.decide;
@@ -1096,17 +1128,13 @@
             el("span", { class: "num", text: fmtNumbers(g.numbers) }),
             el("span", { class: "pkg", text: g.label }),
             el("span", { class: "badge " + verdictTone(g.verdict), text: g.verdict, ...term("verdict", g.verdict) }),
-            g.change ? el("span", {
-              class: "badge " + (g.change === "new" ? "b-accent" : g.change === "reconsidered" ? "b-warn" : "b-skip"),
-              text: g.change === "new" ? "new" : g.change === "reconsidered" ? "kept last time" : g.newIn ? `still open · new in ${g.newIn.map(shortRepo).join(", ")}` : "still open",
-              ...term("change", g.change),
-            }) : null,
-            g.previousVerdict ? el("span", { class: "badge b-skip", text: `was ${g.previousVerdict}`, ...term("change", "was") }) : null,
-            g.sameCommit ? el("span", { class: "badge b-warn", text: "same commit", ...term("change", "same-commit") }) : null),
+            ...(cardHistory(g).single ? historyBadges(cardHistory(g).single) : [])),
           el("div", { class: "repos", text: (g.repos.length > 1 ? `${g.repos.length} repos: ` : "") + g.repos.map(shortRepo).join(", "), title: g.repos.join(", ") }),
           g.summary ? el("div", { class: "why", text: g.summary }) : null,
-          g.change === "reconsidered" && g.keptReason ? el("div", { class: "note-l" }, el("b", { text: "Kept last time: " }), g.keptReason) : null,
-          g.changeReason ? el("div", { class: "note-l" }, el("b", { text: "What changed: " }), g.changeReason) : null,
+          cardHistory(g).single
+            ? historyLines(cardHistory(g).single)
+            : cardHistory(g).segments.map((seg) => el("div", { class: "note-l hist" },
+                el("div", { class: "hist-top" }, el("b", { text: seg.repos.map(shortRepo).join(", ") }), historyBadges(seg)), historyLines(seg))),
           (g.interactions || []).map((ix) => el("div", { class: "note-l ix" }, el("b", { text: `Interacts with ${ix.number ? "#" + ix.number + " " : ""}${ix.label}: ` }), ix.note)),
           el("div", { class: "facts" },
             g.runtimeClosureDelta !== undefined ? el("span", { class: "metric", ...term("metric", "runtime") }, "Runtime Δ ", el("b", { text: fmtDelta(g.runtimeClosureDelta) })) : null,
@@ -1172,6 +1200,8 @@
                   el("span", { class: "badge " + verdictTone(r.verdict), text: `was ${r.verdict}`, ...term("verdict", r.verdict) }),
                 ),
                 el("div", { class: "note", text: r.outcome }),
+                r.sameCommit ? el("div", { class: "note" }, el("span", { class: "badge b-warn", text: "same commit", ...term("change", "same-commit") }), " ",
+                  r.changeReason ? `What changed: ${r.changeReason}` : el("span", { style: { color: "var(--warn)" }, text: "No reason given for the change." })) : null,
               )))
             : null,
         );

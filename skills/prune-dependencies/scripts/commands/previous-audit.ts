@@ -51,8 +51,10 @@ export async function cliPreviousAudit(argv: string[]): Promise<void> {
         sameCommit,
         note:
           sameCommit === true
-            ? "Same commit as last time: keep these verdicts unless you find evidence the last audit missed, and say what it is in changeReason."
-            : "Start from these verdicts. Change one only for a reason (code or lockfile changes since the last commit, new advisories, new evidence) and say what it is in changeReason.",
+            ? "Same commit as last time: keep these verdicts unless you find evidence the last audit missed or an error you can show, and say what it is in changeReason."
+            : sameCommit === null
+              ? "Commit unknown (a SHA is missing, e.g. a --here audit): compare the manifests and lockfiles with what this audit describes, start from its verdicts, and explain any change in changeReason."
+              : "Start from these verdicts. Change one only for a reason (code or lockfile changes since previousHeadSha, new advisories, new evidence, an error you can show) and say what it is in changeReason.",
         shortlist: (Array.isArray(s.shortlist) ? s.shortlist : []).map((i) => ({
           slug: i.slug,
           packageName: i.packageName,

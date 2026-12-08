@@ -95,6 +95,7 @@ offline `report.html`:
 
 `changeReason` is set only when the verdict differs from the repo's last audit
 (`cli.ts previous-audit`): the new evidence or code change that justifies it.
+A `keptDeps` entry takes it too, when the last audit had flagged the package.
 The report shows it under the item, and labels items the last audit had kept
 as "kept last time" (with the old reason) instead of "new", and repos audited at
 the same commit as last time. `interactions` lists other shortlist items in the

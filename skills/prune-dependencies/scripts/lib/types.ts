@@ -412,6 +412,8 @@ export interface KeptDependencyItem {
   ecosystem?: string;
   verdict: "keep" | "keep-core";
   reason: string;
+  /** Why it is kept now when the repo's last audit flagged it (see `cli.ts previous-audit`). */
+  changeReason?: string;
 }
 
 export interface RepoStateRecord {

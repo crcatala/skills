@@ -52,6 +52,8 @@ import {
 import {
   buildDecideView,
   buildRunDecisions,
+  historySegments,
+  type HistorySegment,
   METRIC_HELP,
   shortlistLabel,
   type AuditComparison,
@@ -419,19 +421,24 @@ function decisionMetricsMd(g: DecisionGroup): string[] {
   return out;
 }
 
-function changeLabel(g: DecisionGroup): string | null {
-  const same = g.sameCommit ? ", same commit as last time" : "";
-  if (g.change === "new") return `new since last audit${same}`;
-  if (g.change === "reconsidered") return `kept last time${same}`;
-  if (g.change === "still-open") {
-    const notes = [
-      ...(g.previousVerdict ? [`was ${escapeMdText(g.previousVerdict)}`] : []),
-      ...(g.newIn?.length ? [`new in ${escapeMdText(g.newIn.join(", "))}`] : []),
-      ...(g.previousVerdict && g.sameCommit ? ["same commit as last time"] : []),
-    ];
+function changeLabel(h: HistorySegment): string | null {
+  const same = h.sameCommit ? "same commit as last time" : "";
+  if (h.change === "new") return `new since last audit${same ? `, ${same}` : ""}`;
+  if (h.change === "reconsidered") return `kept last time${same ? `, ${same}` : ""}`;
+  if (h.change === "still-open") {
+    const notes = [...(h.previousVerdict ? [`was ${escapeMdText(h.previousVerdict)}`] : []), ...(same ? [same] : [])];
     return `still open${notes.length ? ` (${notes.join("; ")})` : ""}`;
   }
   return null;
+}
+
+/** The lines under a Decide entry that explain one history segment. */
+function historyDetailMd(h: HistorySegment): string[] {
+  return [
+    ...(h.change === "reconsidered" && h.keptReason ? [`Kept last time: ${escapeMdText(h.keptReason)}`] : []),
+    ...(h.changeReason ? [`What changed: ${escapeMdText(h.changeReason)}`] : []),
+    ...(h.unexplained ? ["No reason given for the change, although the repo is at the same commit."] : []),
+  ];
 }
 
 function renderDecideMarkdown(decide: DecideView, meta: RunMeta | null): string[] {
@@ -470,15 +477,23 @@ function renderDecideMarkdown(decide: DecideView, meta: RunMeta | null): string[
         `${escapeMdText(g.verdict)}`,
         g.repos.length > 1 ? `${g.repos.length} repos: ${escapeMdText(g.repos.join(", "))}` : escapeMdText(g.repos[0] ?? ""),
         ...decisionMetricsMd(g),
-        ...(changeLabel(g) ? [`_${changeLabel(g)}_`] : []),
       ];
+      // One history for every repo reads inline; differing histories get a line per repo.
+      const segments = historySegments(g.history);
+      const single = segments.length === 1 && segments[0].repos.length === g.repos.length ? segments[0] : null;
+      const label = single ? changeLabel(single) : null;
+      if (label) head.push(`_${label}_`);
       // Two trailing spaces: a hard line break, so viewers do not run the lines together.
       lines.push(`- ${head.join(" · ")}  `);
       if (g.summary) lines.push(`  ${escapeMdText(g.summary)}  `);
-      if (g.change === "reconsidered" && g.keptReason) {
-        lines.push(`  Kept last time: ${escapeMdText(g.keptReason)}  `);
+      if (single) {
+        for (const line of historyDetailMd(single)) lines.push(`  ${line}  `);
+      } else {
+        for (const seg of segments) {
+          const parts = [changeLabel(seg), ...historyDetailMd(seg)].filter(Boolean);
+          if (parts.length) lines.push(`  ${escapeMdText(seg.repos.join(", "))}: ${parts.join(". ")}  `);
+        }
       }
-      if (g.changeReason) lines.push(`  What changed: ${escapeMdText(g.changeReason)}  `);
       for (const ix of g.interactions ?? []) {
         const ref = ix.number !== undefined ? `#${ix.number} ${ix.label}` : ix.label;
         lines.push(`  Interacts with ${escapeMdText(ref)}: ${escapeMdText(ix.note)}  `);
@@ -521,8 +536,12 @@ function renderComparisonMarkdown(comparison: AuditComparison | null): string[] 
   if (comparison.resolved.length > 0) {
     lines.push("Resolved since then:", "");
     for (const r of comparison.resolved) {
+      const notes = [
+        ...(r.sameCommit ? ["same commit as last time"] : []),
+        ...(r.changeReason ? [`what changed: ${escapeMdText(r.changeReason)}`] : r.sameCommit ? ["no reason given"] : []),
+      ];
       lines.push(
-        `- **${escapeMdText(r.repo)}** — \`${escapeMdText(r.label)}\` (${escapeMdText(r.verdict)}): ${escapeMdText(r.outcome)}`,
+        `- **${escapeMdText(r.repo)}** — \`${escapeMdText(r.label)}\` (${escapeMdText(r.verdict)}): ${escapeMdText(r.outcome)}${notes.length ? ` _(${notes.join("; ")})_` : ""}`,
       );
     }
     lines.push("");

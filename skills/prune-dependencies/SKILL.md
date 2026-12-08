@@ -147,9 +147,12 @@ or fewer, a single `researching` emit is enough.
 
    Start from its verdicts and kept list. Change one only for a reason: code or
    lockfile changes since `previousHeadSha` (`git diff --stat <previousHeadSha> HEAD`
-   in the audit worktree), a new advisory, or evidence the last audit missed.
-   Write that reason in the item's `changeReason`. With `sameCommit: true`,
-   only new evidence counts; a different reading of the same facts does not.
+   in the audit worktree), a new advisory, evidence the last audit missed, or a
+   factual error in it you can show. Write that reason in the item's
+   `changeReason` (on the kept entry when an item moves to `keptDeps`). With
+   `sameCommit: true`, a different reading of the same facts is not a reason.
+   When either SHA is null (`--here` audits record none), compare the manifests
+   and lockfiles with what the last audit describes instead.
 2. **Inventory** (emit `inventorying`; `references/ecosystems.md`): find manifests and lockfiles,
    group direct deps by role, compute weights with the bundled stdlib helper:
 

@@ -69,23 +69,52 @@ export interface DecisionGroup {
   exclusivePackages?: number;
   runtimeClosureDelta?: number;
   summary: string;
-  /** Set when the previous audit covered these repos. */
-  change?: ChangeTag;
-  /** Repos where the item is new, when it is new in some repos and still open in others. */
-  newIn?: string[];
-  /** The verdict the last audit gave, when it differs. */
-  previousVerdict?: PruneVerdict;
-  /** Why the last audit kept it, when this audit flags it again (`reconsidered`). */
-  keptReason?: string;
   /**
-   * Set when the verdict is new, reconsidered or changed although the repo is at
-   * the same commit as last time: the judgment changed, not the code.
+   * How each repo's item relates to that repo's last audit. Kept per repo: one
+   * card can be still open in one repo and kept last time in another.
    */
-  sameCommit?: boolean;
-  /** The auditor's explanation of what changed since the last audit (`changeReason`). */
-  changeReason?: string;
+  history: RepoHistory[];
   /** Other shortlist items this one affects, numbered like the gate when they can be picked. */
   interactions?: Array<{ repo: string; label: string; number?: number; note: string }>;
+}
+
+export interface RepoHistory {
+  repo: string;
+  /** Unset when the repo was not compared (first audit, or no comparison). */
+  change?: ChangeTag;
+  /** The verdict the last audit gave, when it differs. */
+  previousVerdict?: PruneVerdict;
+  /** Why the last audit kept it (`reconsidered`), when it gave a reason. */
+  keptReason?: string;
+  /**
+   * The verdict is new, reconsidered or changed although the repo is at the same
+   * commit as last time: the judgment changed, not the code.
+   */
+  sameCommit?: boolean;
+  /** The auditor's explanation of what changed (`changeReason`). */
+  changeReason?: string;
+  /** A same-commit change with no `changeReason`: the auditor broke the consistency rule. */
+  unexplained?: boolean;
+}
+
+/** Repos whose history reads the same, so a card can say it once. */
+export interface HistorySegment extends Omit<RepoHistory, "repo"> {
+  repos: string[];
+}
+
+export function historySegments(history: RepoHistory[]): HistorySegment[] {
+  const out: HistorySegment[] = [];
+  for (const h of history) {
+    const { repo, ...rest } = h;
+    const sig = JSON.stringify(rest, Object.keys(rest).sort());
+    const seg = out.find((x) => {
+      const { repos: _r, ...other } = x;
+      return JSON.stringify(other, Object.keys(other).sort()) === sig;
+    });
+    if (seg) seg.repos.push(repo);
+    else out.push({ repos: [repo], ...rest });
+  }
+  return out;
 }
 
 export interface ResolvedItem {
@@ -95,8 +124,14 @@ export interface ResolvedItem {
   packageName: string;
   ecosystem: string;
   verdict: PruneVerdict;
+  /** decided: a ledger decision; kept: now on the kept list; dropped: neither. */
+  kind: "decided" | "kept" | "dropped";
   /** What became of it, from this audit's ledger and kept lists. */
   outcome: string;
+  /** Kept or dropped although the repo is at the same commit as last time. */
+  sameCommit?: boolean;
+  /** The auditor's explanation, from the kept entry's `changeReason`. */
+  changeReason?: string;
 }
 
 export interface AuditComparison {
@@ -225,18 +260,18 @@ function weight(g: DecisionGroup): number {
   return Math.max(g.exclusivePackages ?? 0, -(g.runtimeClosureDelta ?? 0));
 }
 
-const CHANGE_RANK: Record<ChangeTag, number> = { "still-open": 2, reconsidered: 1, new: 0 };
-
 export function buildDecideView(
   meta: RunMeta | null,
   shortlist: FleetShortlistItem[],
   comparison: AuditComparison | null,
 ): DecideView {
-  // Interactions name another item in the same repo by slug or package name.
-  const byRef = new Map<string, FleetShortlistItem>();
+  // Interactions name another item in the same repo by slug or, failing that, package name.
+  const bySlug = new Map<string, FleetShortlistItem>();
+  const byPackage = new Map<string, FleetShortlistItem>();
   for (const item of shortlist) {
-    byRef.set(`${item.repo}\u0000${item.slug.toLowerCase()}`, item);
-    byRef.set(`${item.repo}\u0000${item.packageName.toLowerCase()}`, item);
+    bySlug.set(`${item.repo}\u0000${item.slug.toLowerCase()}`, item);
+    const pkgKey = `${item.repo}\u0000${item.packageName.toLowerCase()}`;
+    if (!byPackage.has(pkgKey)) byPackage.set(pkgKey, item);
   }
   const sameCommit = new Set(comparison?.sameCommitRepos ?? []);
   const groups = new Map<string, DecisionGroup & { deltaCount: number; items: number; written: boolean }>();
@@ -269,6 +304,7 @@ export function buildDecideView(
         risk: item.risk,
         confidence: item.confidence,
         summary: firstSentence(item.reason),
+        history: [],
         deltaCount: 0,
         items: 0,
         written: false,
@@ -298,16 +334,25 @@ export function buildDecideView(
     }
     const tag = comparison?.tags[item.candId];
     const previousVerdict = comparison?.previousVerdicts[item.candId];
-    if (previousVerdict) g.previousVerdict = previousVerdict;
     const keptReason = comparison?.keptReasons[item.candId];
-    if (keptReason && !g.keptReason) g.keptReason = keptReason;
-    if (tag === "new" || tag === "reconsidered") g.newIn = [...(g.newIn ?? []), item.repo];
-    if (tag && (!g.change || CHANGE_RANK[tag] > CHANGE_RANK[g.change])) g.change = tag;
-    if (sameCommit.has(item.repo) && (tag === "new" || tag === "reconsidered" || previousVerdict)) g.sameCommit = true;
-    if (!g.changeReason && item.changeReason?.trim()) g.changeReason = firstSentence(item.changeReason, 240);
+    const changed = tag === "new" || tag === "reconsidered" || Boolean(previousVerdict);
+    const atSameCommit = sameCommit.has(item.repo) && changed;
+    const changeReason = item.changeReason?.trim() ? firstSentence(item.changeReason, 240) : undefined;
+    if (tag || changeReason) {
+      g.history.push({
+        repo: item.repo,
+        ...(tag ? { change: tag } : {}),
+        ...(previousVerdict ? { previousVerdict } : {}),
+        ...(keptReason ? { keptReason } : {}),
+        ...(atSameCommit ? { sameCommit: true } : {}),
+        ...(changeReason ? { changeReason } : {}),
+        ...(atSameCommit && !changeReason ? { unexplained: true } : {}),
+      });
+    }
     for (const ix of Array.isArray(item.interactions) ? item.interactions : []) {
       if (!ix || typeof ix.with !== "string" || typeof ix.note !== "string" || !ix.note.trim()) continue;
-      const other = byRef.get(`${item.repo}\u0000${ix.with.trim().toLowerCase()}`);
+      const ref = `${item.repo}\u0000${ix.with.trim().toLowerCase()}`;
+      const other = bySlug.get(ref) ?? byPackage.get(ref);
       const entry = {
         repo: item.repo,
         label: other ? shortlistLabel(other.packageName, other.slug) : ix.with.trim(),
@@ -315,7 +360,8 @@ export function buildDecideView(
         note: firstSentence(ix.note, 200),
       };
       const list = (g.interactions ??= []);
-      if (!list.some((x) => x.label === entry.label && x.note === entry.note)) list.push(entry);
+      const same = (x: typeof entry) => x.repo === entry.repo && x.number === entry.number && x.label === entry.label && x.note === entry.note;
+      if (!list.some(same)) list.push(entry);
     }
   }
 
@@ -324,8 +370,8 @@ export function buildDecideView(
     const { deltaCount, items, written: _written, ...g } = raw;
     // A summed runtime delta that misses some repos would understate the total.
     if (deltaCount !== items) delete g.runtimeClosureDelta;
-    if (g.change !== "still-open" || !g.newIn?.length) delete g.newIn;
     g.repos.sort();
+    g.history.sort((a, b) => a.repo.localeCompare(b.repo));
     g.tier = decisionTier(g);
     tiers.find((t) => t.id === g.tier)?.groups.push(g);
   }
@@ -437,7 +483,39 @@ function shortlistKeys(rs: RepoStateRecord): Map<string, ShortlistKey> {
   return out;
 }
 
-function resolvedOutcome(current: RepoStateRecord, ecosystem: string, packageName: string): string {
+/**
+ * Keys a kept entry answers to: its whole name, and each package of a grouped
+ * entry such as "kleur, picocolors" or "colors (kleur, picocolors)".
+ */
+function keptEntryKeys(ecosystem: string, packageName: string): string[] {
+  const { head, packages } = parsePackageName(packageName);
+  return [packageKey(ecosystem, packageName), ...(head ? [packageKey(ecosystem, head)] : []), ...packages.map((p) => packageKey(ecosystem, p))];
+}
+
+/** What a repo's audit kept, by package key: its kept list and any keep verdicts on its shortlist. */
+function keptIndex(rs: RepoStateRecord, fallbackEcosystem: string): Map<string, { reason: string; changeReason?: string }> {
+  const out = new Map<string, { reason: string; changeReason?: string }>();
+  const eco = (x: { ecosystem?: unknown }) => (typeof x.ecosystem === "string" && x.ecosystem.trim() ? x.ecosystem.trim() : fallbackEcosystem);
+  const add = (x: { packageName?: unknown; ecosystem?: unknown; reason?: unknown; changeReason?: unknown }) => {
+    if (!x || typeof x.packageName !== "string") return;
+    const entry = {
+      reason: typeof x.reason === "string" ? x.reason.trim() : "",
+      ...(typeof x.changeReason === "string" && x.changeReason.trim() ? { changeReason: x.changeReason.trim() } : {}),
+    };
+    for (const key of keptEntryKeys(eco(x), x.packageName)) if (!out.has(key)) out.set(key, entry);
+  };
+  for (const k of Array.isArray(rs.keptDeps) ? rs.keptDeps : []) add(k);
+  for (const i of Array.isArray(rs.shortlist) ? rs.shortlist : []) {
+    if (i && (i.verdict === "keep" || i.verdict === "keep-core")) add(i);
+  }
+  return out;
+}
+
+function resolvedOutcome(
+  current: RepoStateRecord,
+  ecosystem: string,
+  packageName: string,
+): Pick<ResolvedItem, "kind" | "outcome" | "changeReason"> {
   const key = packageKey(ecosystem, packageName);
   const named = (x: { packageName?: unknown; ecosystem?: unknown }) =>
     typeof x?.packageName === "string" &&
@@ -445,11 +523,17 @@ function resolvedOutcome(current: RepoStateRecord, ecosystem: string, packageNam
   const decided = (Array.isArray(current.previouslyDecided) ? current.previouslyDecided : []).find(named);
   if (decided) {
     const when = decided.decidedAt ? ` (${decided.decidedAt})` : "";
-    return `Decided: ${decided.verdict}${when}${decided.note ? `. ${decided.note}` : ""}`;
+    return { kind: "decided", outcome: `Decided: ${decided.verdict}${when}${decided.note ? `. ${decided.note}` : ""}` };
   }
-  const kept = (Array.isArray(current.keptDeps) ? current.keptDeps : []).find(named);
-  if (kept) return `Now kept${kept.reason ? `: ${kept.reason}` : ""}`;
-  return "Not in this audit's shortlist: removed, no longer a candidate, or not reached";
+  const kept = keptIndex(current, ecosystem).get(key);
+  if (kept) {
+    return {
+      kind: "kept",
+      outcome: `Now kept${kept.reason ? `: ${kept.reason}` : ""}`,
+      ...(kept.changeReason ? { changeReason: firstSentence(kept.changeReason, 240) } : {}),
+    };
+  }
+  return { kind: "dropped", outcome: "Not in this audit's shortlist: removed, no longer a candidate, or not reached" };
 }
 
 /**
@@ -490,9 +574,12 @@ export function compareWithPreviousAudit(
     const before = shortlistKeys(prev.state);
     prevKeysByRepo.set(rs.repo, before);
     const now = shortlistKeys(rs);
+    const atSameCommit = sameCommitRepos.includes(rs.repo);
     for (const [key, item] of before) {
       if (now.has(key)) continue;
-      resolved.push({ repo: rs.repo, ...item, outcome: resolvedOutcome(rs, item.ecosystem, item.packageName) });
+      const outcome = resolvedOutcome(rs, item.ecosystem, item.packageName);
+      // A ledger decision is a resolution; kept or dropped at the same commit is a change of judgment.
+      resolved.push({ repo: rs.repo, ...item, ...outcome, ...(atSameCommit && outcome.kind !== "decided" ? { sameCommit: true } : {}) });
     }
   }
 
@@ -512,15 +599,11 @@ export function compareWithPreviousAudit(
       if (match.verdict !== item.verdict) previousVerdicts[item.candId] = match.verdict;
       stillOpenCount += 1;
     } else {
-      const key = packageKey(item.ecosystem, item.packageName);
-      const kept = (Array.isArray(prevStateByRepo.get(item.repo)?.keptDeps) ? prevStateByRepo.get(item.repo)!.keptDeps! : []).find(
-        (k) =>
-          k && typeof k.packageName === "string" &&
-          packageKey(typeof k.ecosystem === "string" && k.ecosystem.trim() ? k.ecosystem.trim() : item.ecosystem, k.packageName) === key,
-      );
+      const prevState = prevStateByRepo.get(item.repo);
+      const kept = prevState ? keptIndex(prevState, item.ecosystem).get(packageKey(item.ecosystem, item.packageName)) : undefined;
       if (kept) {
         tags[item.candId] = "reconsidered";
-        keptReasons[item.candId] = typeof kept.reason === "string" && kept.reason.trim() ? kept.reason.trim() : kept.verdict;
+        if (kept.reason) keptReasons[item.candId] = kept.reason;
         reconsideredCount += 1;
       } else {
         tags[item.candId] = "new";

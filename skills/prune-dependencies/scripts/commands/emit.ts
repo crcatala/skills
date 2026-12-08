@@ -199,9 +199,7 @@ export async function cliEmit(argv: string[]): Promise<void> {
             ...(typeof rec.changeReason === "string" && rec.changeReason.trim()
               ? { changeReason: rec.changeReason.trim() }
               : {}),
-            ...(normalizeInteractions(rec.interactions).length
-              ? { interactions: normalizeInteractions(rec.interactions) }
-              : {}),
+            ...((ix) => (ix.length ? { interactions: ix } : {}))(normalizeInteractions(rec.interactions)),
             ...(typeof rec.exclusivePackages === "number" && Number.isFinite(rec.exclusivePackages)
               ? { exclusivePackages: rec.exclusivePackages }
               : {}),

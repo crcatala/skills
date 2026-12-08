@@ -178,11 +178,12 @@ describe("comparison with the previous audit", () => {
       );
       const groups = detail.decide.tiers.flatMap((t) => t.groups);
       const by = (label: string) => groups.find((g) => g.label === label)!;
-      assert.equal(by("keytar").change, "still-open");
-      assert.equal(by("ora").change, "still-open");
-      assert.equal(by("ora").previousVerdict, "inline");
-      assert.equal(by("new-dep").change, "new");
-      assert.equal(by("debug").change, undefined);
+      const hist = (label: string) => by(label).history[0];
+      assert.equal(hist("keytar").change, "still-open");
+      assert.equal(hist("ora").change, "still-open");
+      assert.equal(hist("ora").previousVerdict, "inline");
+      assert.equal(hist("new-dep").change, "new");
+      assert.deepEqual(by("debug").history, []);
 
       // A --from-audit run compares the audit it reused with the one before it.
       const resumed = writeRun(runs, "20261202-090000-dddddd", { fromAuditRunId: "20261201-090000-cccccc", mode: "dry-run" }, {
@@ -385,22 +386,20 @@ describe("audit consistency: kept last time, same commit, change reasons, intera
       const groups = detail.decide.tiers.flatMap((t) => t.groups);
       const by = (label: string) => groups.find((g) => g.label === label)!;
       const kleur = by("kleur");
-      assert.equal(kleur.change, "reconsidered");
-      assert.equal(kleur.keptReason, "0 deps");
-      assert.equal(kleur.sameCommit, true);
+      assert.deepEqual(kleur.history, [{ repo: "acme/a", change: "reconsidered", keptReason: "0 deps", sameCommit: true, unexplained: true }]);
       const oraNumber = detail.shortlist.find((x) => x.packageName === "ora")!.number;
       assert.deepEqual(kleur.interactions, [{ repo: "acme/a", label: "ora", number: oraNumber, note: "Moot for users if ora is bundled" }]);
       const ora = by("ora");
-      assert.equal(ora.previousVerdict, "swap");
-      assert.equal(ora.sameCommit, true);
-      assert.equal(ora.changeReason, "Only two call sites remain after src/ui was deleted");
+      assert.deepEqual(ora.history, [{
+        repo: "acme/a", change: "still-open", previousVerdict: "swap", sameCommit: true,
+        changeReason: "Only two call sites remain after src/ui was deleted",
+      }]);
       // acme/b moved on to a new commit: a new item there is not a change of judgment.
-      assert.equal(by("debug").change, "new");
-      assert.equal(by("debug").sameCommit, undefined);
+      assert.deepEqual(by("debug").history, [{ repo: "acme/b", change: "new" }]);
 
       const md = readFileSync(generateReport({ runDir: current }).mdPath, "utf8");
       assert.match(md, /`kleur`\*\* · replace-native · acme\/a .*_kept last time, same commit as last time_/);
-      assert.match(md, /  Kept last time: 0 deps {2}\n/);
+      assert.match(md, /  Kept last time: 0 deps {2}\n  No reason given for the change, although the repo is at the same commit\. {2}\n/);
       assert.match(md, new RegExp(`  Interacts with #${oraNumber} ora: Moot for users if ora is bundled {2}\\n`));
       assert.match(md, /_still open \(was swap; same commit as last time\)_/);
       assert.match(md, /  What changed: Only two call sites remain after src\/ui was deleted {2}\n/);
@@ -417,6 +416,85 @@ describe("audit consistency: kept last time, same commit, change reasons, intera
       assert.deepEqual(out.keptDeps.map((x: { packageName: string }) => x.packageName), ["kleur"]);
       const none = JSON.parse(execFileSync(process.execPath, [cli, "previous-audit", "--run-dir", current, "--repo", "acme/new"], { encoding: "utf8" }));
       assert.equal(none.found, false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("review follow-ups on audit consistency", () => {
+  test("a card keeps each repo's history apart, and kept entries match by any listed package", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "prune-mixed-history-"));
+    try {
+      const runs = join(tmp, "runs");
+      writeRun(runs, "20261101-090000-aaaaaa", {}, {
+        "acme/a": { auditHeadSha: "aaa", shortlist: [item("kleur", { verdict: "replace-native" }), item("twine")] },
+        // Kept as part of a grouped entry, and as a keep verdict on the shortlist.
+        "acme/b": { auditHeadSha: "bbb", shortlist: [item("chalk", { verdict: "keep" })], keptDeps: [{ packageName: "colors (kleur, picocolors)", verdict: "keep", reason: "0 deps" }] },
+      });
+      const current = writeRun(runs, "20261201-090000-cccccc", {}, {
+        "acme/a": {
+          auditHeadSha: "aaa",
+          shortlist: [item("kleur", { verdict: "replace-native" })],
+          keptDeps: [{ packageName: "twine", verdict: "keep", reason: "needed for twine check" }],
+        },
+        "acme/b": { auditHeadSha: "bbb", shortlist: [item("kleur", { verdict: "replace-native", changeReason: "Node 22 floor makes styleText available" }), item("chalk", { verdict: "replace-native" })] },
+      });
+      const detail = buildRunDetail(current);
+      const groups = detail.decide.tiers.flatMap((t) => t.groups);
+      const kleur = groups.find((g) => g.label === "kleur")!;
+      assert.deepEqual(kleur.history, [
+        { repo: "acme/a", change: "still-open" },
+        { repo: "acme/b", change: "reconsidered", keptReason: "0 deps", sameCommit: true, changeReason: "Node 22 floor makes styleText available" },
+      ]);
+      const chalk = groups.find((g) => g.label === "chalk")!;
+      assert.deepEqual(chalk.history, [{ repo: "acme/b", change: "reconsidered", keptReason: "Reason for chalk.", sameCommit: true, unexplained: true }]);
+
+      // Flagged last time, kept now at the same commit: say so, and say there was no reason.
+      const c = detail.decide.comparison!;
+      const twine = c.resolved.find((r) => r.packageName === "twine")!;
+      assert.equal(twine.kind, "kept");
+      assert.equal(twine.sameCommit, true);
+
+      const md = readFileSync(generateReport({ runDir: current }).mdPath, "utf8");
+      assert.match(md, /  acme\/a: still open {2}\n  acme\/b: kept last time, same commit as last time\. Kept last time: 0 deps\. What changed: Node 22 floor makes styleText available {2}\n/);
+      assert.match(md, /`twine` \(swap\): Now kept: needed for twine check _\(same commit as last time; no reason given\)_/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("interactions prefer an exact slug and keep distinct numbers; unknown targets show as written", () => {
+    const repoStates = [{
+      repo: "acme/a",
+      phase: "audited",
+      shortlist: [
+        item("ora", { slug: "ora", interactions: [{ with: "colors", note: "Shares output code" }, { with: "missing-thing", note: "Unknown target" }] }),
+        // Its package name is "colors", but another item's slug is exactly "colors".
+        item("colors", { slug: "colors-pkg" }),
+        item("kleur", { slug: "colors" }),
+      ],
+    }] as RepoStateRecord[];
+    const { shortlist } = buildFleetShortlist(repoStates, []);
+    const view = buildDecideView({ runId: "r", finishedAt: "x" } as RunMeta, shortlist, null);
+    const ora = view.tiers.flatMap((t) => t.groups).find((g) => g.label === "ora")!;
+    const kleurNumber = shortlist.find((x) => x.slug === "colors")!.number;
+    assert.deepEqual(ora.interactions, [
+      { repo: "acme/a", label: "kleur", number: kleurNumber, note: "Shares output code" },
+      { repo: "acme/a", label: "missing-thing", note: "Unknown target" },
+    ]);
+  });
+
+  test("previous-audit says when the commit is unknown", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "prune-null-sha-"));
+    try {
+      const runs = join(tmp, "runs");
+      writeRun(runs, "20261101-090000-aaaaaa", {}, { "acme/a": { shortlist: [item("ora")] } });
+      const current = writeRun(runs, "20261201-090000-cccccc", {}, { "acme/a": { shortlist: [] } });
+      const cli = fileURLToPath(new URL("../scripts/cli.ts", import.meta.url));
+      const out = JSON.parse(execFileSync(process.execPath, [cli, "previous-audit", "--run-dir", current, "--repo", "acme/a"], { encoding: "utf8" }));
+      assert.equal(out.sameCommit, null);
+      assert.match(out.note, /Commit unknown/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

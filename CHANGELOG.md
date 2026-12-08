@@ -59,8 +59,9 @@ separately unless they carry `metadata.version` for their own breaking changes.
   auditor a repo's last verdicts, kept list and whether the commit changed; SKILL.md asks it to start from them and
   record any changed verdict's evidence in a new shortlist field, `changeReason`. The report labels items the last
   audit had kept as "kept last time" (with the old reason) instead of "new", flags repos audited at the same
-  commit, and shows `changeReason` and new `interactions` between items (e.g. "moot if #1 lands"). Every
-  shortlist item should carry a `summary`, including carried-over ones.
+  commit (including items kept or dropped there), marks a same-commit change with no `changeReason` as
+  unexplained, keeps each repo's history apart on a grouped card, and shows new `interactions` between items
+  (e.g. "moot if #1 lands"). Every shortlist item should carry a `summary`, including carried-over ones.
 - `prune-dependencies`: Phase A steps run in the order inventory → triage → OSV scan → research, so research
   can use the advisories. Research progress emits are required when a repo has more than 3 candidates.
   `used-surface.md` lives in the candidate's `proof/` directory (older runs' location still read).
