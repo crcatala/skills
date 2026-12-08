@@ -4,8 +4,8 @@
  * helpers shared across `commands/report.ts`, `lib/monitor/{data,tui}.ts`,
  * and `lib/finalize.ts`.
  */
-import { lstatSync, readdirSync } from "node:fs";
-import { basename, isAbsolute, join } from "node:path";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { basename, isAbsolute, join, relative } from "node:path";
 import { formatAgentLabel } from "./harnesses.ts";
 import {
   addSpawnUsage,
@@ -27,6 +27,7 @@ import {
   type LedgerRecheckItem,
   type OsvUpgradeAlert,
   type PreviouslyDecidedItem,
+  type ProofPath,
   type PruneVerdict,
   type RepoStateRecord,
   type RubricLevel,
@@ -192,23 +193,52 @@ export function candidateKeyForWorkerDescription(
 ): string | undefined {
   if (!/^\s*worker\b/i.test(description)) return undefined;
   const lower = description.toLowerCase();
-  const fullHits: CandidateStateRecord[] = [];
-  const shortHits: CandidateStateRecord[] = [];
-  for (const c of candidates) {
+  const matchUnique = (
+    predicate: (c: CandidateStateRecord) => boolean,
+  ): string | undefined => {
+    const fullHits: CandidateStateRecord[] = [];
+    const shortHits: CandidateStateRecord[] = [];
+    for (const c of candidates) {
+      if (!predicate(c)) continue;
+      const repoLower = c.repo.toLowerCase();
+      const repoShort = repoLower.split("/")[1] ?? repoLower;
+      if (lower.includes(repoLower)) fullHits.push(c);
+      else if (lower.includes(repoShort)) shortHits.push(c);
+    }
+    if (fullHits.length === 1) return candidateKey(fullHits[0].repo, fullHits[0].slug);
+    if (fullHits.length === 0 && shortHits.length === 1) {
+      return candidateKey(shortHits[0].repo, shortHits[0].slug);
+    }
+    return undefined;
+  };
+
+  // 1. Exact slug or packageName substring match.
+  const exact = matchUnique((c) => {
     const slug = c.slug.toLowerCase();
     const pkg = (c.packageName ?? c.slug).toLowerCase();
-    const hasPkg = lower.includes(slug) || lower.includes(pkg);
-    if (!hasPkg) continue;
-    const repoLower = c.repo.toLowerCase();
-    const repoShort = repoLower.split("/")[1] ?? repoLower;
-    if (lower.includes(repoLower)) fullHits.push(c);
-    else if (lower.includes(repoShort)) shortHits.push(c);
+    return lower.includes(slug) || lower.includes(pkg);
+  });
+  if (exact) return exact;
+
+  // 2. Shortened hyphenated slug prefix match (e.g. "dev-extra" -> "dev-extra-to-dependency-group").
+  const tokens = lower.split(/\s+/).filter((t) => t.length >= 4 && t.includes("-"));
+  if (tokens.length > 0) {
+    const prefix = matchUnique((c) => {
+      const slug = c.slug.toLowerCase();
+      const repoLower = c.repo.toLowerCase();
+      const repoShort = repoLower.split("/")[1] ?? repoLower;
+      return tokens.some(
+        (t) =>
+          t !== repoLower &&
+          t !== repoShort &&
+          slug.startsWith(`${t}-`),
+      );
+    });
+    if (prefix) return prefix;
   }
-  if (fullHits.length === 1) return candidateKey(fullHits[0].repo, fullHits[0].slug);
-  if (fullHits.length === 0 && shortHits.length === 1) {
-    return candidateKey(shortHits[0].repo, shortHits[0].slug);
-  }
-  return undefined;
+
+  // 3. Unique Phase B candidate in the matched repo.
+  return matchUnique((c) => c.phase !== "shortlisted");
 }
 
 export function creditNativeWorkers(
@@ -383,6 +413,33 @@ export function formatRunUsageSummary(meta: RunMeta | null): string | null {
 }
 
 // ── Proof & Leftovers Helpers ────────────────────────────────────────────────
+
+const VALID_PROOF_PATHS = new Set<ProofPath>(["characterization", "removal", "differential"]);
+
+/**
+ * Fallback reader for `<candDir>/proof/path.txt` when `state.proofPath` was
+ * not passed via `cli.ts emit --proof-path`. Rejects symlink escapes.
+ */
+export function readProofPathFromDir(candDir: string): ProofPath | undefined {
+  const pathFile = join(candDir, "proof", "path.txt");
+  try {
+    const st = lstatSync(pathFile);
+    if (!st.isFile()) return undefined;
+    const realBase = realpathSync(candDir);
+    const realTarget = realpathSync(pathFile);
+    const rel = relative(realBase, realTarget);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) return undefined;
+    const firstLine = readFileSync(realTarget, "utf8")
+      .split(/\r?\n/)
+      .map((l) => l.trim().toLowerCase())
+      .find(Boolean);
+    return firstLine && VALID_PROOF_PATHS.has(firstLine as ProofPath)
+      ? (firstLine as ProofPath)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export function listProofFiles(candDir: string, emitted: string[]): string[] {
   const out = [...emitted];

@@ -7,6 +7,14 @@ separately unless they carry `metadata.version` for their own breaking changes.
 ## [Unreleased]
 
 ### Added
+- `prune-dependencies`: promoted from `skills/.experimental/` to `skills/prune-dependencies/`. Periodic,
+  stack-agnostic dependency-reduction workflow across one repository or a GitHub owner's fleet (`--audit-only`,
+  `--dry-run`, `--mode draft-pr`, and split `--from-audit <runId>` resumption). Bundles a stdlib lockfile weight
+  and OSV `querybatch` helper (`scripts/lockweight.py` with `Closure`, `Exclusive`, `Runtime Δ`, and
+  `--format osv --osv-chunk`) alongside a zero-dependency Node 22.18+ TypeScript CLI for layered config,
+  bare-mirror worktrees, per-repo leases, guarded blind verification in a detached verify worktree, state-backed
+  draft-PR push gates (never merges), live TUI/SSE web monitoring (`monitor` / `monitor --web` / `--demo`),
+  usage attribution, and self-contained offline `report.html` + `report.md` reports.
 - `renovate-update-dependencies`: optional remote execution on boat.dev (`execution.backend: "boat"`). New
   `cli.ts sandbox` helpers create a throwaway `--no-env`, `--no-snapshots` sandbox per PR from a saved
   snapshot, sync the worktree to it as a git bundle (verified by tree hash; the real branch, HEAD and

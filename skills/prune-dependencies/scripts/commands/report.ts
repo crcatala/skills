@@ -35,6 +35,7 @@ import {
   leftoverProcessLines,
   listProofFiles,
   ORCHESTRATOR_NOT_MEASURED,
+  readProofPathFromDir,
   usageRows,
   verifierBadge,
   verifierConcerns,
@@ -240,8 +241,10 @@ function verifierCellMd(entry: ReportCandidateEntry): string {
 
 function collectCandidateEntries(runDir: string): ReportCandidateEntry[] {
   const states = listCandidateStates(runDir);
-  return states.map((state) => {
-    const dir = candidateDirPath(runDir, state.repo, state.slug);
+  return states.map((rawState) => {
+    const dir = candidateDirPath(runDir, rawState.repo, rawState.slug);
+    const inferredProofPath = rawState.proofPath ? undefined : readProofPathFromDir(dir);
+    const state = inferredProofPath ? { ...rawState, proofPath: inferredProofPath } : rawState;
     const verifier = readVerifierRecord(runDir, state.repo, state.slug);
     const relIfExists = (name: string) => {
       const abs = join(dir, name);

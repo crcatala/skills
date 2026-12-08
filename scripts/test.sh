@@ -6,6 +6,7 @@
 #   - skills/brave-web/test/*.test.js Node tests (installs deps from the lockfile if missing)
 #   - skills/.experimental/release-standard/test/*.test.ts  Node tests (Node 22.18+ runs TypeScript directly)
 #   - skills/renovate-update-dependencies/test/*.test.ts  Node tests (Node 22.18+ runs TypeScript directly)
+#   - skills/prune-dependencies/test/*.test.ts            Node tests (Node 22.18+ runs TypeScript directly)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -56,7 +57,7 @@ if [ -d "$renovate_deps/test" ]; then
     (cd "$renovate_deps" && node --test test/*.test.ts)
 fi
 
-prune_deps=skills/.experimental/prune-dependencies
+prune_deps=skills/prune-dependencies
 if [ -d "$prune_deps/test" ]; then
     echo "• $prune_deps (node --test)"
     (cd "$prune_deps" && node --test test/*.test.ts)
