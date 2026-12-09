@@ -136,6 +136,18 @@ separately unless they carry `metadata.version` for their own breaking changes.
   that 2.6 uses 3–4x more output tokens than 2.5 at low and medium quality.
 
 ### Fixed
+- `grok-research`, `x-search`: work with the unified Grok CLI (2.x). Setup now points to
+  `https://x.ai/cli/unified/install.sh` (or `grok update --channel unified`). On 2.x, `grok -p` runs on the
+  agent host, where the denylist left `Execute` code cells, goals, agent messaging and mode switching available;
+  the scripts now turn those off (`GROK_WORKFLOWS=0`, `GROK_GOAL=0`, `GROK_ACTIVE_AGENT_MESSAGES=0`), and the
+  denylist also names the agent host's own tools (`Shell`, `StrReplace`, `CallMcpTool`, `Execute`, `UpdateGoal`,
+  `SwitchMode` and others). The tool checks read 2.x's PascalCase tool names (`WebSearch`, `XSearch`) and accept
+  its single `XSearch` tool. A warning that a denylist name could not be removed still withholds the result,
+  except for the names each CLI version is expected to warn about (picked by `grok --version`). A sign-in
+  through a unified (`cursor.com`) account counts as signed in, and messages no longer say "grok.com".
+  grok-research's citation rule no longer names 1.x tools. In x-search, the prompt tells Grok not to reconstruct
+  post text when `XSearch` returns only a summary, `thread --verify` always re-reads the requested post, and
+  `thread` is documented as best effort on 2.x.
 - `renovate-update-dependencies`: fixes from a boat.dev dogfood run (13 PRs, 5 repos).
   - `ci-wait` no longer reports `sha-mismatch` when GitHub still shows the head the run's own push replaced.
     `workspace push` records that head, and the wait polls through it for up to 60 s. Before, a check 1 s after

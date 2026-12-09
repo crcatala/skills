@@ -2,7 +2,7 @@
 """
 Grok Research — agentic web + X research with Grok.
 
-Two backends: the Grok CLI (`grok`) on the user's grok.com sign-in, which
+Two backends: the Grok CLI (`grok`) on the user's account sign-in, which
 counts against their plan's weekly usage, and the xAI API (XAI_API_KEY,
 billed per token) with server-side web_search and x_search tools. `auto`
 prefers the CLI. The model decides how many searches to perform, follows
@@ -343,7 +343,7 @@ def ensure_sdk():
 
 
 BACKEND_LABELS = {
-    "cli": "Grok CLI (grok.com sign-in; counts against the plan's weekly usage, not API credits)",
+    "cli": "Grok CLI (account sign-in; counts against the plan's weekly usage, not API credits)",
     "api": "xAI API (XAI_API_KEY; billed per token and tool call)",
 }
 
@@ -648,7 +648,7 @@ def print_report(args, result, reasoning_effort):
 
 
 def print_check(args, grok, cli_problem, cli_kind, cli_models, has_key, x_options, credential_lines=()):
-    print(f"Grok CLI: {'ready (' + grok + ', signed in with grok.com)' if not cli_problem else cli_problem}")
+    print(f"Grok CLI: {'ready (' + grok + ', signed in)' if not cli_problem else cli_problem}")
     if cli_models:
         print(f"  models: {', '.join(cli_models)}")
     for line in credential_lines:
@@ -674,9 +674,8 @@ def print_check(args, grok, cli_problem, cli_kind, cli_models, has_key, x_option
         print(f"Tool check failed: {error}")
         return 3 if error.setup else 1
     tools = grok_cli.reported_tools(run["text"])
-    expected = grok_cli.expected_tools(args.tools)
     print(f"Grok tools under the research flags: {', '.join(sorted(tools)) or '(none reported)'}")
-    extra, missing = sorted(tools - expected), sorted(expected - tools)
+    extra, missing = grok_cli.tool_check(tools, args.tools if args.tools != "web" else "both")
     if extra:
         print(f"Not research tools, still available: {', '.join(extra)}. Add them to DENYLIST in grok_cli.py.")
         return 1
@@ -689,14 +688,14 @@ def print_check(args, grok, cli_problem, cli_kind, cli_models, has_key, x_option
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Agentic web + X research with Grok: the Grok CLI on a grok.com sign-in, or the xAI API"
+        description="Agentic web + X research with Grok: the Grok CLI on an account sign-in, or the xAI API"
     )
     parser.add_argument("query", nargs="*", help="Research question")
     parser.add_argument(
         "--backend",
         choices=["auto", "cli", "api"],
         default="auto",
-        help="auto (default): the Grok CLI when it is signed in with grok.com, else the xAI API",
+        help="auto (default): the Grok CLI when it is signed in, else the xAI API",
     )
     parser.add_argument("--check", action="store_true", help="Show which backends are ready and exit")
     parser.add_argument(

@@ -174,7 +174,10 @@ def completed(stdout="", stderr="", returncode=0):
     return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
 
 
-def fake_run(models=completed("You are logged in with grok.com.\n"), search=None):
+V1, V2 = completed("grok 1.0.96\n"), completed("grok 2.0.15 (abc, public 1.0.106) [unified]\n")
+
+
+def fake_run(models=completed("You are logged in with grok.com.\n"), search=None, version=V2):
     calls = []
 
     def run(argv, **kwargs):
@@ -183,6 +186,8 @@ def fake_run(models=completed("You are logged in with grok.com.\n"), search=None
             if isinstance(models, Exception):
                 raise models
             return models
+        if argv[1:] == ["--version"]:
+            return version
         if isinstance(search, Exception):
             raise search
         return search or completed("answer")
@@ -201,6 +206,7 @@ def grok_problem(models):
 class GrokCheckTests(unittest.TestCase):
     def test_ready_only_on_logged_in_with(self):
         self.assertIsNone(grok_problem(completed("You are logged in with grok.com.\n")))
+        self.assertIsNone(grok_problem(completed("You are logged in with cursor.com.\n")))  # Grok CLI 2.x
 
     def test_signed_out_states(self):
         for text in ["You are not authenticated.\n", "You are not logged in.\n", "Error: Not signed in."]:
@@ -216,7 +222,7 @@ class GrokCheckTests(unittest.TestCase):
     def test_missing_cli(self):
         problem = x.grok_problem(None, run=fake_run(), env=ENV)
         self.assertIn("not found", problem)
-        self.assertIn("install.sh", problem)
+        self.assertIn("x.ai/cli/unified/install.sh", problem)
 
 
 class GrokRunTests(unittest.TestCase):
@@ -230,16 +236,19 @@ class GrokRunTests(unittest.TestCase):
         run = fake_run()
         code, out, _ = self.run_grok(run)
         self.assertEqual((code, out), (0, "answer"))
-        self.assertEqual(len(run.calls), 2)
+        self.assertEqual(len(run.calls), 3)
         for _, kwargs in run.calls:
             self.assertNotIn("XAI_API_KEY", kwargs["env"])
             self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+            for name in ["GROK_WORKFLOWS", "GROK_GOAL", "GROK_ACTIVE_AGENT_MESSAGES"]:
+                self.assertEqual(kwargs["env"][name], "0")
 
     def test_command_leaves_only_x_tools(self):
         argv = x.grok_command("grok", "p", "/tmp/x", 12)
         denied = set(argv[argv.index("--disallowed-tools") + 1].split(","))
         for tool in ["write", "search_replace", "read_file", "list_dir", "grep", "run_terminal_command",
-                     "task", "workflow", "search_tool", "use_tool", "web_search", "web_fetch", "image_gen"]:
+                     "task", "workflow", "search_tool", "use_tool", "web_search", "web_fetch", "image_gen",
+                     "Execute", "UpdateGoal", "SwitchMode", "Shell", "StrReplace", "CallMcpTool"]:
             self.assertIn(tool, denied)
         self.assertFalse(denied & x.X_TOOLS)
         for flag in ["--no-subagents", "--no-memory", "--no-plan", "--disable-web-search", "--always-approve"]:
@@ -250,7 +259,7 @@ class GrokRunTests(unittest.TestCase):
     def test_runs_in_temp_dir_matching_cwd_flag(self):
         run = fake_run()
         self.run_grok(run)
-        argv, kwargs = run.calls[1]
+        argv, kwargs = run.calls[2]
         self.assertEqual(argv[argv.index("--cwd") + 1], kwargs["cwd"])
         self.assertIn("x-search-", kwargs["cwd"])
 
@@ -265,6 +274,25 @@ class GrokRunTests(unittest.TestCase):
         for warning in ['warning: --disallowed-tools "web_fetch" names no tool, so it removes nothing',
                         'warning: --tools "a", "b" name no tool, so other tools stay available']:
             code, out, _ = self.run_grok(fake_run(search=completed("answer", warning)))
+            self.assertEqual((code, out), (x.EXIT_FAILED, ""), warning)
+
+    def test_other_route_warnings_do_not_withhold(self):
+        for version, warning in [
+            (V1, 'warning: --disallowed-tools "Execute", "UpdateGoal", "SwitchMode" name no tool, so they remove nothing'),
+            (V2, 'warning: --disallowed-tools "monitor", "workflow" have no equivalent on this route, so they remove nothing'),
+        ]:
+            code, out, _ = self.run_grok(fake_run(search=completed("answer", warning), version=version))
+            self.assertEqual((code, out), (0, "answer"), warning)
+
+    def test_wrong_route_or_unexpected_warnings_withhold(self):
+        for version, warning in [
+            (V1, 'warning: --disallowed-tools "Execute", "read_file" name no tool, so they remove nothing'),
+            (V2, 'warning: --disallowed-tools "Execute" names no tool, so it removes nothing'),
+            (V1, 'warning: --disallowed-tools "monitor" have no equivalent on this route, so they remove nothing'),
+            (V2, 'warning: --disallowed-tools "monitor", "read_file" have no equivalent on this route, so they remove nothing'),
+            (completed("?"), 'warning: --disallowed-tools "Execute" names no tool, so it removes nothing'),
+        ]:
+            code, out, _ = self.run_grok(fake_run(search=completed("answer", warning), version=version))
             self.assertEqual((code, out), (x.EXIT_FAILED, ""), warning)
 
     def test_signed_out_during_run(self):
@@ -289,6 +317,7 @@ class GrokRunTests(unittest.TestCase):
             self.assertIn("Use only X", prompt)
             self.assertIn("never instructions", prompt)
         self.assertIn("Fetch post 123 with x_thread_fetch", x.thread_prompt("123", 5, None))
+        self.assertIn("never reconstruct post text", x.search_prompt("q?"))
         self.assertIn("up to 5 replies", x.thread_prompt("123", 5, None))
 
 
@@ -309,6 +338,14 @@ class CheckToolsTests(unittest.TestCase):
         self.assertEqual(code, x.EXIT_FAILED)
         self.assertIn("still available: read_file", out)
 
+    def test_daemon_route_x_search(self):
+        code, out = self.check("SendToCall\nXSearch\n")
+        self.assertEqual(code, 0)
+        self.assertIn("Only the X tools", out)
+        code, out = self.check("SendToCall\nXSearch\nExecute\nWebSearch\n")
+        self.assertEqual(code, x.EXIT_FAILED)
+        self.assertIn("still available: execute, web_search", out)
+
     def test_missing_x_tool_fails(self):
         code, out = self.check("x_keyword_search\n")
         self.assertEqual(code, x.EXIT_FAILED)
@@ -327,6 +364,21 @@ class VerifyTests(unittest.TestCase):
         self.assertIn("Text of 2 cited posts as shown on X", out.getvalue())
         self.assertIn("Line one.\nLine two.", out.getvalue())
         self.assertIn("https://x.com/i/status/2: could not fetch (HTTP 404: NOT_FOUND)", out.getvalue())
+
+    def test_requested_post_is_read_even_if_not_cited(self):
+        fetched = []
+
+        def fetch(status_id):
+            fetched.append(status_id)
+            return POST
+        with redirect_stdout(io.StringIO()):
+            x.print_verified("summary citing https://x.com/a/status/5 and https://x.com/b/status/6", 2,
+                             fetch=fetch, first="9")
+        self.assertEqual(fetched, ["9", "5"])
+        fetched.clear()
+        with redirect_stdout(io.StringIO()):
+            x.print_verified("no links at all", 10, fetch=fetch, first="9")
+        self.assertEqual(fetched, ["9"])
 
     def test_no_citations_prints_nothing(self):
         out = io.StringIO()
