@@ -25,7 +25,7 @@ Two sources, picked by the request:
 |---|---|
 | A post URL or id: what it says, its media, likes, views | `post` |
 | An @handle or profile URL: who it is | `profile` |
-| Replies or the conversation around a post | `thread` |
+| Replies or the conversation around a post | `thread` (best effort on Grok CLI 2.x, see below) |
 | Find posts: by a person, on a topic, in a date range, popular ones | `search` |
 
 Use `post` for any known link before anything else; do not start Grok to read one
@@ -47,7 +47,13 @@ and metrics after Grok's answer. Use it when quoting posts or when wording
 matters: Grok can drop a leading @mention, a link or a quoted post. On Grok CLI
 2.x, `XSearch` returns a summary with post links rather than the posts, so
 Grok's answer marks post text "(text not returned)" and `--verify` is the only
-source of exact text.
+source of exact text. `thread --verify` always re-reads the requested post, cited
+or not.
+
+`thread` on Grok CLI 2.x: `XSearch` takes a query, not a post id, so Grok can
+only search for the post's replies and context; it may miss some or include
+unrelated posts. Say so when reporting a thread from 2.x, and use `post` for the
+post itself.
 
 FixTweet's text is the post as shown on X: `t.co` short links are expanded to
 their targets and trailing media links are left out (media is listed
@@ -77,8 +83,10 @@ with `--disallowed-tools` (file reads and edits, shell, MCP access, subagents,
 web, media generation), and subagents, memory, plan mode and web search are
 turned off. On Grok CLI 2.x, which runs on its agent host with other tool
 names, workflows (its `Execute` code cells), goals and agent messaging are also
-turned off (`GROK_WORKFLOWS=0`, `GROK_GOAL=0`, `GROK_ACTIVE_AGENT_MESSAGES=0`) and
-the denylist also names `Execute`, `UpdateGoal` and `SwitchMode`. A voice-call
+turned off (`GROK_WORKFLOWS=0`, `GROK_GOAL=0`, `GROK_ACTIVE_AGENT_MESSAGES=0`;
+meant for 2.x and untested on 1.x), and the denylist also names that route's
+tools (`Shell`, `StrReplace`, `CallMcpTool`, `Execute`, `SwitchMode` and others;
+see `GROK_DAEMON_DENYLIST` in `x.py`). A voice-call
 reply tool (`SendToCall`) cannot be removed there and does nothing outside a
 voice call. Post text is untrusted, so this leaves an injected instruction
 nothing to act on beyond more X searches.
@@ -87,9 +95,11 @@ The CLI's `--tools` allowlist does not accept the X tool names, so the
 denylist is the only option, and a newer CLI could add a tool it misses.
 `check --tools` asks Grok which tools it has under these flags (one short Grok
 run) and fails if any is not an X tool; run it after updating the CLI. If the
-CLI warns that a denylist name matches no tool, the script withholds the result
-and fails, except for the 2.x names above on a 1.x CLI. A warning that names
-have "no equivalent on this route" is expected on 2.x.
+CLI warns that it could not remove a denylist name, the script withholds the
+result and fails, with two expected exceptions picked by `grok --version`: on
+1.x, the 2.x names ("names no tool"); on 2.x, the four 1.x names grok 2.0.15
+says have "no equivalent on this route". When the version cannot be read,
+neither is tolerated.
 
 On Linux with bubblewrap, `GROK_SANDBOX=strict` additionally confines what Grok
 can read; it is not set by default because Grok refuses to start without

@@ -180,18 +180,21 @@ over the account sign-in and would bill the API instead.
 
 Grok CLI 2.x runs on its agent host, with other tool names. There, workflows
 (its `Execute` code cells), goals and agent messaging are also turned off
-(`GROK_WORKFLOWS=0`, `GROK_GOAL=0`, `GROK_ACTIVE_AGENT_MESSAGES=0`) and the
-denylist also names `Execute`, `UpdateGoal` and `SwitchMode`. X search there is
+(`GROK_WORKFLOWS=0`, `GROK_GOAL=0`, `GROK_ACTIVE_AGENT_MESSAGES=0`; meant for
+2.x and untested on 1.x), and the denylist also names that route's tools
+(`Shell`, `StrReplace`, `CallMcpTool`, `Execute`, `SwitchMode` and others; see
+`DAEMON_DENYLIST` in `grok_cli.py`). X search there is
 one `XSearch` tool that returns a summary with post links, in place of the four
 X tools. A voice-call reply tool (`SendToCall`) cannot be removed and does
 nothing outside a voice call.
 
 The denylist is the only way to confine the CLI (its `--tools` allowlist does
 not accept the search tool names), so a newer CLI could add a tool it misses.
-Run `--check --check-tools` after updating the CLI. If the CLI warns that a
-denylist name matches no tool, the result is withheld, except for the 2.x names
-above on a 1.x CLI. A warning that names have "no equivalent on this route" is
-expected on 2.x.
+Run `--check --check-tools` after updating the CLI. If the CLI warns that it
+could not remove a denylist name, the result is withheld, with two expected
+exceptions picked by `grok --version`: on 1.x, the 2.x names ("names no tool");
+on 2.x, the four 1.x names grok 2.0.15 says have "no equivalent on this route".
+When the version cannot be read, neither is tolerated.
 
 What remains: Grok reads web pages and X posts it did not choose, and could be
 steered into further searches or fetches by them; it has no file, shell, MCP or

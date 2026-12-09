@@ -16,11 +16,20 @@ import time
 from pathlib import Path
 
 # Grok CLI 2.x (the unified build) runs `grok -p` on its agent host (the
-# "daemon route"), whose tools have other names. These remove its mode switch,
-# and its code cells and goals in case the variables in FEATURE_ENV are ignored.
-# The 1.x CLI does not know them and warns that they name no tool; that warning
-# is expected for these names and nothing else.
-DAEMON_DENYLIST = ["Execute", "UpdateGoal", "SwitchMode"]
+# "daemon route"), whose tools have other names. The 1.x names in DENYLIST already
+# remove most of its tools; these name them directly as well, and remove its
+# code cells and goals in case the variables in FEATURE_ENV are ignored, and its
+# mode switch. A 1.x CLI does not know them and warns that they name no tool;
+# that warning is tolerated for these names on 1.x only.
+DAEMON_DENYLIST = [
+    "Shell", "Await", "StrReplace", "Delete", "ReadLints",                   # shell, files
+    "CallMcpTool", "GetMcpTools", "FetchMcpResource", "ListMcpResources",    # MCP servers
+    "Execute", "UpdateGoal", "SwitchMode", "CreatePlan", "AskQuestion",      # code cells, goals, modes
+    "GenerateImage", "GenerateVideo", "SendFeedback",
+]
+# The 1.x names that grok 2.0.15 warns have "no equivalent on this route". Any
+# other name in such a warning may mean a tool that is no longer removed.
+DAEMON_NO_EQUIVALENT = {"get_command_or_subagent_output", "monitor", "workflow", "enter_plan_mode"}
 
 # Every built-in Grok CLI tool except the research tools, as listed by grok
 # 1.0.96, plus DAEMON_DENYLIST. The CLI's --tools allowlist does not accept the
@@ -63,10 +72,12 @@ COMPAT_ENV = {
 }
 
 # Turn off the 2.x daemon route's code cells (Execute), goals and agent
-# messaging. The 1.x CLI ignores these variables.
+# messaging. Meant for 2.x; on 1.x they only turn features off (untested there).
 FEATURE_ENV = {"GROK_WORKFLOWS": "0", "GROK_GOAL": "0", "GROK_ACTIVE_AGENT_MESSAGES": "0"}
 
 UNKNOWN_TOOL_RE = re.compile(r"names? no tool")
+NO_EQUIVALENT_RE = re.compile(r"no equivalent on this route")
+VERSION_RE = re.compile(r"^\s*grok\s+v?(\d+)\.", re.I)
 NOT_SIGNED_IN_RE = re.compile(r"not authenticated|not signed in|not logged in", re.I)
 CHECK_TIMEOUT = 60
 RUN_TIMEOUT = 3600
@@ -78,7 +89,7 @@ TOOLS_PROMPT = "Do not call any tool. List the exact name of every tool availabl
 
 CITATION_RULE = (
     "Cite every source inline as a numbered markdown link, for example [[1]](https://example.com/page). "
-    "Use web_search and web_fetch for the web and the x_* tools for X. "
+    "Use your web search and page fetch tools for the web and your X search tools for X. "
     "Research with the tools before answering; never answer from memory alone."
 )
 
@@ -185,17 +196,31 @@ def tool_check(reported, tools):
     return sorted(reported - expected - INERT_TOOLS), sorted(expected - reported)
 
 
-def unexpected_unknown_tools(stderr):
-    """Names the CLI warned name no tool, other than the other route's names in DAEMON_DENYLIST.
+def major_version(grok, *, run=subprocess.run, env=None):
+    """The CLI's major version from `grok --version`, or None when it cannot be read."""
+    try:
+        result = run([grok, "--version"], env=cli_env(env), stdin=subprocess.DEVNULL, capture_output=True,
+                     text=True, timeout=CHECK_TIMEOUT, cwd=tempfile.gettempdir())
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    match = VERSION_RE.match(result.stdout or "")
+    return int(match.group(1)) if result.returncode == 0 and match else None
 
-    Each entry such a warning names leaves a tool available, so any name here
-    means the run was not confined as intended.
+
+def unexpected_unknown_tools(stderr, major=None):
+    """Denylist names the CLI warned it could not remove, other than the expected ones.
+
+    Expected: on 1.x, the 2.x names in DAEMON_DENYLIST ("names no tool"); on
+    2.x, the 1.x names in DAEMON_NO_EQUIVALENT ("no equivalent on this
+    route"). Any other name may leave a tool available, so the run was not
+    confined as intended. An unknown version tolerates neither.
     """
+    tolerated = set(DAEMON_DENYLIST) if major == 1 else DAEMON_NO_EQUIVALENT if major and major >= 2 else set()
     unknown = []
     for line in (stderr or "").splitlines():
-        if UNKNOWN_TOOL_RE.search(line):
+        if UNKNOWN_TOOL_RE.search(line) or NO_EQUIVALENT_RE.search(line):
             names = re.findall(r'"([^"]+)"', line) or [line.strip()]
-            unknown += [name for name in names if name not in DAEMON_DENYLIST]
+            unknown += [name for name in names if name not in tolerated]
     return unknown
 
 
@@ -325,6 +350,7 @@ class CliError(Exception):
 def run(grok, prompt, *, rules, tools="both", model=None, effort=None, max_turns=None, json_schema=None,
         timeout=RUN_TIMEOUT, runner=subprocess.run, env=None):
     """Run one headless research turn. Returns parse_events() plus elapsed seconds."""
+    major = major_version(grok, run=runner, env=env)
     with tempfile.TemporaryDirectory(prefix="grok-research-") as cwd:
         argv = command(grok, prompt, cwd, rules=rules, tools=tools, model=model, effort=effort,
                        max_turns=max_turns, json_schema=json_schema)
@@ -335,7 +361,7 @@ def run(grok, prompt, *, rules, tools="both", model=None, effort=None, max_turns
         except subprocess.TimeoutExpired:
             raise CliError(f"the Grok CLI did not finish within {timeout}s") from None
     stderr = (result.stderr or "").strip()
-    if unexpected_unknown_tools(stderr):
+    if unexpected_unknown_tools(stderr, major):
         raise CliError("the Grok CLI did not recognise part of the tool denylist, so those tools stayed available; "
                        f"the result is withheld. Update DENYLIST in grok_cli.py.\n{stderr}")
     if NOT_SIGNED_IN_RE.search(stderr):

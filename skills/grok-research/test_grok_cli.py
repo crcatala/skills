@@ -117,16 +117,36 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(grok_cli.tool_check({"x_search"}, "both"), ([], ["web_fetch", "web_search"]))
 
     def test_unexpected_unknown_tools(self):
+        check = grok_cli.unexpected_unknown_tools
         legacy_warning = 'warning: --disallowed-tools "Execute", "UpdateGoal", "SwitchMode" name no tool, so they remove nothing'
         daemon_warning = ('warning: --disallowed-tools "get_command_or_subagent_output", "monitor" have no equivalent '
                           'on this route, so they remove nothing')
-        self.assertEqual(grok_cli.unexpected_unknown_tools(legacy_warning), [])
-        self.assertEqual(grok_cli.unexpected_unknown_tools(daemon_warning), [])
-        self.assertEqual(grok_cli.unexpected_unknown_tools(""), [])
-        self.assertEqual(grok_cli.unexpected_unknown_tools(
-            'warning: --disallowed-tools "Execute", "read_file" name no tool, so they remove nothing'), ["read_file"])
-        self.assertEqual(grok_cli.unexpected_unknown_tools("warning: an entry names no tool"),
-                         ["warning: an entry names no tool"])
+        # Each route's expected warning is tolerated on that route only.
+        self.assertEqual(check(legacy_warning, 1), [])
+        self.assertEqual(check(legacy_warning, 2), ["Execute", "UpdateGoal", "SwitchMode"])
+        self.assertEqual(check(daemon_warning, 2), [])
+        self.assertEqual(check(daemon_warning, 1), ["get_command_or_subagent_output", "monitor"])
+        # An unknown version tolerates neither.
+        self.assertEqual(check(legacy_warning, None), ["Execute", "UpdateGoal", "SwitchMode"])
+        self.assertEqual(check(daemon_warning, None), ["get_command_or_subagent_output", "monitor"])
+        # A 1.x name 2.x newly cannot map is not tolerated.
+        self.assertEqual(check('warning: --disallowed-tools "monitor", "read_file" have no equivalent on this route, '
+                               'so they remove nothing', 2), ["read_file"])
+        self.assertEqual(check("", 2), [])
+        self.assertEqual(check('warning: --disallowed-tools "Execute", "read_file" name no tool, so they remove nothing',
+                               1), ["read_file"])
+        self.assertEqual(check("warning: an entry names no tool", 1), ["warning: an entry names no tool"])
+
+    def test_major_version(self):
+        for stdout, code, expected in [
+            ("grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]\n", 0, 2),
+            ("grok 1.0.96\n", 0, 1),
+            ("something else\n", 0, None),
+            ("grok 2.0.15\n", 1, None),
+        ]:
+            self.assertEqual(grok_cli.major_version("/bin/true", run=runner(completed(stdout, returncode=code))),
+                             expected, stdout)
+        self.assertIsNone(grok_cli.major_version("/bin/true", run=runner(subprocess.TimeoutExpired("grok", 60))))
 
 
 class CommandTests(unittest.TestCase):
@@ -135,7 +155,8 @@ class CommandTests(unittest.TestCase):
                                 json_schema={"type": "object"})
         denied = set(argv[argv.index("--disallowed-tools") + 1].split(","))
         for tool in ["read_file", "list_dir", "grep", "write", "run_terminal_command", "search_tool", "use_tool",
-                     "workflow", "task", "image_gen", "Execute", "UpdateGoal", "SwitchMode"]:
+                     "workflow", "task", "image_gen", "Execute", "UpdateGoal", "SwitchMode", "Shell", "StrReplace",
+                     "CallMcpTool"]:
             self.assertIn(tool, denied)
         self.assertFalse(denied & (grok_cli.WEB_TOOLS | grok_cli.X_TOOLS))
         for flag in ["--no-subagents", "--no-memory", "--no-plan", "--always-approve"]:
@@ -231,25 +252,38 @@ class StatusTests(unittest.TestCase):
         self.assertNotIn("XAI_API_KEY", run.calls[0][1]["env"])
 
 
+V1, V2 = completed("grok 1.0.96\n"), completed("grok 2.0.15 (abc, public 1.0.106) [unified]\n")
+
+
 class RunTests(unittest.TestCase):
-    def run_cli(self, result):
-        return grok_cli.run("/bin/true", "q", rules="R", runner=runner(result), env={"XAI_API_KEY": "k"})
+    def run_cli(self, result, version=V2):
+        return grok_cli.run("/bin/true", "q", rules="R", runner=runner(version, result), env={"XAI_API_KEY": "k"})
 
     def test_success(self):
-        run = runner(completed(STREAM))
+        run = runner(V2, completed(STREAM))
         parsed = grok_cli.run("/bin/true", "q", rules="R", runner=run, env={"XAI_API_KEY": "k"})
         self.assertIn("The answer is", parsed["text"])
-        argv, kwargs = run.calls[0]
+        self.assertEqual(run.calls[0][0][1:], ["--version"])
+        argv, kwargs = run.calls[1]
         self.assertEqual(argv[argv.index("--cwd") + 1], kwargs["cwd"])
         self.assertIn("grok-research-", kwargs["cwd"])
         self.assertNotIn("XAI_API_KEY", kwargs["env"])
 
     def test_other_route_warnings_do_not_withhold(self):
-        for warning in [
-            'warning: --disallowed-tools "Execute", "UpdateGoal", "SwitchMode" name no tool, so they remove nothing',
-            'warning: --disallowed-tools "monitor", "workflow" have no equivalent on this route, so they remove nothing',
+        for version, warning in [
+            (V1, 'warning: --disallowed-tools "Execute", "UpdateGoal", "SwitchMode" name no tool, so they remove nothing'),
+            (V2, 'warning: --disallowed-tools "monitor", "workflow" have no equivalent on this route, so they remove nothing'),
         ]:
-            self.assertIn("The answer is", self.run_cli(completed(STREAM, warning))["text"])
+            self.assertIn("The answer is", self.run_cli(completed(STREAM, warning), version)["text"])
+
+    def test_wrong_route_warnings_withhold(self):
+        for version, warning in [
+            (V2, 'warning: --disallowed-tools "Execute" names no tool, so it removes nothing'),
+            (V1, 'warning: --disallowed-tools "monitor" have no equivalent on this route, so they remove nothing'),
+            (completed("?"), 'warning: --disallowed-tools "Execute" names no tool, so it removes nothing'),
+        ]:
+            with self.assertRaisesRegex(grok_cli.CliError, "withheld"):
+                self.run_cli(completed(STREAM, warning), version)
 
     def test_failures(self):
         for result, message, setup in [

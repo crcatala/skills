@@ -30,11 +30,20 @@ USER_AGENT = "x-search-skill/1.0"
 FETCH_ATTEMPTS = 3
 
 # Grok CLI 2.x (the unified build) runs `grok -p` on its agent host (the
-# "daemon route"), whose tools have other names. These remove its mode switch,
-# and its code cells and goals in case the variables in GROK_FEATURE_ENV are
-# ignored. The 1.x CLI does not know them and warns that they name no tool;
-# that warning is expected for these names and nothing else.
-GROK_DAEMON_DENYLIST = ["Execute", "UpdateGoal", "SwitchMode"]
+# "daemon route"), whose tools have other names. The 1.x names in GROK_DENYLIST
+# already remove most of its tools; these name them directly as well, and remove
+# its code cells and goals in case the variables in GROK_FEATURE_ENV are
+# ignored, and its mode switch. A 1.x CLI does not know them and warns that they
+# name no tool; that warning is tolerated for these names on 1.x only.
+GROK_DAEMON_DENYLIST = [
+    "Shell", "Await", "StrReplace", "Delete", "ReadLints",                   # shell, files
+    "CallMcpTool", "GetMcpTools", "FetchMcpResource", "ListMcpResources",    # MCP servers
+    "Execute", "UpdateGoal", "SwitchMode", "CreatePlan", "AskQuestion",      # code cells, goals, modes
+    "GenerateImage", "GenerateVideo", "SendFeedback",
+]
+# The 1.x names that grok 2.0.15 warns have "no equivalent on this route". Any
+# other name in such a warning may mean a tool that is no longer removed.
+GROK_DAEMON_NO_EQUIVALENT = {"get_command_or_subagent_output", "monitor", "workflow", "enter_plan_mode"}
 
 # Every built-in Grok CLI tool except the four X tools, as listed by grok 1.0.96,
 # plus GROK_DAEMON_DENYLIST. The CLI's --tools allowlist does not accept the X
@@ -60,10 +69,12 @@ DAEMON_X_TOOLS = {"x_search"}
 # cannot be denied and does nothing outside a voice call.
 INERT_TOOLS = {"send_to_call"}
 # Turn off the 2.x daemon route's code cells (Execute), goals and agent
-# messaging. The 1.x CLI ignores these variables.
+# messaging. Meant for 2.x; on 1.x they only turn features off (untested there).
 GROK_FEATURE_ENV = {"GROK_WORKFLOWS": "0", "GROK_GOAL": "0", "GROK_ACTIVE_AGENT_MESSAGES": "0"}
 GROK_CHECK_TIMEOUT = 60
 UNKNOWN_TOOL_RE = re.compile(r"names? no tool")
+NO_EQUIVALENT_RE = re.compile(r"no equivalent on this route")
+VERSION_RE = re.compile(r"^\s*grok\s+v?(\d+)\.", re.I)
 
 EXIT_FAILED = 1
 EXIT_SETUP = 3
@@ -347,6 +358,7 @@ def run_grok(prompt, args, *, run=subprocess.run, env=None, notice=SEARCH_NOTICE
         print(f"[x-search] {problem}", file=sys.stderr)
         return EXIT_SETUP, ""
     print(notice, file=sys.stderr)
+    major = grok_major_version(grok, run=run, env=env)
     with tempfile.TemporaryDirectory(prefix="x-search-") as cwd:
         try:
             result = run(
@@ -358,7 +370,7 @@ def run_grok(prompt, args, *, run=subprocess.run, env=None, notice=SEARCH_NOTICE
                   "or raise --timeout.", file=sys.stderr)
             return EXIT_FAILED, ""
     stderr = result.stderr.strip()
-    if unexpected_unknown_tools(stderr):
+    if unexpected_unknown_tools(stderr, major):
         print(f"[x-search] The Grok CLI did not recognise part of the tool denylist, so those tools stayed "
               f"available and the result is withheld. Update this skill's GROK_DENYLIST.\n{stderr}", file=sys.stderr)
         return EXIT_FAILED, ""
@@ -373,12 +385,20 @@ def run_grok(prompt, args, *, run=subprocess.run, env=None, notice=SEARCH_NOTICE
     return 0, result.stdout
 
 
-def print_verified(text, limit, fetch=get_post):
-    """Re-read each post Grok cited through FixTweet and print its text as shown on X."""
-    ids = status_ids_in(text, limit)
+def print_verified(text, limit, fetch=get_post, first=None):
+    """Re-read each post Grok cited through FixTweet and print its text as shown on X.
+
+    first, when given, is a post id to re-read first whether or not Grok cited it
+    (the post a thread was asked about).
+    """
+    ids = status_ids_in(text, limit + 1)
+    if first:
+        ids = [first] + [status_id for status_id in ids if status_id != first]
+    ids = ids[:max(limit, 1 if first else 0)]
     if not ids:
         return
-    print(f"\n---\nText of {len(ids)} cited post{'s' if len(ids) > 1 else ''} as shown on X, from FixTweet "
+    label = "cited post" if not first else "post"
+    print(f"\n---\nText of {len(ids)} {label}{'s' if len(ids) > 1 else ''} as shown on X, from FixTweet "
           "(trust this over the summary above):\n")
     for status_id in ids:
         try:
@@ -448,20 +468,42 @@ def cmd_thread(args):
     if output:
         print(output.rstrip())
     if code == 0 and args.verify:
-        print_verified(output, args.verify_limit)
+        print_verified(output, args.verify_limit, first=status_id)
     return code
 
 
 TOOLS_PROMPT = "Do not call any tool. List the exact name of every tool available to you, one per line, nothing else."
 
 
-def unexpected_unknown_tools(stderr):
-    """Names the CLI warned name no tool, other than the other route's names in GROK_DAEMON_DENYLIST."""
+def grok_major_version(grok, *, run=subprocess.run, env=None):
+    """The CLI's major version from `grok --version`, or None when it cannot be read."""
+    try:
+        result = run([grok, "--version"], env=subscription_env(env), stdin=subprocess.DEVNULL, capture_output=True,
+                     text=True, timeout=GROK_CHECK_TIMEOUT, cwd=tempfile.gettempdir())
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    match = VERSION_RE.match(result.stdout or "")
+    return int(match.group(1)) if result.returncode == 0 and match else None
+
+
+def unexpected_unknown_tools(stderr, major=None):
+    """Denylist names the CLI warned it could not remove, other than the expected ones.
+
+    Expected: on 1.x, the 2.x names in GROK_DAEMON_DENYLIST ("names no tool");
+    on 2.x, the 1.x names in GROK_DAEMON_NO_EQUIVALENT ("no equivalent on this
+    route"). An unknown version tolerates neither.
+    """
+    if major == 1:
+        tolerated = set(GROK_DAEMON_DENYLIST)
+    elif major and major >= 2:
+        tolerated = GROK_DAEMON_NO_EQUIVALENT
+    else:
+        tolerated = set()
     unknown = []
     for line in (stderr or "").splitlines():
-        if UNKNOWN_TOOL_RE.search(line):
+        if UNKNOWN_TOOL_RE.search(line) or NO_EQUIVALENT_RE.search(line):
             names = re.findall(r'"([^"]+)"', line) or [line.strip()]
-            unknown += [name for name in names if name not in GROK_DAEMON_DENYLIST]
+            unknown += [name for name in names if name not in tolerated]
     return unknown
 
 
