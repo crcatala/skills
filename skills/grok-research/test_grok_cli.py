@@ -97,6 +97,36 @@ class ParseTests(unittest.TestCase):
     def test_reported_tools(self):
         self.assertEqual(grok_cli.reported_tools("web_search\n- x_user_search\n`open_page`\nSome sentence here."),
                          {"web_search", "x_user_search", "open_page"})
+        # Grok CLI 2.x (daemon route) names its tools in PascalCase.
+        self.assertEqual(grok_cli.reported_tools("SendToCall\nWebSearch\nWebFetch\nXSearch"),
+                         {"send_to_call", "web_search", "web_fetch", "x_search"})
+
+    def test_tool_check(self):
+        legacy = grok_cli.WEB_TOOLS | grok_cli.X_TOOLS
+        self.assertEqual(grok_cli.tool_check(legacy, "both"), ([], []))
+        self.assertEqual(grok_cli.tool_check(set(grok_cli.X_TOOLS), "x"), ([], []))
+        self.assertEqual(grok_cli.tool_check(legacy | {"read_file"}, "both"), (["read_file"], []))
+        self.assertEqual(grok_cli.tool_check({"web_search"}, "both")[1],
+                         sorted((legacy) - {"web_search"}))
+        daemon = {"send_to_call", "web_search", "web_fetch", "x_search"}
+        self.assertEqual(grok_cli.tool_check(daemon, "both"), ([], []))
+        self.assertEqual(grok_cli.tool_check({"send_to_call", "x_search"}, "x"), ([], []))
+        self.assertEqual(grok_cli.tool_check(daemon, "x"), (["web_fetch", "web_search"], []))
+        self.assertEqual(grok_cli.tool_check(daemon | {"execute", "send_to_agent"}, "both"),
+                         (["execute", "send_to_agent"], []))
+        self.assertEqual(grok_cli.tool_check({"x_search"}, "both"), ([], ["web_fetch", "web_search"]))
+
+    def test_unexpected_unknown_tools(self):
+        legacy_warning = 'warning: --disallowed-tools "Execute", "UpdateGoal", "SwitchMode" name no tool, so they remove nothing'
+        daemon_warning = ('warning: --disallowed-tools "get_command_or_subagent_output", "monitor" have no equivalent '
+                          'on this route, so they remove nothing')
+        self.assertEqual(grok_cli.unexpected_unknown_tools(legacy_warning), [])
+        self.assertEqual(grok_cli.unexpected_unknown_tools(daemon_warning), [])
+        self.assertEqual(grok_cli.unexpected_unknown_tools(""), [])
+        self.assertEqual(grok_cli.unexpected_unknown_tools(
+            'warning: --disallowed-tools "Execute", "read_file" name no tool, so they remove nothing'), ["read_file"])
+        self.assertEqual(grok_cli.unexpected_unknown_tools("warning: an entry names no tool"),
+                         ["warning: an entry names no tool"])
 
 
 class CommandTests(unittest.TestCase):
@@ -105,7 +135,7 @@ class CommandTests(unittest.TestCase):
                                 json_schema={"type": "object"})
         denied = set(argv[argv.index("--disallowed-tools") + 1].split(","))
         for tool in ["read_file", "list_dir", "grep", "write", "run_terminal_command", "search_tool", "use_tool",
-                     "workflow", "task", "image_gen"]:
+                     "workflow", "task", "image_gen", "Execute", "UpdateGoal", "SwitchMode"]:
             self.assertIn(tool, denied)
         self.assertFalse(denied & (grok_cli.WEB_TOOLS | grok_cli.X_TOOLS))
         for flag in ["--no-subagents", "--no-memory", "--no-plan", "--always-approve"]:
@@ -142,6 +172,8 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(env["GROK_CLAUDE_AGENTS_ENABLED"], "0")
         self.assertEqual(env["GROK_CURSOR_RULES_ENABLED"], "0")
         self.assertEqual(len(grok_cli.COMPAT_ENV), 10)
+        for name in ["GROK_WORKFLOWS", "GROK_GOAL", "GROK_ACTIVE_AGENT_MESSAGES"]:
+            self.assertEqual(env[name], "0")
 
 
 MODELS_OUT = "You are logged in with grok.com.\n\nDefault model: grok-4.7\n\nAvailable models:\n  * grok-4.7 (default)\n  - grok-4.6\n"
@@ -166,6 +198,9 @@ class StatusTests(unittest.TestCase):
 
     def test_ready_with_models(self):
         self.assertEqual(self.status(completed(MODELS_OUT)), (None, ["grok-4.7", "grok-4.6"], None))
+        # Grok CLI 2.x signs in through a unified account.
+        unified = MODELS_OUT.replace("grok.com", "cursor.com")
+        self.assertEqual(self.status(completed(unified)), (None, ["grok-4.7", "grok-4.6"], None))
 
     def test_not_ready_states(self):
         for result, message, kind in [
@@ -179,7 +214,7 @@ class StatusTests(unittest.TestCase):
             self.assertIn(message, problem)
             self.assertEqual(got_kind, kind, message)
         problem, _, kind = grok_cli.status(None, run=runner(completed(MODELS_OUT)))
-        self.assertIn("install.sh", problem)
+        self.assertIn("x.ai/cli/unified/install.sh", problem)
         self.assertEqual(kind, grok_cli.MISSING)
 
     def test_custom_credentials_in_config(self):
@@ -209,10 +244,19 @@ class RunTests(unittest.TestCase):
         self.assertIn("grok-research-", kwargs["cwd"])
         self.assertNotIn("XAI_API_KEY", kwargs["env"])
 
+    def test_other_route_warnings_do_not_withhold(self):
+        for warning in [
+            'warning: --disallowed-tools "Execute", "UpdateGoal", "SwitchMode" name no tool, so they remove nothing',
+            'warning: --disallowed-tools "monitor", "workflow" have no equivalent on this route, so they remove nothing',
+        ]:
+            self.assertIn("The answer is", self.run_cli(completed(STREAM, warning))["text"])
+
     def test_failures(self):
         for result, message, setup in [
             (completed(STREAM, 'warning: --disallowed-tools "x" names no tool, so it removes nothing'), "withheld", False),
             (completed(STREAM, 'warning: --tools "a", "b" name no tool, so other tools stay available'), "withheld", False),
+            (completed(STREAM, 'warning: --disallowed-tools "Execute", "x" name no tool, so they remove nothing'),
+             "withheld", False),
             (completed("", "Error: Not signed in.", 1), "not signed in", True),
             (completed("", "boom", 2), "grok exited 2: boom", False),
             (subprocess.TimeoutExpired("grok", 10), "did not finish", False),

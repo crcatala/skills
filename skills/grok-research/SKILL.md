@@ -1,7 +1,7 @@
 ---
 name: grok-research
 description: "Deep research report synthesized from web and X (Twitter) sources with inline citations, by Grok through the Grok CLI (X Subscription usage) or the xAI API. The model plans searches, browses pages, follows up and cross-checks. Use for research questions that need a synthesized answer: multi-step investigation, comparisons, current events, real-time info, overall sentiment as part of a wider question, or travel planning. Not for reading a specific X post, profile or thread, or for listing raw posts."
-compatibility: "Requires python3, network access, and either the Grok CLI (`grok`) signed in with grok.com or XAI_API_KEY (preferably both)."
+compatibility: "Requires python3, network access, and either the Grok CLI (`grok`) signed in (`grok login`) or XAI_API_KEY (preferably both)."
 ---
 
 # Grok Research
@@ -16,10 +16,10 @@ cross-checks sources and returns a synthesized answer with inline citations.
 
 | Backend | Billing | Model |
 |---|---|---|
-| `cli`: the Grok CLI (`grok`) signed in with grok.com | The plan's weekly usage (X Subscription), not API credits | The CLI's default (Grok 4.7) |
+| `cli`: the Grok CLI (`grok`) signed in to your account | The plan's weekly usage (X Subscription), not API credits | The CLI's default (Grok 4.7) |
 | `api`: the xAI API with `XAI_API_KEY` | API credits, per token and per search | `grok-4.6` (or `--model grok-4.3`) |
 
-`--backend auto` (the default) uses the CLI when it is signed in with grok.com,
+`--backend auto` (the default) uses the CLI when it is signed in,
 and the API when the CLI is not installed or is signed out. It also uses the
 API, and says why on stderr, for what only the API can do: the `--x-*`
 filters, `--tools web` (the CLI cannot turn off X search), and models the CLI
@@ -36,16 +36,19 @@ python3 {baseDir}/search.py --check [--tools web] [--x-handles ...]
 ```
 
 A per-model `api_key` or `env_key` in the Grok config (`~/.grok/config.toml`)
-takes precedence over the grok.com sign-in for that model, so runs with it
+takes precedence over the account sign-in for that model, so runs with it
 bill that key; `--check` points out such lines.
 
 ## Setup
 
 Either or both:
 
-- **Grok CLI** (preferred): `curl -fsSL https://x.ai/cli/install.sh | bash`, then
-  sign in once per machine with `grok login --device-auth` (SSH or no browser)
-  or `grok` (with a browser). Docs: https://docs.grok.com/build/overview
+- **Grok CLI** (preferred): `curl -fsSL https://x.ai/cli/unified/install.sh | bash`
+  (or, from a 1.x CLI, `grok update --channel unified`), then sign in once per
+  machine with `grok login --device-auth` (SSH or no browser) or `grok` (with a
+  browser). Docs: https://docs.grok.com/build/overview. X search needs an
+  account whose plan includes it; otherwise the CLI's X searches fail with "X
+  search is not available for this account".
 - **xAI API**: get a key at https://console.x.ai/ and `export XAI_API_KEY=...`.
   The first API run installs `xai-sdk` 1.19.0 or newer if needed
   (`pip install --upgrade 'xai-sdk>=1.19.0'`).
@@ -141,7 +144,7 @@ The default prose format gives a synthesized answer with `[[1]](url)` style inli
 [Synthesized answer with inline citations...]
 
 ---
-Backend: Grok CLI (grok.com sign-in; counts against the plan's weekly usage, not API credits)
+Backend: Grok CLI (account sign-in; counts against the plan's weekly usage, not API credits)
 Model: grok-4.7-build | Profile: general | Reasoning effort: high | Time: 65.5s
 Tokens — prompt: 211970, completion: 4366, reasoning: 2274, cached: 116992
 Usage at API prices: $0.44 (counted against the plan's weekly usage)
@@ -160,7 +163,7 @@ are every source the search tools returned.
 
 | Field | CLI | API |
 |---|---|---|
-| `tool_usage` keys | Tool names: `web_search`, `web_fetch`, `x_keyword_search`, ... | `SERVER_SIDE_TOOL_WEB_SEARCH`, `SERVER_SIDE_TOOL_X_SEARCH`, ... |
+| `tool_usage` keys | Tool names: `web_search`, `web_fetch`, `x_keyword_search`, ... (`x_search` on Grok CLI 2.x) | `SERVER_SIDE_TOOL_WEB_SEARCH`, `SERVER_SIDE_TOOL_X_SEARCH`, ... |
 | `tool_calls[].arguments` | An object (query, url, mode, ...), plus `status` | A JSON string |
 | Extra keys | `cost_usd_equivalent`, `session_id`, `narration` (text written before tool calls) | none |
 
@@ -173,12 +176,22 @@ except web search, page fetching and the four X tools removed
 generation); subagents, memory and plan mode off; and the CLI's loading of
 Claude Code and Cursor instructions, rules, hooks, MCP servers and skills
 turned off. Grok runs without `XAI_API_KEY`, because the CLI prefers that key
-over the grok.com sign-in and would bill the API instead.
+over the account sign-in and would bill the API instead.
+
+Grok CLI 2.x runs on its agent host, with other tool names. There, workflows
+(its `Execute` code cells), goals and agent messaging are also turned off
+(`GROK_WORKFLOWS=0`, `GROK_GOAL=0`, `GROK_ACTIVE_AGENT_MESSAGES=0`) and the
+denylist also names `Execute`, `UpdateGoal` and `SwitchMode`. X search there is
+one `XSearch` tool that returns a summary with post links, in place of the four
+X tools. A voice-call reply tool (`SendToCall`) cannot be removed and does
+nothing outside a voice call.
 
 The denylist is the only way to confine the CLI (its `--tools` allowlist does
 not accept the search tool names), so a newer CLI could add a tool it misses.
 Run `--check --check-tools` after updating the CLI. If the CLI warns that a
-denylist name matches no tool, the result is withheld.
+denylist name matches no tool, the result is withheld, except for the 2.x names
+above on a 1.x CLI. A warning that names have "no equivalent on this route" is
+expected on 2.x.
 
 What remains: Grok reads web pages and X posts it did not choose, and could be
 steered into further searches or fetches by them; it has no file, shell, MCP or

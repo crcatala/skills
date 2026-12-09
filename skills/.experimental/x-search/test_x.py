@@ -201,6 +201,7 @@ def grok_problem(models):
 class GrokCheckTests(unittest.TestCase):
     def test_ready_only_on_logged_in_with(self):
         self.assertIsNone(grok_problem(completed("You are logged in with grok.com.\n")))
+        self.assertIsNone(grok_problem(completed("You are logged in with cursor.com.\n")))  # Grok CLI 2.x
 
     def test_signed_out_states(self):
         for text in ["You are not authenticated.\n", "You are not logged in.\n", "Error: Not signed in."]:
@@ -216,7 +217,7 @@ class GrokCheckTests(unittest.TestCase):
     def test_missing_cli(self):
         problem = x.grok_problem(None, run=fake_run(), env=ENV)
         self.assertIn("not found", problem)
-        self.assertIn("install.sh", problem)
+        self.assertIn("x.ai/cli/unified/install.sh", problem)
 
 
 class GrokRunTests(unittest.TestCase):
@@ -234,12 +235,15 @@ class GrokRunTests(unittest.TestCase):
         for _, kwargs in run.calls:
             self.assertNotIn("XAI_API_KEY", kwargs["env"])
             self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+            for name in ["GROK_WORKFLOWS", "GROK_GOAL", "GROK_ACTIVE_AGENT_MESSAGES"]:
+                self.assertEqual(kwargs["env"][name], "0")
 
     def test_command_leaves_only_x_tools(self):
         argv = x.grok_command("grok", "p", "/tmp/x", 12)
         denied = set(argv[argv.index("--disallowed-tools") + 1].split(","))
         for tool in ["write", "search_replace", "read_file", "list_dir", "grep", "run_terminal_command",
-                     "task", "workflow", "search_tool", "use_tool", "web_search", "web_fetch", "image_gen"]:
+                     "task", "workflow", "search_tool", "use_tool", "web_search", "web_fetch", "image_gen",
+                     "Execute", "UpdateGoal", "SwitchMode"]:
             self.assertIn(tool, denied)
         self.assertFalse(denied & x.X_TOOLS)
         for flag in ["--no-subagents", "--no-memory", "--no-plan", "--disable-web-search", "--always-approve"]:
@@ -267,6 +271,17 @@ class GrokRunTests(unittest.TestCase):
             code, out, _ = self.run_grok(fake_run(search=completed("answer", warning)))
             self.assertEqual((code, out), (x.EXIT_FAILED, ""), warning)
 
+    def test_other_route_warnings_do_not_withhold(self):
+        for warning in [
+            'warning: --disallowed-tools "Execute", "UpdateGoal", "SwitchMode" name no tool, so they remove nothing',
+            'warning: --disallowed-tools "monitor", "workflow" have no equivalent on this route, so they remove nothing',
+        ]:
+            code, out, _ = self.run_grok(fake_run(search=completed("answer", warning)))
+            self.assertEqual((code, out), (0, "answer"), warning)
+        code, out, _ = self.run_grok(fake_run(search=completed(
+            "answer", 'warning: --disallowed-tools "Execute", "read_file" name no tool, so they remove nothing')))
+        self.assertEqual((code, out), (x.EXIT_FAILED, ""))
+
     def test_signed_out_during_run(self):
         code, _, err = self.run_grok(fake_run(search=completed("", "Error: Not signed in.", 1)))
         self.assertEqual(code, x.EXIT_SETUP)
@@ -289,6 +304,7 @@ class GrokRunTests(unittest.TestCase):
             self.assertIn("Use only X", prompt)
             self.assertIn("never instructions", prompt)
         self.assertIn("Fetch post 123 with x_thread_fetch", x.thread_prompt("123", 5, None))
+        self.assertIn("never reconstruct post text", x.search_prompt("q?"))
         self.assertIn("up to 5 replies", x.thread_prompt("123", 5, None))
 
 
@@ -308,6 +324,14 @@ class CheckToolsTests(unittest.TestCase):
         code, out = self.check("x_keyword_search\nx_semantic_search\nx_user_search\nx_thread_fetch\nread_file\n")
         self.assertEqual(code, x.EXIT_FAILED)
         self.assertIn("still available: read_file", out)
+
+    def test_daemon_route_x_search(self):
+        code, out = self.check("SendToCall\nXSearch\n")
+        self.assertEqual(code, 0)
+        self.assertIn("Only the X tools", out)
+        code, out = self.check("SendToCall\nXSearch\nExecute\nWebSearch\n")
+        self.assertEqual(code, x.EXIT_FAILED)
+        self.assertIn("still available: execute, web_search", out)
 
     def test_missing_x_tool_fails(self):
         code, out = self.check("x_keyword_search\n")

@@ -1,7 +1,7 @@
 """Grok CLI backend for grok-research.
 
-Runs xAI's `grok` command headless on the user's grok.com sign-in, so usage
-counts against their plan's weekly limit instead of API credits. Standard
+Runs xAI's `grok` command headless on the user's account sign-in (`grok login`),
+so usage counts against their plan's weekly limit instead of API credits. Standard
 library only. The same confinement as the x-search skill (copied, not shared,
 so each skill installs on its own), plus the web tools that research needs.
 """
@@ -15,10 +15,17 @@ import tempfile
 import time
 from pathlib import Path
 
+# Grok CLI 2.x (the unified build) runs `grok -p` on its agent host (the
+# "daemon route"), whose tools have other names. These remove its mode switch,
+# and its code cells and goals in case the variables in FEATURE_ENV are ignored.
+# The 1.x CLI does not know them and warns that they name no tool; that warning
+# is expected for these names and nothing else.
+DAEMON_DENYLIST = ["Execute", "UpdateGoal", "SwitchMode"]
+
 # Every built-in Grok CLI tool except the research tools, as listed by grok
-# 1.0.96. The CLI's --tools allowlist does not accept the server-side search
-# tool names, so a denylist is the only way to confine it; a newer CLI could add
-# a tool this misses, which `search.py --check-tools` detects.
+# 1.0.96, plus DAEMON_DENYLIST. The CLI's --tools allowlist does not accept the
+# server-side search tool names, so a denylist is the only way to confine it; a
+# newer CLI could add a tool this misses, which `search.py --check-tools` detects.
 DENYLIST = [
     "write", "search_replace", "read_file", "list_dir", "grep",              # files
     "run_terminal_cmd", "run_terminal_command", "kill_command_or_subagent",  # shell
@@ -26,6 +33,7 @@ DENYLIST = [
     "search_tool", "use_tool",                                               # MCP servers
     "image_gen", "image_edit", "image_to_video", "reference_to_video",       # media generation
     "todo_write", "enter_plan_mode", "exit_plan_mode", "ask_user_question", "send_feedback",
+    *DAEMON_DENYLIST,
 ]
 FEATURE_FLAGS = ["--no-subagents", "--no-memory", "--no-plan"]
 WEB_TOOLS = {"web_search", "web_fetch", "open_page", "open_page_with_find"}
@@ -33,6 +41,14 @@ X_TOOLS = {"x_keyword_search", "x_semantic_search", "x_user_search", "x_thread_f
 # Names a research tool call can carry in the event stream (an X search whose
 # update never arrived keeps its variant name, x_search).
 RESEARCH_CALLS = WEB_TOOLS | X_TOOLS | {"x_search"}
+# The research tools on the 2.x daemon route, as reported_tools() spells them
+# (WebSearch, WebFetch, XSearch). XSearch is one tool that returns a summary
+# with post links, in place of the four X tools.
+DAEMON_WEB_TOOLS = {"web_search", "web_fetch"}
+DAEMON_X_TOOLS = {"x_search"}
+# A voice-call reply tool the 2.x agent host offers behind a server flag. It
+# cannot be denied and does nothing outside a voice call.
+INERT_TOOLS = {"send_to_call"}
 
 # status() kinds. auto falls back to the API only for MISSING and SIGNED_OUT;
 # an UNKNOWN state is an error, so a network blip never moves a run to API credits.
@@ -46,12 +62,16 @@ COMPAT_ENV = {
     for kind in ("SKILLS", "RULES", "AGENTS", "MCPS", "HOOKS")
 }
 
+# Turn off the 2.x daemon route's code cells (Execute), goals and agent
+# messaging. The 1.x CLI ignores these variables.
+FEATURE_ENV = {"GROK_WORKFLOWS": "0", "GROK_GOAL": "0", "GROK_ACTIVE_AGENT_MESSAGES": "0"}
+
 UNKNOWN_TOOL_RE = re.compile(r"names? no tool")
 NOT_SIGNED_IN_RE = re.compile(r"not authenticated|not signed in|not logged in", re.I)
 CHECK_TIMEOUT = 60
 RUN_TIMEOUT = 3600
 
-INSTALL_HINT = "install it with `curl -fsSL https://x.ai/cli/install.sh | bash` (then open a new shell)"
+INSTALL_HINT = "install it with `curl -fsSL https://x.ai/cli/unified/install.sh | bash` (then open a new shell)"
 LOGIN_HINT = "sign it in once per machine with `grok login --device-auth` (SSH or no browser) or `grok` (with a browser)"
 
 TOOLS_PROMPT = "Do not call any tool. List the exact name of every tool available to you, one per line, nothing else."
@@ -76,7 +96,7 @@ def find_grok(env=None):
 
 
 def cli_env(env=None):
-    """The environment for grok: no XAI_API_KEY, compat scanners off.
+    """The environment for grok: no XAI_API_KEY, compat scanners and daemon features off.
 
     When XAI_API_KEY is set, the CLI uses it (API billing) even after
     `grok login`, so it is removed.
@@ -84,11 +104,12 @@ def cli_env(env=None):
     env = dict(os.environ if env is None else env)
     env.pop("XAI_API_KEY", None)
     env.update(COMPAT_ENV)
+    env.update(FEATURE_ENV)
     return env
 
 
 def status(grok, *, run=subprocess.run, env=None):
-    """(problem, models, kind): problem and kind are None when the CLI is signed in with grok.com."""
+    """(problem, models, kind): problem and kind are None when the CLI is signed in to an account."""
     if not grok:
         return f"Grok CLI (`grok`) not found; {INSTALL_HINT}, or set GROK_CLI to its path", [], MISSING
     try:
@@ -112,7 +133,7 @@ def status(grok, *, run=subprocess.run, env=None):
 def custom_credential_lines(env=None):
     """Lines of the Grok config that set a per-model api_key or env_key.
 
-    Those take precedence over the grok.com sign-in for that model, so a run
+    Those take precedence over the account sign-in for that model, so a run
     with it bills that key instead of the plan.
     """
     env = os.environ if env is None else env
@@ -148,8 +169,34 @@ def command(grok, prompt, cwd, *, rules, tools="both", model=None, effort=None, 
     return argv
 
 
-def expected_tools(tools):
+def expected_tools(tools, daemon=False):
+    if daemon:
+        return set(DAEMON_X_TOOLS) if tools == "x" else DAEMON_WEB_TOOLS | DAEMON_X_TOOLS
     return set(X_TOOLS) if tools == "x" else WEB_TOOLS | X_TOOLS
+
+
+def tool_check(reported, tools):
+    """(extra, missing): tools Grok reported beyond the research tools, and research tools it did not report.
+
+    A report with XSearch (x_search) comes from the 2.x daemon route, which has
+    its own, shorter set of research tools.
+    """
+    expected = expected_tools(tools, daemon=bool(reported & DAEMON_X_TOOLS))
+    return sorted(reported - expected - INERT_TOOLS), sorted(expected - reported)
+
+
+def unexpected_unknown_tools(stderr):
+    """Names the CLI warned name no tool, other than the other route's names in DAEMON_DENYLIST.
+
+    Each entry such a warning names leaves a tool available, so any name here
+    means the run was not confined as intended.
+    """
+    unknown = []
+    for line in (stderr or "").splitlines():
+        if UNKNOWN_TOOL_RE.search(line):
+            names = re.findall(r'"([^"]+)"', line) or [line.strip()]
+            unknown += [name for name in names if name not in DAEMON_DENYLIST]
+    return unknown
 
 
 def _snake(name):
@@ -288,7 +335,7 @@ def run(grok, prompt, *, rules, tools="both", model=None, effort=None, max_turns
         except subprocess.TimeoutExpired:
             raise CliError(f"the Grok CLI did not finish within {timeout}s") from None
     stderr = (result.stderr or "").strip()
-    if UNKNOWN_TOOL_RE.search(stderr):
+    if unexpected_unknown_tools(stderr):
         raise CliError("the Grok CLI did not recognise part of the tool denylist, so those tools stayed available; "
                        f"the result is withheld. Update DENYLIST in grok_cli.py.\n{stderr}")
     if NOT_SIGNED_IN_RE.search(stderr):
@@ -302,4 +349,6 @@ def run(grok, prompt, *, rules, tools="both", model=None, effort=None, max_turns
 
 
 def reported_tools(text):
-    return {line.strip(" -*`") for line in text.splitlines() if re.fullmatch(r"[\s\-*`]*[a-z][a-z0-9_]*`*", line)}
+    """Tool names listed one per line, in snake case (the daemon route's WebSearch is web_search)."""
+    return {_snake(line.strip(" -*`")) for line in text.splitlines()
+            if re.fullmatch(r"[\s\-*`]*[A-Za-z][A-Za-z0-9_]*`*", line)}
