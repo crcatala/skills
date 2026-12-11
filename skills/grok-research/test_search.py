@@ -258,6 +258,19 @@ class RunCliTests(unittest.TestCase):
         _, _, err = self.run_cli(cli_stream({"type": "text", "data": "From memory."}, end_event()))
         self.assertIn("without a completed search", err)
 
+    def test_x_search_refused(self):
+        refused = [{"type": "tool_call", "toolCallId": "x", "toolName": "x_search", "rawInput": {"query": "q"}},
+                   {"type": "tool_call_update", "toolCallId": "x", "status": "failed", "content": [
+                       {"type": "content", "content": {"type": "text", "text": "X search is not available for this account."}}]}]
+        stream = cli_stream(SEARCH_CALL, SEARCH_DONE, *refused, {"type": "text", "data": "Web answer."}, end_event())
+        result, _, err = self.run_cli(stream)
+        self.assertEqual(result["content"], "Web answer.")
+        self.assertIn("covers the web only", err)
+        self.assertIn("--legacy-stable", err)
+        with self.assertRaises(SystemExit) as caught:
+            self.run_cli(stream, tools="x")
+        self.assertEqual(caught.exception.code, 3)
+
     def test_claims_need_searches(self):
         stdout = cli_stream(end_event(structuredOutput=json.loads(VALID_CLAIMS)))
         with self.assertRaises(SystemExit) as caught:
@@ -335,6 +348,12 @@ class MainTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("auto uses, for these options: xAI API", out)
         self.assertIn("--tools web", out)
+
+    def test_check_notes_that_x_search_is_untested_on_2x(self):
+        for major, options, noted in [(2, [], True), (None, [], True), (1, [], False), (2, ["--tools", "web"], False)]:
+            with unittest.mock.patch.object(search.grok_cli, "major_version", return_value=major):
+                _, out, _, _ = self.main(["--check", *options])
+            self.assertEqual("X search not tested" in out, noted, (major, options))
 
     def test_check_notes_per_model_credentials(self):
         _, out, _, _ = self.main(["--check"], credential_lines=["/h/.grok/config.toml:4"])

@@ -222,7 +222,7 @@ class GrokCheckTests(unittest.TestCase):
     def test_missing_cli(self):
         problem = x.grok_problem(None, run=fake_run(), env=ENV)
         self.assertIn("not found", problem)
-        self.assertIn("x.ai/cli/unified/install.sh", problem)
+        self.assertIn("grok update --legacy-stable", problem)
 
 
 class GrokRunTests(unittest.TestCase):
@@ -248,7 +248,7 @@ class GrokRunTests(unittest.TestCase):
         denied = set(argv[argv.index("--disallowed-tools") + 1].split(","))
         for tool in ["write", "search_replace", "read_file", "list_dir", "grep", "run_terminal_command",
                      "task", "workflow", "search_tool", "use_tool", "web_search", "web_fetch", "image_gen",
-                     "Execute", "UpdateGoal", "SwitchMode", "Shell", "StrReplace", "CallMcpTool"]:
+                     "Execute", "UpdateGoal", "update_goal", "SwitchMode", "Shell", "StrReplace", "CallMcpTool"]:
             self.assertIn(tool, denied)
         self.assertFalse(denied & x.X_TOOLS)
         for flag in ["--no-subagents", "--no-memory", "--no-plan", "--disable-web-search", "--always-approve"]:
@@ -300,6 +300,16 @@ class GrokRunTests(unittest.TestCase):
         self.assertEqual(code, x.EXIT_SETUP)
         self.assertIn("grok login", err)
 
+    def test_x_search_refused_on_2x(self):
+        for text in ["X search is not available for this account.",
+                     "The built-in X search is unavailable on this account."]:
+            code, out, err = self.run_grok(fake_run(search=completed(text)))
+            self.assertEqual((code, out), (x.EXIT_SETUP, text))
+            self.assertIn("grok update --legacy-stable", err)
+        # On 1.x the words can only come from a post Grok reports.
+        code, _, err = self.run_grok(fake_run(search=completed("X search is not available for this account"), version=V1))
+        self.assertEqual((code, "legacy-stable" in err), (0, False))
+
     def test_nonzero_exit(self):
         code, out, err = self.run_grok(fake_run(search=completed("partial", "boom", 2)))
         self.assertEqual((code, out), (x.EXIT_FAILED, "partial"))
@@ -350,6 +360,47 @@ class CheckToolsTests(unittest.TestCase):
         code, out = self.check("x_keyword_search\n")
         self.assertEqual(code, x.EXIT_FAILED)
         self.assertIn("not reported", out)
+
+
+class CheckTests(unittest.TestCase):
+    def check(self, search=False, answer="", version=V2, models=None):
+        out = io.StringIO()
+        args = SimpleNamespace(max_turns=12, timeout=600, tools=False, search=search)
+        run = fake_run(models or completed("You are logged in with grok.com.\n"), completed(answer), version)
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = x.cmd_check(args, run=run, env=ENV)
+        return code, out.getvalue(), run.calls
+
+    def test_2x_says_x_search_is_untested(self):
+        code, out, calls = self.check()
+        self.assertEqual(code, 0)
+        self.assertIn("version 2.x", out)
+        self.assertIn("not tested", out)
+        self.assertFalse([argv for argv, _ in calls if "-p" in argv])
+
+    def test_1x_has_no_note(self):
+        _, out, _ = self.check(version=V1)
+        self.assertIn("version 1.x", out)
+        self.assertNotIn("not tested", out)
+
+    def test_search_works(self):
+        code, out, _ = self.check(search=True, answer=f"https://x.com/X/status/{POST_ID}")
+        self.assertEqual(code, 0)
+        self.assertIn("X search: works.", out)
+
+    def test_search_refused(self):
+        code, out, _ = self.check(search=True, answer="X search is not available for this account.")
+        self.assertEqual(code, x.EXIT_SETUP)
+        self.assertNotIn("works", out)
+
+    def test_search_without_a_post_fails(self):
+        code, out, _ = self.check(search=True, answer="Nothing found.")
+        self.assertEqual(code, x.EXIT_FAILED)
+        self.assertIn("Nothing found.", out)
+
+    def test_signed_out(self):
+        code, _, calls = self.check(search=True, models=completed("You are not authenticated.\n"))
+        self.assertEqual((code, len(calls)), (x.EXIT_SETUP, 1))
 
 
 class VerifyTests(unittest.TestCase):

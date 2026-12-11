@@ -6,7 +6,8 @@
   search / thread  Search X or read a thread through the Grok CLI, signed in
                    to the user's account so usage comes from their plan rather
                    than API credits.
-  check            Report whether the Grok CLI is installed and signed in.
+  check            Report whether the Grok CLI is installed and signed in, and
+                   with --search whether its X search works.
 
 Standard library only.
 """
@@ -58,6 +59,7 @@ GROK_DENYLIST = ",".join([
     "web_search", "web_fetch",                                               # web
     "image_gen", "image_edit", "image_to_video", "reference_to_video",       # media generation
     "todo_write", "enter_plan_mode", "exit_plan_mode", "ask_user_question", "send_feedback",
+    "update_goal",
     *GROK_DAEMON_DENYLIST,
 ])
 GROK_FEATURE_FLAGS = ["--no-subagents", "--no-memory", "--no-plan", "--disable-web-search"]
@@ -69,7 +71,7 @@ DAEMON_X_TOOLS = {"x_search"}
 # cannot be denied and does nothing outside a voice call.
 INERT_TOOLS = {"send_to_call"}
 # Turn off the 2.x daemon route's code cells (Execute), goals and agent
-# messaging. Meant for 2.x; on 1.x they only turn features off (untested there).
+# messaging. Meant for 2.x; searches on 1.0.106 work with them set.
 GROK_FEATURE_ENV = {"GROK_WORKFLOWS": "0", "GROK_GOAL": "0", "GROK_ACTIVE_AGENT_MESSAGES": "0"}
 GROK_CHECK_TIMEOUT = 60
 UNKNOWN_TOOL_RE = re.compile(r"names? no tool")
@@ -79,10 +81,19 @@ VERSION_RE = re.compile(r"^\s*grok\s+v?(\d+)\.", re.I)
 EXIT_FAILED = 1
 EXIT_SETUP = 3
 
-INSTALL_HINT = "Install it with: curl -fsSL https://x.ai/cli/unified/install.sh | bash   (then open a new shell)"
+INSTALL_HINT = ("Install the 1.x (legacy) CLI with: curl -fsSL https://x.ai/cli/install.sh | bash && "
+                "grok update --legacy-stable   (then open a new shell)")
 LOGIN_HINT = (
     "Sign in once per machine: run `grok login --device-auth` (SSH or no browser) "
     "or `grok` (with a browser). An X Subscription plan covers the usage."
+)
+
+# Grok CLI 2.x refuses X search for some accounts. The account is signed in and
+# `grok -p` still exits 0, so only the refusal in the answer shows it.
+X_REFUSED_RE = re.compile(r"X search is (?:not available|unavailable) (?:for|on) this account", re.I)
+X_REFUSED_HINT = (
+    "Grok CLI 2.x refused X search for this account. Signing in again on 2.x does not help. Go back to 1.x: run "
+    "`grok update --legacy-stable`, check that `grok --version` starts with 1, then run `grok login --device-auth`."
 )
 
 STATUS_URL_RE = re.compile(r"https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,15}|i/web)/status/(\d{1,25})")
@@ -382,6 +393,9 @@ def run_grok(prompt, args, *, run=subprocess.run, env=None, notice=SEARCH_NOTICE
         return EXIT_FAILED, result.stdout
     if stderr:
         print(stderr, file=sys.stderr)
+    if major != 1 and X_REFUSED_RE.search(result.stdout):
+        print(f"[x-search] {X_REFUSED_HINT}", file=sys.stderr)
+        return EXIT_SETUP, result.stdout
     return 0, result.stdout
 
 
@@ -534,15 +548,37 @@ def check_tools(args, *, run=subprocess.run, env=None):
     return 0
 
 
-def cmd_check(args):
-    grok = find_grok()
-    problem = grok_problem(grok)
+SEARCH_TEST_PROMPT = search_prompt("Find one recent post by @X. Reply with only its link.")
+
+
+def check_search(args, *, run=subprocess.run, env=None):
+    """Run one X search; fail unless it returns a post."""
+    code, output = run_grok(SEARCH_TEST_PROMPT, args, run=run, env=env,
+                            notice="[x-search] Testing X search with one short Grok run...")
+    if code:
+        return code
+    if not status_ids_in(output, 1):
+        print(f"X search: no post came back. Grok said:\n{output.strip() or '(nothing)'}")
+        return EXIT_FAILED
+    print("X search: works.")
+    return 0
+
+
+def cmd_check(args, *, run=subprocess.run, env=None):
+    grok = find_grok(env)
+    problem = grok_problem(grok, run=run, env=env)
     if problem:
         print(f"Grok CLI: {problem}")
         print("post and profile still work (FixTweet needs no sign-in).")
         return EXIT_SETUP
-    print(f"Grok CLI: ready ({grok}, signed in).")
-    return check_tools(args) if args.tools else 0
+    major = grok_major_version(grok, run=run, env=env)
+    print(f"Grok CLI: signed in ({grok}, version {f'{major}.x' if major else 'unknown'}).")
+    if major != 1 and not args.search:
+        print("X search: not tested. Grok CLI 2.x refuses it for some accounts; `check --search` tests it.")
+    code = check_tools(args, run=run, env=env) if args.tools else 0
+    if args.search and code == 0:
+        code = check_search(args, run=run, env=env)
+    return code
 
 
 def positive_int(value):
@@ -591,6 +627,8 @@ def build_parser():
     check = sub.add_parser("check", help="Is the Grok CLI installed and signed in?")
     check.add_argument("--tools", action="store_true",
                        help="Also ask Grok which tools it has under the search flags (one short Grok run)")
+    check.add_argument("--search", action="store_true",
+                       help="Also test that X search works for this account (one short Grok run)")
     grok_limits(check)
     check.set_defaults(func=cmd_check)
     return parser

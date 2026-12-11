@@ -43,12 +43,11 @@ bill that key; `--check` points out such lines.
 
 Either or both:
 
-- **Grok CLI** (preferred): `curl -fsSL https://x.ai/cli/unified/install.sh | bash`
-  (or, from a 1.x CLI, `grok update --channel unified`), then sign in once per
-  machine with `grok login --device-auth` (SSH or no browser) or `grok` (with a
-  browser). Docs: https://docs.grok.com/build/overview. X search needs an
-  account whose plan includes it; otherwise the CLI's X searches fail with "X
-  search is not available for this account".
+- **Grok CLI 1.x** (preferred): `curl -fsSL https://x.ai/cli/install.sh | bash && grok update --legacy-stable`
+  (if the second command says `unexpected argument`, run `grok update --stable`),
+  then sign in once per machine with `grok login --device-auth` (SSH or no
+  browser) or `grok` (with a browser). 2.x can refuse X search; see
+  [Grok CLI version](#grok-cli-version-use-1x).
 - **xAI API**: get a key at https://console.x.ai/ and `export XAI_API_KEY=...`.
   The first API run installs `xai-sdk` 1.19.0 or newer if needed
   (`pip install --upgrade 'xai-sdk>=1.19.0'`).
@@ -59,6 +58,27 @@ packages (`pydantic`, and `xai-sdk` for the API) with pip on first use.
 
 CLI runs print nothing until they finish, usually in 1-3 minutes and at most
 an hour. Give the command a timeout of at least 10 minutes.
+
+### Grok CLI version: use 1.x
+
+Grok CLI 2.x (the "unified" build, which signs in through cursor.com) refuses X
+search for some accounts, even ones with a paid plan and a linked X account:
+"X search is not available for this account". The CLI still says it is signed
+in. With `--tools x` the run then exits 3; otherwise a warning says the answer
+covers the web only, so do not report it as covering X. Give the user these
+steps, or offer `--backend api` (API credits):
+
+1. `grok update --legacy-stable` (if it says `unexpected argument`: `grok update --stable`)
+2. `grok --version` should now start with `1.`
+3. `grok login --device-auth`; the browser should show Grok/xAI, not Cursor
+
+- Signing in again on 2.x does not help, and a cursor.com sign-in is normal there.
+- Do not suggest unifying or linking accounts to fix this: unifying is permanent.
+- `grok update --channel unified` goes back to 2.x
+  ([docs](https://docs.grok.com/build/whats-new)).
+- 1.x is xAI's legacy build, so this is a workaround. 2.x has shown December 31,
+  2026 as the end of 1.x support, and xAI staff have said that will be extended.
+  If 1.x stops working, use `--backend api`, or try 2.x again.
 
 ## Usage
 
@@ -181,7 +201,7 @@ over the account sign-in and would bill the API instead.
 Grok CLI 2.x runs on its agent host, with other tool names. There, workflows
 (its `Execute` code cells), goals and agent messaging are also turned off
 (`GROK_WORKFLOWS=0`, `GROK_GOAL=0`, `GROK_ACTIVE_AGENT_MESSAGES=0`; meant for
-2.x and untested on 1.x), and the denylist also names that route's tools
+2.x), and the denylist also names that route's tools
 (`Shell`, `StrReplace`, `CallMcpTool`, `Execute`, `SwitchMode` and others; see
 `DAEMON_DENYLIST` in `grok_cli.py`). X search there is
 one `XSearch` tool that returns a summary with post links, in place of the four
