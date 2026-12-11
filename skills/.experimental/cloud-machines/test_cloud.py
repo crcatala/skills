@@ -187,7 +187,10 @@ class LimitTests(unittest.TestCase):
         low = {**LIMITS, "planIncluded": {"vmHours": 10, "vmHoursRemaining": 1}}
         self.assertEqual(preflight(limits=low)["status"], "confirm")
         few = {**LIMITS, "starts": {"hour": {"remaining": 1}, "unlimited": False}}
-        self.assertEqual(preflight("--machines", "2", limits=few)["status"], "confirm")
+        out = preflight("--machines", "2", limits=few)
+        self.assertEqual(out["status"], "confirm")
+        self.assertEqual(out["estimate"]["extra_starts"], 1)
+        self.assertIn("extra per start", out["estimate"]["extra_starts_note"])
 
 
     def test_plan_caps(self):
@@ -206,6 +209,14 @@ class LimitTests(unittest.TestCase):
         self.assertIn("Wait a minute", out["next"])
         self.assertEqual(preflight("--machines", "3", limits=limits(2, 2))["status"], "confirm")
         self.assertEqual(preflight("--machines", "3", limits=limits(3, 12))["status"], "ready")
+
+
+    def test_malformed_api_entries_are_ignored(self):
+        out = preflight(
+            env={"environments": [ENVIRONMENTS[0], {"network": {}}, "bad"]},
+            snapshots={"named": [SNAPSHOTS[0], {"status": "ready"}, "bad"]},
+        )
+        self.assertEqual(out["status"], "ready")
 
 
 class BlockedTests(unittest.TestCase):
@@ -276,6 +287,9 @@ class StatusTests(unittest.TestCase):
         {"id": "bx_old", "name": "other\x1b[2J", "type": "default", "state": "running",
          "createdAt": "2030-01-01T10:00:00.000Z", "archiveAfter": "2030-01-01T11:59:00.000Z"},
         {"id": "bx_gone", "name": "cm-x", "type": "default", "state": "stopped"},
+        {"id": "bx_fork_stopped", "name": "fork-1", "type": "default", "state": "archived",
+         "labels": {"cloud-machines": "fork-task"}},
+        {"id": "bx_other_stopped", "name": "other-box", "type": "default", "state": "stopped"},
         {"id": "bx_odd", "name": None, "state": "starting", "createdAt": None, "archiveAfter": None},
     ]
 
@@ -299,12 +313,12 @@ class StatusTests(unittest.TestCase):
         ]
         status = self.status(snapshots=snaps)
         self.assertEqual(status["stale_snapshots"], ["cm-app"])
-        self.assertEqual([m["id"] for m in status["stopped_machines"]], ["bx_gone"])
+        self.assertEqual([m["id"] for m in status["stopped_machines"]], ["bx_gone", "bx_fork_stopped"])
         text = cloud.render_status(status)
         self.assertIn("3 machines running (limit 10), cost so far: $0.08", text)
         self.assertRegex(text, r"tests-2 +bx_new +large +running +5m +10m +<\$0\.01")
         self.assertRegex(text, r"bx_old +default +running +2h00m +now +\$0\.07")
-        self.assertIn("Stopped cloud-machines (disk kept 14d): x (bx_gone)\n", text)
+        self.assertIn("Stopped cloud-machines (disk kept 14d): x (bx_gone), fork-task (bx_fork_stopped)\n", text)
         self.assertIn("Temporary snapshots still saved: cm-app (5d old, stale), cm-fresh (12h00m old)\n", text)
         self.assertIn("Plan: 5.6 of 555.6 included hours used, until 2030-01-05", text)
         self.assertNotIn("\x1b", text)
@@ -336,19 +350,30 @@ class RunTests(unittest.TestCase):
             return proc, log.read_text().splitlines() if log.exists() else []
 
     def test_names_the_machine_and_passes_everything_through(self):
-        proc, calls = self.run_job("echo 'bx_abc1 ready in 5s' >&2; sleep 1; echo out; echo 'exit 7' >&2; exit 7",
-                                   "my-task", "--from", "x", "--push", ".", "--", "npm test")
-        self.assertEqual((proc.returncode, proc.stdout), (7, "out\n"))
+        proc, calls = self.run_job(
+            "echo 'bx_abc1 ready in 5s' >&2; echo \"no_update=$BOAT_NO_UPDATE\"; sleep 1; echo out; echo 'exit 7' >&2; exit 7",
+            "my-task", "--from", "x", "--no-env", "--push", ".", "--", "npm test", "-e", "--keep")
+        self.assertEqual((proc.returncode, proc.stdout), (7, "no_update=1\nout\n"))
         self.assertEqual(proc.stderr, "bx_abc1 ready in 5s\nexit 7\n")
-        self.assertEqual(calls, ["run --from x --push . -- npm test", "rename bx_abc1 cm-my-task"])
+        self.assertEqual(calls, ["run --from x --no-env --push . -- npm test -e --keep", "rename bx_abc1 cm-my-task"])
 
     def test_machine_that_never_starts(self):
-        proc, calls = self.run_job("echo 'no bx_abc1 ready here' >&2; exit 1", "t", "--", "true")
+        proc, calls = self.run_job("echo 'no bx_abc1 ready here' >&2; exit 1", "t", "--no-env", "--", "true")
         self.assertEqual(proc.returncode, 1)
         self.assertEqual(len(calls), 1)
 
+    def test_refuses_unsafe_run_flags(self):
+        for argv in (
+            ["t", "--", "true"],
+            ["t", "--no-env", "-e", "SECRET=1", "--", "true"],
+            ["t", "--no-env", "--env=SECRET=1", "--", "true"],
+            ["t", "--no-env", "--keep", "--", "true"],
+        ):
+            proc, calls = self.run_job("exit 0", *argv)
+            self.assertEqual((proc.returncode, calls), (2, []), argv)
+
     def test_errors_stay_out_of_the_output(self):
-        for argv in (["run", "t", "--", "x"], ["status"]):
+        for argv in (["run", "t", "--no-env", "--", "x"], ["status"], ["cleanup"]):
             out, err = io.StringIO(), io.StringIO()
             with mock.patch.object(cloud, "find_boat", return_value=None), \
                     contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -358,7 +383,7 @@ class RunTests(unittest.TestCase):
 
     def test_bad_task_names(self):
         for task in ("<task>", "a b", "-x", ""):
-            proc, calls = self.run_job("exit 0", task, "--", "true")
+            proc, calls = self.run_job("exit 0", task, "--no-env", "--", "true")
             self.assertEqual((proc.returncode, calls), (2, []), task)
 
     def test_termination_lets_boat_delete_the_machine(self):
@@ -369,18 +394,26 @@ class RunTests(unittest.TestCase):
     def check_termination(self, signum):
         with tempfile.TemporaryDirectory() as folder:
             path, mark = Path(folder) / "boat", Path(folder) / "deleted"
-            path.write_text(f"#!{sys.executable}\nimport sys, time\ntry:\n    print('up', flush=True)\n    time.sleep(20)\n"
-                            f"except KeyboardInterrupt:\n    open({str(mark)!r}, 'w').close()\n    sys.exit(130)\n")
+            path.write_text(f"#!{sys.executable}\nimport signal, sys, time\ncount = 0\n"
+                            "def on_int(*_):\n    global count\n    count += 1\n"
+                            "signal.signal(signal.SIGINT, on_int)\n"
+                            "print('up', flush=True)\n"
+                            "deadline = time.monotonic() + 20\n"
+                            "while count == 0 and time.monotonic() < deadline:\n    time.sleep(0.05)\n"
+                            "time.sleep(0.3)\n"
+                            f"open({str(mark)!r}, 'w').write(str(count))\n"
+                            "sys.exit(130)\n")
             path.chmod(0o755)
             # A new session has no terminal, like an agent's background job.
-            proc = subprocess.Popen([sys.executable, SCRIPT, "run", "t", "--", "x"], stdout=subprocess.PIPE,
+            proc = subprocess.Popen([sys.executable, SCRIPT, "run", "t", "--no-env", "--", "x"], stdout=subprocess.PIPE,
                                     start_new_session=True,
                                     env={**os.environ, "PATH": f"{folder}:{os.environ['PATH']}"})
             with proc.stdout:
                 proc.stdout.readline()
                 proc.send_signal(signum)
+                proc.send_signal(signum)
                 self.assertEqual(proc.wait(timeout=15), 130)
-            self.assertTrue(mark.exists())
+            self.assertEqual(mark.read_text(), "1")
 
 
 class CleanupTests(unittest.TestCase):
@@ -388,11 +421,20 @@ class CleanupTests(unittest.TestCase):
         {"id": "bx_1", "name": "cm-tests-1", "state": "idle", "labels": {"cloud-machines": "tests"}},
         {"id": "bx_2", "name": "cm-tests", "state": "stopped"},
         {"id": "bx_3", "name": "custom-name", "state": "running", "labels": {"cloud-machines": "tests"}},
+        {"id": "bx_shard", "name": "cm-tests-2", "state": "running"},
+        {"id": "bx_prefix_labeled", "name": "cm-tests-e2e", "state": "running", "labels": {"cloud-machines": "tests-e2e"}},
+        {"id": "bx_prefix_unlabeled", "name": "cm-tests-build", "state": "running"},
+        {"id": "bx_archived", "name": "cm-tests-3", "state": "archived"},
         {"id": "bx_4", "name": "cm-other", "state": "running"},
         {"id": "bx_5", "name": "user-box", "state": "running"},
         {"id": "bx_6", "name": "cm-tests-gone", "state": "deleted"},
     ]
-    SNAPS = [{"name": "cm-tests-abc123"}, {"name": "cm-other-def456"}, {"name": "dev-base"}]
+    SNAPS = [
+        {"name": "cm-tests-0123456789ab"},
+        {"name": "cm-tests-e2e-0123456789ab"},
+        {"name": "cm-other-fedcba987654"},
+        {"name": "dev-base"},
+    ]
 
     class CleanupBoat(FakeBoat):
         def __init__(self, fail_on=None):
@@ -416,40 +458,43 @@ class CleanupTests(unittest.TestCase):
             code = cloud.run_cleanup(cloud.parse_args(["cleanup", *argv]), boat)
         return code, out.getvalue(), err.getvalue(), boat
 
-    def test_dry_run_lists_matching_task_without_deleting(self):
+    def test_dry_run_lists_matching_task_without_deleting_prefix_collisions(self):
         code, out, _, boat = self.run_cleanup(["--task", "tests", "--snapshots", "--json"])
         self.assertEqual(code, 0)
         data = json.loads(out)
         self.assertTrue(data["dry_run"])
-        self.assertEqual([m["id"] for m in data["machines"]], ["bx_1", "bx_2", "bx_3"])
-        self.assertEqual(data["snapshots"], ["cm-tests-abc123"])
+        self.assertEqual([m["id"] for m in data["machines"]], ["bx_1", "bx_2", "bx_3", "bx_shard", "bx_archived"])
+        self.assertEqual(data["snapshots"], ["cm-tests-0123456789ab"])
         self.assertFalse(any(c[0] in ("delete", "snapshot") for c in boat.calls))
 
     def test_dry_run_without_task_selects_all_cm_only(self):
         code, out, _, _ = self.run_cleanup(["--snapshots", "--json"])
         self.assertEqual(code, 0)
         data = json.loads(out)
-        self.assertEqual([m["id"] for m in data["machines"]], ["bx_1", "bx_2", "bx_3", "bx_4"])
-        self.assertEqual(data["snapshots"], ["cm-tests-abc123", "cm-other-def456"])
+        self.assertEqual(
+            [m["id"] for m in data["machines"]],
+            ["bx_1", "bx_2", "bx_3", "bx_shard", "bx_prefix_labeled", "bx_prefix_unlabeled", "bx_archived", "bx_4"],
+        )
+        self.assertEqual(data["snapshots"], ["cm-tests-0123456789ab", "cm-tests-e2e-0123456789ab", "cm-other-fedcba987654"])
 
     def test_yes_deletes_machines_and_snapshots(self):
         code, out, _, boat = self.run_cleanup(["--task", "tests", "--snapshots", "--yes"])
         self.assertEqual(code, 0)
         self.assertIn("Deleted machine bx_1", out)
-        self.assertIn("Removed snapshot cm-tests-abc123", out)
-        self.assertIn(("delete", "bx_1", "--yes"), boat.calls)
-        self.assertIn(("delete", "bx_2", "--yes"), boat.calls)
-        self.assertIn(("delete", "bx_3", "--yes"), boat.calls)
-        self.assertIn(("snapshot", "rm", "cm-tests-abc123"), boat.calls)
-        self.assertNotIn(("delete", "bx_4", "--yes"), boat.calls)
-        self.assertNotIn(("delete", "bx_5", "--yes"), boat.calls)
+        self.assertIn("Removed snapshot cm-tests-0123456789ab", out)
+        for mid in ("bx_1", "bx_2", "bx_3", "bx_shard", "bx_archived"):
+            self.assertIn(("delete", mid, "--yes"), boat.calls)
+        self.assertIn(("snapshot", "rm", "cm-tests-0123456789ab"), boat.calls)
+        for untouched in ("bx_prefix_labeled", "bx_prefix_unlabeled", "bx_4", "bx_5"):
+            self.assertNotIn(("delete", untouched, "--yes"), boat.calls)
+        self.assertNotIn(("snapshot", "rm", "cm-tests-e2e-0123456789ab"), boat.calls)
 
     def test_partial_failure_continues_and_exits_nonzero(self):
         boat = self.CleanupBoat(fail_on={"bx_1": "forbidden", "bx_2": cloud.BoatError("timeout")})
         code, out, _, _ = self.run_cleanup(["--task", "tests", "--yes", "--json"], boat=boat)
         self.assertEqual(code, 1)
         data = json.loads(out)
-        self.assertEqual([m["id"] for m in data["deleted_machines"]], ["bx_3"])
+        self.assertEqual([m["id"] for m in data["deleted_machines"]], ["bx_3", "bx_shard", "bx_archived"])
         self.assertEqual({e["target"] for e in data["errors"]}, {"bx_1", "bx_2"})
 
     def test_bad_task_name_rejected(self):
@@ -486,7 +531,11 @@ class ConfigTests(unittest.TestCase):
 
     def test_bad_files_are_reported_and_kept(self):
         self.path.parent.mkdir()
-        for text in ["{oops", "[]", '{"provider":"other"}', '{"boat":"x"}', '{"limits":{"max_hours":"lots"}}']:
+        for text in [
+            "{oops", "[]", '{"provider":"other"}', '{"boat":"x"}',
+            '{"boat":{"environment":["bad"]}}', '{"boat":{"snapshot":123}}',
+            '{"limits":{"max_hours":"lots"}}', '{"limits":{"max_hours":NaN}}', '{"limits":{"max_hours":Infinity}}',
+        ]:
             self.path.write_text(text)
             for argv in (["preflight"], ["config", "set", "--environment", "x"]):
                 code, out = self.main(*argv)

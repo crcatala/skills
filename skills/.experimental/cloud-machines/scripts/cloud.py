@@ -20,7 +20,7 @@ Preflight starts nothing. It prints one JSON object whose `status` is:
   blocked  exit 1  something the user must sort out first
   setup    exit 3  a first-time step is missing
   confirm  exit 4  over a limit: ask the user, then rerun with --confirmed
-Bad arguments exit 2. `run` and `status` report errors on stderr. The config path can be overridden with
+Bad arguments exit 2. `run`, `status` and `cleanup` (without `--json`) report errors on stderr. The config path can be overridden with
 CLOUD_MACHINES_CONFIG.
 """
 import argparse
@@ -48,6 +48,7 @@ STALE_SNAPSHOT_SECONDS = 72 * 3600
 SETUP_DOC = "references/boat-setup.md"
 PREFIX = "cm-"  # names of the machines and snapshots this skill makes
 TASK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,59}")
+SNAP_HASH_SUFFIX = re.compile(r"[0-9a-f]{12}")
 READY_LINE = re.compile(rb"^(?:\x1b\[[0-9;]*m)*(bx_[a-z0-9]+) ready", re.MULTILINE)
 DASHBOARD = "https://boat.dev/dashboard?tab=sandboxes"
 
@@ -133,9 +134,15 @@ def load_config():
         raise ConfigError(f"{path} does not have the expected format")
     if config.get("provider", "boat") != "boat":
         raise ConfigError(f"{path}: provider {config['provider']!r} is not supported (only \"boat\")")
+    for key in ("environment", "snapshot", "type"):
+        value = config.get("boat", {}).get(key)
+        if value is not None and not isinstance(value, str):
+            raise ConfigError(f"{path}: boat.{key} must be a string")
     for key, value in config.get("limits", {}).items():
-        if key in DEFAULT_LIMITS and (isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0):
-            raise ConfigError(f"{path}: limits.{key} must be a positive number")
+        if key in DEFAULT_LIMITS and (
+            isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0
+        ):
+            raise ConfigError(f"{path}: limits.{key} must be a positive finite number")
     return config
 
 
@@ -182,11 +189,24 @@ def usage_summary(limits):
 def estimate(limits, machines, hours, size):
     rate = (limits.get("overagePrices") or {}).get("vmHourDollars")
     included = machines * hours * SIZE_RATE.get(size, 1.0)
-    return {
+    starts = limits.get("starts") or {}
+    extra_starts = 0
+    if not starts.get("unlimited"):
+        for window in ("minute", "hour", "day"):
+            left = (starts.get(window) or {}).get("remaining")
+            if left is not None and machines > left:
+                extra_starts = max(extra_starts, machines - left)
+    out = {
         "machines": machines, "hours_each": hours, "type": size,
         "included_hours_if_all_run_full_time": round(included, 2),
         "list_price_dollars": round(included * rate, 2) if rate is not None else None,
     }
+    if extra_starts:
+        out["extra_starts"] = extra_starts
+        out["extra_starts_note"] = (
+            f"{extra_starts} start(s) above plan window; paid overage starts cost extra per start"
+        )
+    return out
 
 
 def over_limit_reasons(allowed, limits, machines, hours, active, est):
@@ -299,13 +319,19 @@ class Preflight:
         self.note("signed in", True, f"plan: {account.get('plan') or 'unknown'}")
 
         try:
-            environments = {e["name"]: e for e in self.boat.json("env", "list").get("environments") or []}
-            saved = self.boat.json("snapshots").get("named") or []
+            environments = {
+                e["name"]: e for e in self.boat.json("env", "list").get("environments") or []
+                if isinstance(e, dict) and isinstance(e.get("name"), str)
+            }
+            saved = self.boat.json("snapshots", "--all").get("named") or []
             limits = self.boat.json("limits")
             machines = self.boat.json("list", "--all").get("sandboxes") or []
         except BoatError as err:
             return self.result("blocked", f"boat refused a check: {err}")
-        snapshots = [s["name"] for s in saved if s.get("status", "ready") == "ready"]
+        snapshots = [
+            s["name"] for s in saved
+            if isinstance(s, dict) and isinstance(s.get("name"), str) and s.get("status", "ready") == "ready"
+        ]
 
         env_name, env_problem = self.choose("environment", environments)
         snapshot, snap_problem = self.choose("snapshot", snapshots)
@@ -370,24 +396,39 @@ def owns_terminal():
         return not hasattr(os, "tcgetpgrp")
 
 
+def validate_run_args(boat_args):
+    """Enforce no-credentials and auto-delete flags on `boat run` arguments before `--`."""
+    flags = boat_args[:boat_args.index("--")] if "--" in boat_args else boat_args
+    if "--no-env" not in flags:
+        return "run requires --no-env (use the command from preflight)"
+    for flag in flags:
+        if flag in ("-e", "--env") or flag.startswith(("-e=", "--env=")):
+            return "run refuses -e/--env (keep credentials off cloud machines)"
+        if flag == "--keep":
+            return "run refuses --keep (use commands.new for sessions you want to keep)"
+    return None
+
+
 def run_job(binary, task, boat_args):
     """`boat run`, plus a rename once the machine is up. Returns the exit code."""
-    child, stopping = None, False
+    child, stopping, sent = None, False, False
 
     def stop(*_):
-        nonlocal stopping
+        nonlocal stopping, sent
         stopping = True
-        if child:
+        if child and not sent:
+            sent = True
             child.send_signal(signal.SIGINT)  # boat deletes the machine on Ctrl-C
 
     # Handlers go in before the start, so an early signal can't orphan the job.
     # A terminal sends Ctrl-C to the child as well, and a second one could stop
-    # boat before it deletes the machine: then just wait for it to finish.
+    # boat before it deletes the machine: forward SIGINT at most once.
     signal.signal(signal.SIGINT, lambda *_: None if owns_terminal() else stop())
     for name in ("SIGTERM", "SIGHUP"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), stop)
-    child = subprocess.Popen([binary, "run", *boat_args], stderr=subprocess.PIPE)
+    child_env = {**os.environ, "BOAT_NO_UPDATE": "1"}
+    child = subprocess.Popen([binary, "run", *boat_args], stderr=subprocess.PIPE, env=child_env)
     if stopping:
         stop()
 
@@ -455,23 +496,27 @@ def collect_status(boat, config, limits, now):
     machines, stopped = [], []
     for m in boat.json("list", "--all").get("sandboxes") or []:
         name = "".join(c for c in str(m.get("name") or "") if c.isprintable())
+        labels = m.get("labels") if isinstance(m.get("labels"), dict) else {}
+        labeled_task = labels.get("cloud-machines") if isinstance(labels.get("cloud-machines"), str) else ""
         if m.get("state") in NOT_RUNNING:
-            if m.get("state") == "stopped" and name.startswith(PREFIX):
-                stopped.append({"task": name[len(PREFIX):], "id": m.get("id"), "type": m.get("type")})
+            if m.get("state") in ("stopped", "archived") and (name.startswith(PREFIX) or labeled_task):
+                task_name = labeled_task or name[len(PREFIX):]
+                stopped.append({"task": task_name, "id": m.get("id"), "type": m.get("type")})
             continue
         started, stops = parse_time(m.get("createdAt")), parse_time(m.get("archiveAfter"))
         age = seconds_between(started, now) if started else None
         multiplier = m.get("billingMultiplier") or SIZE_RATE.get(m.get("type"), 1.0)
+        task_name = name[len(PREFIX):] if name.startswith(PREFIX) else (labeled_task or name)
         machines.append({
-            "task": name[len(PREFIX):] if name.startswith(PREFIX) else name,
+            "task": task_name,
             "id": m.get("id"), "type": m.get("type"), "state": "running" if m.get("state") in ("idle", "ready") else m.get("state"),
             "age_seconds": age, "stops_in_seconds": seconds_between(now, stops) if stops else None,
             "cost_dollars": round(age / 3600 * multiplier * rate, 4) if age is not None and rate is not None else None,
         })
     machines.sort(key=lambda m: -(m["age_seconds"] or 0))
     saved, snapshot_details, stale = [], [], []
-    for s in boat.json("snapshots").get("named") or []:
-        snap_name = s.get("name") or ""
+    for s in boat.json("snapshots", "--all").get("named") or []:
+        snap_name = s.get("name") if isinstance(s, dict) and isinstance(s.get("name"), str) else ""
         if not snap_name.startswith(PREFIX):
             continue
         saved.append(snap_name)
@@ -530,12 +575,28 @@ def render_status(status):
 # --- cleanup ----------------------------------------------------------------
 
 def matches_task(name, labels, task):
+    labeled_task = labels.get("cloud-machines") if isinstance(labels.get("cloud-machines"), str) else None
     if not task:
-        return name.startswith(PREFIX) or bool(labels.get("cloud-machines"))
-    if labels.get("cloud-machines") == task:
+        return name.startswith(PREFIX) or bool(labeled_task)
+    if labeled_task is not None:
+        return labeled_task == task
+    target = PREFIX + task
+    if name == target:
+        return True
+    return name.startswith(target + "-") and name[len(target) + 1:].isdigit()
+
+
+def matches_snapshot(snap_name, task):
+    if not snap_name.startswith(PREFIX):
+        return False
+    if not task:
         return True
     target = PREFIX + task
-    return name == target or name.startswith(target + "-")
+    if snap_name == target:
+        return True
+    if snap_name.startswith(target + "-"):
+        return bool(SNAP_HASH_SUFFIX.fullmatch(snap_name[len(target) + 1:]))
+    return False
 
 
 def collect_cleanup_targets(boat, task=None, include_snapshots=False):
@@ -554,13 +615,10 @@ def collect_cleanup_targets(boat, task=None, include_snapshots=False):
             })
     snapshots = []
     if include_snapshots:
-        for s in boat.json("snapshots").get("named") or []:
-            snap_name = s.get("name") or ""
-            if not snap_name.startswith(PREFIX):
-                continue
-            if task and not (snap_name == PREFIX + task or snap_name.startswith(PREFIX + task + "-")):
-                continue
-            snapshots.append(snap_name)
+        for s in boat.json("snapshots", "--all").get("named") or []:
+            snap_name = s.get("name") if isinstance(s, dict) and isinstance(s.get("name"), str) else ""
+            if matches_snapshot(snap_name, task):
+                snapshots.append(snap_name)
     return machines, snapshots
 
 
@@ -699,6 +757,9 @@ def parse_args(argv):
             parser.error(f"bad task name {args.task!r}: use letters, digits, . _ - (60 at most)")
         if not args.boat_args:
             parser.error("run needs the arguments for `boat run`")
+        problem = validate_run_args(args.boat_args)
+        if problem:
+            parser.error(problem)
     if args.command == "cleanup" and args.task is not None and not TASK_NAME.fullmatch(args.task):
         parser.error(f"bad task name {args.task!r}: use letters, digits, . _ - (60 at most)")
     if args.command == "status" and args.watch:

@@ -20,7 +20,9 @@ This is `boat run`, plus a name for the machine (`cm-app-tests`).
   exits with the command's code. The last line shows time and cost.
 - **Run it in the background** with output to a log file if it may outlast your
   shell tool's time limit. Killing it is safe: the machine stops and is erased
-  within about 15 minutes. Ctrl-C deletes it at once.
+  within about 15 minutes. Ctrl-C deletes it at once. (If killed before the
+  `ready` line appears, the machine is not yet renamed `cm-<task>`, but boat
+  still erases it.)
 - `--timeout` (set by preflight) ends the command with exit code 124.
 - The machine is gone afterward, with its files. Need a file? Use a session.
 - Quote the command as one string so your own shell doesn't expand it.
@@ -89,9 +91,11 @@ snapshots), so copy results back before that.
   snapshot updates), prefer pulling a patch instead of copying whole folders:
   make a throwaway commit before running (`git init -q && git add -A && git
   -c user.name=cm -c user.email=cm@local commit -qm base`), run the command,
-  capture `git diff > /tmp/changes.patch`, copy it to `$WORK/changes.patch` with
-  `boat scp`, and verify locally with `git apply --check "$WORK/changes.patch"`
-  before applying.
+  stage the intended outputs (`git add -A` or `git add <paths>`), export
+  `git diff --cached --binary > /tmp/changes.patch` (plain `git diff` drops new
+  files and binary edits), copy it to `$WORK/changes.patch` with `boat scp`,
+  and verify locally with `git apply --check "$WORK/changes.patch"` before
+  applying.
 
 ### Browser artifacts and live previews
 
@@ -157,8 +161,9 @@ python3 {baseDir}/scripts/cloud.py cleanup --task <task> --snapshots --yes
 ```
 
 Omit `--task` only when the user explicitly asks to clear all leftover `cm-*`
-machines. Always inspect the dry-run first when clearing anything beyond the
-current task.
+machines. Pass `--snapshots` only when removing temporary snapshots for that
+task (not snapshots the user asked to keep). Always inspect the dry-run first
+when clearing anything beyond the current task.
 
 ### Several identical machines
 
@@ -186,13 +191,14 @@ hash of the lockfiles and base snapshot so repeated runs reuse it and a lockfile
 change naturally invalidates it:
 
 ```bash
+BASE_SNAP="<base snapshot name or none>"
 HASH=$(python3 -c 'import hashlib, subprocess, sys
 h = hashlib.sha256((sys.argv[1] + "\n").encode())
 for p in sorted(subprocess.check_output(["git", "ls-files", "-z", *sys.argv[2:]]).split(b"\0")):
     if p: h.update(p + b"\0" + open(p, "rb").read())
-print(h.hexdigest()[:12])' "${BASE_SNAP:-none}" '*package.json' '*package-lock.json' '.nvmrc')
-SNAP="cm-app-$HASH"
-# Reuse if already ready: boat snapshots --json | jq -e --arg s "$SNAP" '.named[] | select(.name==$s and .status=="ready")'
+print(h.hexdigest()[:12])' "$BASE_SNAP" '*package.json' '*package-lock.json' '.nvmrc')
+SNAP="cm-<task>-$HASH"
+# Reuse if already ready: boat snapshots --all --json | jq -e --arg s "$SNAP" '.named[] | select(.name==$s and .status=="ready")'
 mkdir -p "$WORK/app"         # same folder name as the project: it decides the path
 git ls-files -z '*package.json' '*package-lock.json' '.nvmrc' | tar -cf - --null -T - | tar -xf - -C "$WORK/app"
 boat new <flags, without --no-snapshots> > "$WORK/new.jsonl" # then read the id into ID
@@ -239,7 +245,10 @@ machine: `git init -q && git add -A && git commit -qm base` (set `user.name` and
 job changed.
 
 If it needs real history (changed-files checks, `git diff origin/main`), send
-commits instead of pushing. Uncommitted changes are not included:
+commits instead of pushing. Uncommitted changes are not included. **Warning:**
+`git bundle` uploads all reachable commit history, which the working-tree
+secret scan does not inspect—only use it on repositories whose history is known
+clean (or create a shallow clone locally and check its commits before bundling):
 
 ```bash
 git bundle create -q "$WORK/work.bundle" HEAD <base-branch>

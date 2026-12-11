@@ -20,7 +20,8 @@ the agents, the source of truth and every credential. The provider is boat.dev.
 2. **Commands only.** Never start a coding agent on a machine (Claude Code,
    Codex, pi, OpenCode, `boat prompt` and so on) or sign one in there. Agents
    run here and send commands.
-3. **No credentials.** Keep `--no-env` on. Upload no SSH keys, tokens, `.env`
+3. **No credentials.** Keep `--no-env` on (`cloud.py run` enforces `--no-env`
+   and rejects `-e`/`--env`/`--keep`). Upload no SSH keys, tokens, `.env`
    files or logins, and don't forward an SSH agent. If a command needs a
    secret, stop and ask the user.
 4. **Stay within the limits:** 10 machines at once, 2 hours each, unless the
@@ -58,11 +59,12 @@ Don't rebuild them from memory or try other environments after a refusal.
 ## 2. Check what will be uploaded
 
 In a git repository, boat uploads tracked files plus **untracked files that are
-not ignored**, with uncommitted changes. Look before sending:
+not ignored**, with uncommitted changes. Look before sending (pass `-C <dir>`
+when pushing another folder):
 
 ```bash
-git ls-files -co --exclude-standard | grep -iE \
-  '(^|/)\.(env|npmrc|netrc|pypirc)|(^|/)\.(aws|docker|kube|ssh)/|\.(pem|key|p12|pfx|tfvars)$|id_(rsa|ed25519)|credential|secret'
+git -C <dir> ls-files -co --exclude-standard | grep -iE \
+  '(^|/)\.(env|npmrc|netrc|pypirc|pgpass|vault-token)|(^|/)\.(aws|docker|kube|ssh)/|\.(pem|key|p12|pfx|jks|keystore|kdbx|tfvars|tfstate)$|id_(rsa|ed25519|ecdsa|dsa)|credential|secret'
 ```
 
 This matches names only, so look inside each match (an `.npmrc` often holds a
