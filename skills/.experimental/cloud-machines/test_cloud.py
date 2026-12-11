@@ -292,13 +292,26 @@ class StatusTests(unittest.TestCase):
         self.assertIsNone(odd["cost_dollars"])
 
     def test_render(self):
-        text = cloud.render_status(self.status(snapshots=[{"name": "cm-app"}, {"name": "dev-base"}]))
+        snaps = [
+            {"name": "cm-app", "createdAt": "2029-12-27T12:00:00Z"},
+            {"name": "cm-fresh", "createdAt": "2030-01-01T00:00:00Z"},
+            {"name": "dev-base", "createdAt": "2029-01-01T00:00:00Z"},
+        ]
+        status = self.status(snapshots=snaps)
+        self.assertEqual(status["stale_snapshots"], ["cm-app"])
+        self.assertEqual([m["id"] for m in status["stopped_machines"]], ["bx_gone"])
+        text = cloud.render_status(status)
         self.assertIn("3 machines running (limit 10), cost so far: $0.08", text)
         self.assertRegex(text, r"tests-2 +bx_new +large +running +5m +10m +<\$0\.01")
         self.assertRegex(text, r"bx_old +default +running +2h00m +now +\$0\.07")
-        self.assertIn("Temporary snapshots still saved: cm-app\n", text)
+        self.assertIn("Stopped cloud-machines (disk kept 14d): x (bx_gone)\n", text)
+        self.assertIn("Temporary snapshots still saved: cm-app (5d old, stale), cm-fresh (12h00m old)\n", text)
         self.assertIn("Plan: 5.6 of 555.6 included hours used, until 2030-01-05", text)
         self.assertNotIn("\x1b", text)
+
+    def test_render_snapshot_without_timestamp(self):
+        text = cloud.render_status(self.status(machines=[], snapshots=[{"name": "cm-app"}, {"name": "dev-base"}]))
+        self.assertIn("Temporary snapshots still saved: cm-app\n", text)
 
     def test_render_nothing_running_or_known(self):
         text = cloud.render_status(self.status(machines=[], limits={}, config={"limits": {"max_machines": 3}}))
@@ -368,6 +381,81 @@ class RunTests(unittest.TestCase):
                 proc.send_signal(signum)
                 self.assertEqual(proc.wait(timeout=15), 130)
             self.assertTrue(mark.exists())
+
+
+class CleanupTests(unittest.TestCase):
+    SANDBOXES = [
+        {"id": "bx_1", "name": "cm-tests-1", "state": "idle", "labels": {"cloud-machines": "tests"}},
+        {"id": "bx_2", "name": "cm-tests", "state": "stopped"},
+        {"id": "bx_3", "name": "custom-name", "state": "running", "labels": {"cloud-machines": "tests"}},
+        {"id": "bx_4", "name": "cm-other", "state": "running"},
+        {"id": "bx_5", "name": "user-box", "state": "running"},
+        {"id": "bx_6", "name": "cm-tests-gone", "state": "deleted"},
+    ]
+    SNAPS = [{"name": "cm-tests-abc123"}, {"name": "cm-other-def456"}, {"name": "dev-base"}]
+
+    class CleanupBoat(FakeBoat):
+        def __init__(self, fail_on=None):
+            super().__init__(list={"sandboxes": CleanupTests.SANDBOXES}, snapshots={"named": CleanupTests.SNAPS})
+            self.fail_on = fail_on or {}
+
+        def text(self, *args, timeout=60):
+            self.calls.append(args)
+            key = args[1] if args[0] == "delete" else (args[2] if args[:2] == ("snapshot", "rm") else None)
+            outcome = self.fail_on.get(key)
+            if isinstance(outcome, Exception):
+                raise outcome
+            if outcome:
+                return 1, "", outcome
+            return 0, "", ""
+
+    def run_cleanup(self, argv, boat=None):
+        boat = boat or self.CleanupBoat()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cloud.run_cleanup(cloud.parse_args(["cleanup", *argv]), boat)
+        return code, out.getvalue(), err.getvalue(), boat
+
+    def test_dry_run_lists_matching_task_without_deleting(self):
+        code, out, _, boat = self.run_cleanup(["--task", "tests", "--snapshots", "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertTrue(data["dry_run"])
+        self.assertEqual([m["id"] for m in data["machines"]], ["bx_1", "bx_2", "bx_3"])
+        self.assertEqual(data["snapshots"], ["cm-tests-abc123"])
+        self.assertFalse(any(c[0] in ("delete", "snapshot") for c in boat.calls))
+
+    def test_dry_run_without_task_selects_all_cm_only(self):
+        code, out, _, _ = self.run_cleanup(["--snapshots", "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual([m["id"] for m in data["machines"]], ["bx_1", "bx_2", "bx_3", "bx_4"])
+        self.assertEqual(data["snapshots"], ["cm-tests-abc123", "cm-other-def456"])
+
+    def test_yes_deletes_machines_and_snapshots(self):
+        code, out, _, boat = self.run_cleanup(["--task", "tests", "--snapshots", "--yes"])
+        self.assertEqual(code, 0)
+        self.assertIn("Deleted machine bx_1", out)
+        self.assertIn("Removed snapshot cm-tests-abc123", out)
+        self.assertIn(("delete", "bx_1", "--yes"), boat.calls)
+        self.assertIn(("delete", "bx_2", "--yes"), boat.calls)
+        self.assertIn(("delete", "bx_3", "--yes"), boat.calls)
+        self.assertIn(("snapshot", "rm", "cm-tests-abc123"), boat.calls)
+        self.assertNotIn(("delete", "bx_4", "--yes"), boat.calls)
+        self.assertNotIn(("delete", "bx_5", "--yes"), boat.calls)
+
+    def test_partial_failure_continues_and_exits_nonzero(self):
+        boat = self.CleanupBoat(fail_on={"bx_1": "forbidden", "bx_2": cloud.BoatError("timeout")})
+        code, out, _, _ = self.run_cleanup(["--task", "tests", "--yes", "--json"], boat=boat)
+        self.assertEqual(code, 1)
+        data = json.loads(out)
+        self.assertEqual([m["id"] for m in data["deleted_machines"]], ["bx_3"])
+        self.assertEqual({e["target"] for e in data["errors"]}, {"bx_1", "bx_2"})
+
+    def test_bad_task_name_rejected(self):
+        with self.assertRaises(SystemExit) as caught, contextlib.redirect_stderr(io.StringIO()):
+            cloud.parse_args(["cleanup", "--task", "bad name"])
+        self.assertEqual(caught.exception.code, 2)
 
 
 class ConfigTests(unittest.TestCase):

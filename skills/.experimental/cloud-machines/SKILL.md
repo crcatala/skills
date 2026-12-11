@@ -76,13 +76,16 @@ the recipes and the traps. In short:
 
 - **One job, only its output matters** (tests, build, lint): `commands.run`. One
   command uploads, runs, returns the exit code and deletes the machine.
-- **Several steps, or files to bring back**: `commands.new`, then push, exec,
-  copy back, delete.
+- **Several steps, files/screenshots to bring back, or a live preview**:
+  `commands.new`, then push, exec, copy back (or preview if asked), delete.
 - **In parallel**: one machine per independent job, started in the background.
-  Related commands share a machine.
-- **Many machines, again and again, with a slow install**: consider a project
-  snapshot ([references/boat.md](references/boat.md#project-snapshots) says when
-  it pays off; usually it doesn't).
+  Related commands share a machine. For identical branches off one prepared
+  state, or pausing between iterative runs, see
+  [references/boat.md](references/boat.md#pausing-and-forking-a-session).
+- **Many machines, again and again, with a slow install**: consider a
+  lockfile-keyed project snapshot
+  ([references/boat.md](references/boat.md#project-snapshots) says when it pays
+  off; usually it doesn't).
 
 If subagents are already part of this task, the main agent runs preflight once
 for the total, then gives each one its share of machines, its commands, and the
@@ -104,9 +107,14 @@ only lists machines this sign-in can see; the dashboard shows the whole account.
 
 ## 5. Clean up and report
 
-Delete machines started with `commands.new` and any temporary snapshot, then run
-`python3 {baseDir}/scripts/cloud.py status` to confirm that none of yours are
-left. Report what ran remotely, its result, and anything you could not delete.
+Delete machines started with `commands.new` (including any stopped ones) and any
+temporary snapshot unless the user asked to keep it. For interrupted or
+multi-machine tasks, `python3 {baseDir}/scripts/cloud.py cleanup --task <task>`
+shows what is left (dry-run by default; add `--yes` to delete, and `--snapshots`
+for `cm-*` snapshots). Never run cleanup without `--task` unless the user asks
+to clear older leftovers. Then run `python3 {baseDir}/scripts/cloud.py status`
+to confirm that none of yours are left. Report what ran remotely, its result,
+and anything you could not delete.
 
 ## Not supported yet: agents on the machines
 

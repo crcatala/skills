@@ -5,12 +5,15 @@
                      [--type T] [--confirmed] [--no-update]
   cloud.py run <task> <boat run arguments>
   cloud.py status [--watch [--interval SECONDS]] [--json]
+  cloud.py cleanup [--task TASK] [--snapshots] [--yes] [--json]
   cloud.py config show
   cloud.py config set [--environment E] [--snapshot S] [--type T]
                       [--max-machines N] [--max-hours H]
 
 `run` is `boat run` that also names the machine after the task, so `status` and
-the dashboard show what it is for. `status` lists the running machines.
+the dashboard show what it is for. `status` lists the running machines. `cleanup`
+lists or deletes `cm-*` machines (and optionally `cm-*` snapshots); it is a
+dry-run unless `--yes` is given.
 
 Preflight starts nothing. It prints one JSON object whose `status` is:
   ready    exit 0  everything checks out; `commands` holds the commands to use
@@ -40,6 +43,8 @@ DEFAULT_LIMITS = {"max_machines": 10, "max_hours": 2}
 # Price relative to the "default" size (boat.dev pricing, December 2026).
 SIZE_RATE = {"small": 0.5, "default": 1.0, "large": 2.0, "xlarge": 0.2 / 0.036}
 NOT_RUNNING = {"stopped", "archived", "error", "deleting", "deleted", "removing", "removed"}
+DELETABLE_SKIP = {"deleting", "deleted", "removing", "removed"}
+STALE_SNAPSHOT_SECONDS = 72 * 3600
 SETUP_DOC = "references/boat-setup.md"
 PREFIX = "cm-"  # names of the machines and snapshots this skill makes
 TASK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,59}")
@@ -430,7 +435,12 @@ def short_time(seconds):
     minutes = int(seconds // 60)
     if minutes < 1:
         return f"{int(seconds)}s"
-    return f"{minutes}m" if minutes < 60 else f"{minutes // 60}h{minutes % 60:02d}m"
+    if minutes < 60:
+        return f"{minutes}m"
+    hours = minutes // 60
+    if hours < 48:
+        return f"{hours}h{minutes % 60:02d}m"
+    return f"{hours // 24}d"
 
 
 def dollars(amount):
@@ -442,14 +452,16 @@ def dollars(amount):
 def collect_status(boat, config, limits, now):
     """What is running. `limits` is passed in because --watch refreshes it less often."""
     rate = (limits.get("overagePrices") or {}).get("vmHourDollars")
-    machines = []
+    machines, stopped = [], []
     for m in boat.json("list", "--all").get("sandboxes") or []:
+        name = "".join(c for c in str(m.get("name") or "") if c.isprintable())
         if m.get("state") in NOT_RUNNING:
+            if m.get("state") == "stopped" and name.startswith(PREFIX):
+                stopped.append({"task": name[len(PREFIX):], "id": m.get("id"), "type": m.get("type")})
             continue
         started, stops = parse_time(m.get("createdAt")), parse_time(m.get("archiveAfter"))
         age = seconds_between(started, now) if started else None
         multiplier = m.get("billingMultiplier") or SIZE_RATE.get(m.get("type"), 1.0)
-        name = "".join(c for c in str(m.get("name") or "") if c.isprintable())
         machines.append({
             "task": name[len(PREFIX):] if name.startswith(PREFIX) else name,
             "id": m.get("id"), "type": m.get("type"), "state": "running" if m.get("state") in ("idle", "ready") else m.get("state"),
@@ -457,11 +469,25 @@ def collect_status(boat, config, limits, now):
             "cost_dollars": round(age / 3600 * multiplier * rate, 4) if age is not None and rate is not None else None,
         })
     machines.sort(key=lambda m: -(m["age_seconds"] or 0))
-    saved = [s["name"] for s in boat.json("snapshots").get("named") or [] if s["name"].startswith(PREFIX)]
+    saved, snapshot_details, stale = [], [], []
+    for s in boat.json("snapshots").get("named") or []:
+        snap_name = s.get("name") or ""
+        if not snap_name.startswith(PREFIX):
+            continue
+        saved.append(snap_name)
+        created = parse_time(s.get("createdAt")) if s.get("createdAt") else None
+        age = seconds_between(created, now) if created else None
+        is_stale = age is not None and age >= STALE_SNAPSHOT_SECONDS
+        if is_stale:
+            stale.append(snap_name)
+        snapshot_details.append({"name": snap_name, "age_seconds": age, "stale": is_stale})
     return {
         "machines": machines,
+        "stopped_machines": stopped,
         "max_machines": {**DEFAULT_LIMITS, **config.get("limits", {})}["max_machines"],
         "leftover_snapshots": saved,
+        "leftover_snapshot_details": snapshot_details,
+        "stale_snapshots": stale,
         "usage": usage_summary(limits),
         "dashboard": DASHBOARD,
     }
@@ -480,12 +506,119 @@ def render_status(status):
         widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
         lines += [""] + ["  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows]
         lines += ["", "Stop times renew while a one-off job (cloud.py run) is working."]
+    if status.get("stopped_machines"):
+        items = [f"{m['task']} ({m['id']})" for m in status["stopped_machines"]]
+        lines += ["", "Stopped cloud-machines (disk kept 14d): " + ", ".join(items)]
     if status["leftover_snapshots"]:
-        lines += ["", "Temporary snapshots still saved: " + ", ".join(status["leftover_snapshots"])]
+        details = {d["name"]: d for d in status.get("leftover_snapshot_details") or []}
+        formatted = []
+        for snap_name in status["leftover_snapshots"]:
+            info = details.get(snap_name) or {}
+            age = info.get("age_seconds")
+            if age is not None:
+                tag = f"{short_time(age)} old, stale" if info.get("stale") else f"{short_time(age)} old"
+                formatted.append(f"{snap_name} ({tag})")
+            else:
+                formatted.append(snap_name)
+        lines += ["", "Temporary snapshots still saved: " + ", ".join(formatted)]
     if usage["included_hours"] is not None and usage["used_hours"] is not None:
         until = f", until {usage['period_ends'][:10]}" if usage["period_ends"] else ""
         lines += ["", f"Plan: {usage['used_hours']:.1f} of {usage['included_hours']:.1f} included hours used{until}"]
     return "\n".join(lines + [f"Dashboard: {status['dashboard']}"])
+
+
+# --- cleanup ----------------------------------------------------------------
+
+def matches_task(name, labels, task):
+    if not task:
+        return name.startswith(PREFIX) or bool(labels.get("cloud-machines"))
+    if labels.get("cloud-machines") == task:
+        return True
+    target = PREFIX + task
+    return name == target or name.startswith(target + "-")
+
+
+def collect_cleanup_targets(boat, task=None, include_snapshots=False):
+    machines = []
+    for m in boat.json("list", "--all").get("sandboxes") or []:
+        if m.get("state") in DELETABLE_SKIP:
+            continue
+        name = "".join(c for c in str(m.get("name") or "") if c.isprintable())
+        labels = m.get("labels") if isinstance(m.get("labels"), dict) else {}
+        if matches_task(name, labels, task):
+            machines.append({
+                "id": m.get("id"),
+                "name": name,
+                "task": labels.get("cloud-machines") or (name[len(PREFIX):] if name.startswith(PREFIX) else name),
+                "state": m.get("state"),
+            })
+    snapshots = []
+    if include_snapshots:
+        for s in boat.json("snapshots").get("named") or []:
+            snap_name = s.get("name") or ""
+            if not snap_name.startswith(PREFIX):
+                continue
+            if task and not (snap_name == PREFIX + task or snap_name.startswith(PREFIX + task + "-")):
+                continue
+            snapshots.append(snap_name)
+    return machines, snapshots
+
+
+def run_cleanup(args, boat):
+    machines, snapshots = collect_cleanup_targets(boat, task=args.task, include_snapshots=args.snapshots)
+    if not args.yes:
+        out = {"dry_run": True, "machines": machines, "snapshots": snapshots}
+        if args.json:
+            print(json.dumps(out, indent=2))
+        elif not machines and not snapshots:
+            print("Nothing to clean up.")
+        else:
+            lines = ["Dry run (pass --yes to delete):"]
+            for m in machines:
+                lines.append(f"  machine   {m['id']}  {m['name']}  ({m['state']})")
+            for s in snapshots:
+                lines.append(f"  snapshot  {s}")
+            print("\n".join(lines))
+        return 0
+    deleted_machines, deleted_snapshots, errors = [], [], []
+    for m in machines:
+        mid = m["id"]
+        if not mid:
+            errors.append({"kind": "machine", "target": m["name"], "error": "missing sandbox id"})
+            continue
+        try:
+            code, out_text, err_text = boat.text("delete", mid, "--yes")
+        except BoatError as err:
+            errors.append({"kind": "machine", "target": mid, "error": str(err)})
+            continue
+        if code == 0:
+            deleted_machines.append(m)
+        else:
+            errors.append({"kind": "machine", "target": mid, "error": (err_text or out_text).strip() or f"exit {code}"})
+    for snap_name in snapshots:
+        try:
+            code, out_text, err_text = boat.text("snapshot", "rm", snap_name)
+        except BoatError as err:
+            errors.append({"kind": "snapshot", "target": snap_name, "error": str(err)})
+            continue
+        if code == 0:
+            deleted_snapshots.append(snap_name)
+        else:
+            errors.append({"kind": "snapshot", "target": snap_name, "error": (err_text or out_text).strip() or f"exit {code}"})
+    result = {"dry_run": False, "deleted_machines": deleted_machines, "deleted_snapshots": deleted_snapshots, "errors": errors}
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        if not deleted_machines and not deleted_snapshots and not errors:
+            print("Nothing to clean up.")
+        else:
+            for m in deleted_machines:
+                print(f"Deleted machine {m['id']} ({m['name']})")
+            for s in deleted_snapshots:
+                print(f"Removed snapshot {s}")
+            for e in errors:
+                print(f"Failed to remove {e['kind']} {e['target']}: {e['error']}", file=sys.stderr)
+    return 1 if errors else 0
 
 
 def show_status(args, config, boat):
@@ -549,6 +682,12 @@ def parse_args(argv):
     status.add_argument("--interval", type=positive_number, default=5.0, help="seconds between refreshes")
     status.add_argument("--json", action="store_true")
 
+    cleanup = commands.add_parser("cleanup", help="list or delete leftover cm-* machines and snapshots")
+    cleanup.add_argument("--task", help="limit to machines/snapshots for one task name")
+    cleanup.add_argument("--snapshots", action="store_true", help="also include cm-* saved snapshots")
+    cleanup.add_argument("--yes", action="store_true", help="actually delete (without this, dry-run only)")
+    cleanup.add_argument("--json", action="store_true")
+
     config = commands.add_parser("config").add_subparsers(dest="action", required=True)
     config.add_parser("show")
     setter = config.add_parser("set", parents=[defaults])
@@ -560,6 +699,8 @@ def parse_args(argv):
             parser.error(f"bad task name {args.task!r}: use letters, digits, . _ - (60 at most)")
         if not args.boat_args:
             parser.error("run needs the arguments for `boat run`")
+    if args.command == "cleanup" and args.task is not None and not TASK_NAME.fullmatch(args.task):
+        parser.error(f"bad task name {args.task!r}: use letters, digits, . _ - (60 at most)")
     if args.command == "status" and args.watch:
         if args.json:
             parser.error("--watch and --json don't go together")
@@ -576,19 +717,21 @@ def main(argv=None):
             binary = find_boat()
             out = Preflight(args, load_config(), Boat(binary) if binary else None).run()
             code = EXIT[out["status"]]
-        elif args.command in ("run", "status"):
+        elif args.command in ("run", "status", "cleanup"):
             binary = find_boat()
             if not binary:
                 raise BoatError("the boat CLI is not installed")
             if args.command == "run":
                 return run_job(binary, args.task, args.boat_args)
-            return show_status(args, load_config(), Boat(binary))
+            if args.command == "status":
+                return show_status(args, load_config(), Boat(binary))
+            return run_cleanup(args, Boat(binary))
         elif args.action == "set":
             out = config_set(args)
         else:
             out = {"path": str(config_path()), "config": load_config(), "default_limits": DEFAULT_LIMITS}
     except (BoatError, ConfigError, OSError) as err:
-        if args.command == "run" or (args.command == "status" and not args.json):
+        if args.command == "run" or (args.command in ("status", "cleanup") and not args.json):
             print(f"error: {err}", file=sys.stderr)
             return EXIT["blocked"]
         out, code = {"status": "blocked", "next": str(err)}, EXIT["blocked"]

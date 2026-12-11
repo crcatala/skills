@@ -68,18 +68,97 @@ snapshots), so copy results back before that.
   ```
 
 - Use `bash -lc '…'`, so version managers in the snapshot are on `PATH`.
+- On the first command of a session (or when building a snapshot), print the
+  relevant toolchain versions (`node -v; python3 --version; git --version`) so
+  version drift is caught up front rather than after a remote-only test failure.
 - Standard input is not forwarded. Send a script with `boat scp`.
 - Servers: `boat exec "$ID" --detach -- bash -lc '…'`, then `--status <pid>`,
   `--attach <pid>` or `--kill <pid>`. Test them from inside the machine
-  (`curl http://127.0.0.1:…`); don't publish ports unless the user asks.
+  (`curl http://127.0.0.1:…`); only tunnel or publish a port when the user asks
+  ([Browser artifacts and live previews](#browser-artifacts-and-live-previews)).
 
-### Copying files
+### Copying files and pulling patches back
 
 - `boat push` skips ignored files and `.git`, replaces changed files, and
-  **does not remove** files you deleted locally.
+  **does not remove** files you deleted locally. When reusing a session after
+  local deletions, delete those paths remotely too or start a fresh machine.
 - Use `boat scp`, not `boat files get/put`, which fail in locked environments.
 - Avoid `boat ssh` for commands: it reports every failure as exit code 1 and
   may find different tool versions.
+- When a remote job edits or generates project files (codemods, formatting,
+  snapshot updates), prefer pulling a patch instead of copying whole folders:
+  make a throwaway commit before running (`git init -q && git add -A && git
+  -c user.name=cm -c user.email=cm@local commit -qm base`), run the command,
+  capture `git diff > /tmp/changes.patch`, copy it to `$WORK/changes.patch` with
+  `boat scp`, and verify locally with `git apply --check "$WORK/changes.patch"`
+  before applying.
+
+### Browser artifacts and live previews
+
+- **Screenshots, videos, Playwright traces:** Use a session (`commands.new`),
+  never `cloud.py run` (which deletes the machine immediately when the command
+  exits). Copy artifacts into `$WORK` with `boat scp` before `boat delete` so
+  they neither vanish nor pollute the repository.
+- **Live preview (only when the user asks to view or click the app):**
+  1. Prefer a private local tunnel — nothing is exposed to the internet, and it
+     uses the `ssh` action the default key already has:
+
+     ```bash
+     boat forward "$ID" --remote 3000                 # sandbox 127.0.0.1:3000 -> localhost:3000
+     boat forward "$ID" --remote 3000 --local 8080    # choose another local port
+     ```
+
+     Tell the user the `localhost` URL and keep the command running while they
+     inspect (Ctrl-C stops the tunnel).
+  2. Only when the user explicitly asks for an HTTPS or shareable link (e.g.
+     testing on a phone):
+
+     ```bash
+     boat host "$ID" 3000 --localhost                 # token-gated https://<id>-3000.on.boat.dev?...
+     ```
+
+     `boat host` defaults to `--private` (token-gated) and works even in
+     `inbound: boat-only` environments when called from outside the sandbox. It
+     needs the `host` action on the key (`boat-setup.md`). Never pass `--public`
+     unless the user explicitly asks for an ungated public URL.
+
+### Pausing and forking a session
+
+`commands.new` passes `--no-snapshots`, which disables stop/resume and fork. To
+pause between iterative runs or branch a prepared machine, omit `--no-snapshots`
+when creating the session (needs `sandbox.stop`, `sandbox.resume` and
+`sandbox.fork` on a scoped key):
+
+- **Pause instead of paying idle time (or losing work to `--ttl`):**
+  `boat stop "$ID"` stops billing and keeps the disk for 14 days (resuming
+  within ~10 minutes often keeps the same machine; later resumes start fresh
+  from the disk). Bring it back with `boat resume "$ID"` (add `--type large` to
+  upsize). Delete stopped machines with `boat delete "$ID" --yes` when done;
+  `cloud.py status` lists stopped `cm-*` machines so they are not forgotten.
+- **Prepare once, fork N ways:** After installing dependencies (or before a
+  risky step), fork without consuming a saved-snapshot slot:
+
+  ```bash
+  boat fork "$ID" --no-env --ttl 3600 --label cloud-machines=<task> --wait --json
+  ```
+
+  Forks do **not** inherit `--ttl` or `--label`, so pass both (and `--allow-from
+  me` in a locked environment, plus `--no-snapshots` on throwaway forks). Each
+  fork counts toward your machine and start limits.
+
+### Orphan cleanup
+
+If a parallel batch or multi-step session was interrupted:
+
+```bash
+python3 {baseDir}/scripts/cloud.py cleanup --task <task>                # dry-run: show matching cm-* machines
+python3 {baseDir}/scripts/cloud.py cleanup --task <task> --yes          # delete them (running or stopped)
+python3 {baseDir}/scripts/cloud.py cleanup --task <task> --snapshots --yes
+```
+
+Omit `--task` only when the user explicitly asks to clear all leftover `cm-*`
+machines. Always inspect the dry-run first when clearing anything beyond the
+current task.
 
 ### Several identical machines
 
@@ -102,10 +181,18 @@ at the same time anyway. It pays off only when both are true:
 - several batches will use it (fix, rerun, fix), or the user wants it kept.
 
 A snapshot is stored on boat until removed, unlike the machines. So upload only
-the files the install needs, never the source:
+the files the install needs, never the source. Key the snapshot name to a short
+hash of the lockfiles and base snapshot so repeated runs reuse it and a lockfile
+change naturally invalidates it:
 
 ```bash
-SNAP="cm-app-$(date +%s)"    # unique: saving under an existing name replaces that snapshot
+HASH=$(python3 -c 'import hashlib, subprocess, sys
+h = hashlib.sha256((sys.argv[1] + "\n").encode())
+for p in sorted(subprocess.check_output(["git", "ls-files", "-z", *sys.argv[2:]]).split(b"\0")):
+    if p: h.update(p + b"\0" + open(p, "rb").read())
+print(h.hexdigest()[:12])' "${BASE_SNAP:-none}" '*package.json' '*package-lock.json' '.nvmrc')
+SNAP="cm-app-$HASH"
+# Reuse if already ready: boat snapshots --json | jq -e --arg s "$SNAP" '.named[] | select(.name==$s and .status=="ready")'
 mkdir -p "$WORK/app"         # same folder name as the project: it decides the path
 git ls-files -z '*package.json' '*package-lock.json' '.nvmrc' | tar -cf - --null -T - | tar -xf - -C "$WORK/app"
 boat new <flags, without --no-snapshots> > "$WORK/new.jsonl" # then read the id into ID
@@ -120,11 +207,12 @@ Pick the equivalent files for other package managers, and check a tracked
 limit. Plans include a set number of snapshots (`savedAllowance` in `boat
 snapshots`) and extras cost money: ask before using one beyond that.
 
-Then run preflight with `--snapshot <that name>` and start jobs as usual, without
+Then run preflight with `--snapshot "$SNAP"` and start jobs as usual, without
 the install step (`npm ci` would reinstall everything). Push from a folder with
-the same name. Rebuild it after the lockfile changes. When the task ends, run
-`boat snapshot rm <that name>`, unless the user asked to keep it. Remove only
-the snapshot this task made.
+the same name. Rebuild it when the hash changes or after a few days
+(`cloud.py status` flags `cm-*` snapshots older than 72 hours as stale). When
+the task ends, run `boat snapshot rm "$SNAP"`, unless the user asked to keep it.
+Remove only the snapshot this task made.
 
 ## Cutting off a machine's internet
 

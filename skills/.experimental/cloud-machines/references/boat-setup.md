@@ -50,10 +50,18 @@ boat api-key create <key-name> --ttl 365d --env <id> \
   --actions sandbox.create,sandbox.read,sandbox.update,sandbox.delete-own,exec,file.read,file.write,ssh,snapshot.read,environment.read,account.read
 ```
 
-Add `network.write` to the actions if the environment only accepts connections
-from boat (`inbound: boat-only`), and `snapshot.write` if the agent will save
-snapshots. `create` shows the key once, so the user should run it themselves.
-The key leaves out agent prompts and public ports on purpose.
+Optional actions to add only if needed:
+
+- `network.write`: if the environment only accepts connections from boat
+  (`inbound: boat-only`) or you want to cut a machine's internet access.
+- `snapshot.write`: if the agent will save project snapshots.
+- `sandbox.stop,sandbox.resume,sandbox.fork`: if you want to pause/resume or
+  fork sessions.
+- `host`: if you want opt-in token-gated HTTPS preview URLs (`boat host`). Not
+  needed for local port tunnels (`boat forward`, which uses `ssh`).
+
+`create` shows the key once, so the user should run it themselves. The default
+key leaves out `agent.prompt`, `desktop`, and `host` on purpose.
 
 ## 4. Snapshot (optional)
 
