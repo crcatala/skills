@@ -1,14 +1,17 @@
 # Running work on boat.dev
 
 Checked against boat CLI 1.0.145 (December 2026). `boat <command> --help` and
-<https://docs.boat.dev/llms.txt> have the current details. Examples use
-`$RUN` and `$NEW` for the commands preflight printed.
+<https://docs.boat.dev/llms.txt> have the current details. `<flags>` stands for
+the flags in the commands preflight printed, and `{baseDir}` for the skill's
+directory.
 
 ## One job: `commands.run`
 
 ```bash
-boat run <flags from preflight> --push . -- 'npm ci && npm test'
+python3 {baseDir}/scripts/cloud.py run app-tests <flags> --push . -- 'npm ci && npm test'
 ```
+
+This is `boat run`, plus a name for the machine (`cm-app-tests`).
 
 - Uploads the folder to `~/<folder name>`, runs there, streams plain output and
   exits with the command's code. The last line shows time and cost.
@@ -25,7 +28,8 @@ In parallel (check each exit code; stay under the starts per minute in
 ```bash
 pids=()
 for shard in 1 2 3; do
-  boat run <flags> --push . -- "npm ci && npm test -- --shard=$shard/3" > "shard-$shard.log" 2>&1 & pids+=($!)
+  python3 {baseDir}/scripts/cloud.py run "app-tests-$shard" <flags> --push . -- \
+    "npm ci && npm test -- --shard=$shard/3" > "shard-$shard.log" 2>&1 & pids+=($!)
 done
 for pid in "${pids[@]}"; do wait "$pid" || echo "a shard failed: $pid"; done
 ```
@@ -73,6 +77,66 @@ snapshots), so copy results back before that.
 - Use `boat scp`, not `boat files get/put`, which fail in locked environments.
 - Avoid `boat ssh` for commands: it reports every failure as exit code 1 and
   may find different tool versions.
+
+### Several identical machines
+
+`boat new <flags> --count 5` starts them in one call and prints their ids
+without waiting (`created` lines, no `ready`). They share one name and label.
+Wait until `boat list --label cloud-machines=<task>` shows each as `idle`, then
+push to and use each id. Every machine is a start, so stay under
+`usage.starts.minute`. For independent one-command jobs, prefer parallel
+`cloud.py run`: those machines delete themselves.
+
+## Project snapshots
+
+A snapshot with a project's dependencies installed, so each machine skips the
+install. Building one takes a full install plus about 30 seconds, so it makes a
+**single parallel batch slower**, not faster: each machine would have installed
+at the same time anyway. It pays off only when both are true:
+
+- the install takes more than about a minute *on a cloud machine* (time it: a
+  1.2 GB `npm ci` took 12 seconds there), and
+- several batches will use it (fix, rerun, fix), or the user wants it kept.
+
+A snapshot is stored on boat until removed, unlike the machines. So upload only
+the files the install needs, never the source:
+
+```bash
+mkdir -p "$TMP/app"          # same folder name as the project: it decides the path
+git ls-files -z '*package.json' '*package-lock.json' '.nvmrc' | xargs -0 cp --parents -t "$TMP/app"
+boat new <flags, without --no-snapshots> > new.jsonl        # then read the id into ID
+boat push "$ID" "$TMP/app"                                  # to ~/app
+boat exec "$ID" --cwd app --timeout 600 -- bash -lc 'npm ci && sync'
+boat snapshot "$ID" cm-app                                  # then wait until `boat snapshots` shows it ready
+boat delete "$ID" --yes
+```
+
+Pick the equivalent files for other package managers, and check a tracked
+`.npmrc` for tokens before including it. The builder counts toward the machine
+limit. Plans include a set number of snapshots (`savedAllowance` in `boat
+snapshots`) and extras cost money: ask before using one beyond that.
+
+Then run preflight with `--snapshot cm-app` and start jobs as usual, without
+the install step (`npm ci` would reinstall everything). Push from a folder with
+the same name. Rebuild it after the lockfile changes. When the task ends, run
+`boat snapshot rm cm-app`, unless the user asked to keep it.
+
+## Cutting off a machine's internet
+
+Only when the user asks, for example to run code they don't trust. An
+environment set to `inbound: boat-only` blocks connections *into* the machine,
+not out of it. Install first, then:
+
+```bash
+boat network set "$ID" deny          # exec and scp keep working
+boat network get "$ID"               # "mode": "deny"
+```
+
+It applies at once. A `pending` status is normal for minutes after starting
+from a snapshot: until it says `enforced`, boat's own storage servers stay
+reachable.
+Tests that need the internet will fail. The key needs `network.write`, and the
+plan must include network controls. `boat run` has no such option: use a session.
 
 ## When the job needs git
 

@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Preflight checks and saved defaults for the cloud-machines skill (stdlib only).
+"""Preflight, live status and saved defaults for the cloud-machines skill (stdlib only).
 
   cloud.py preflight [--machines N] [--hours H] [--environment E] [--snapshot S]
                      [--type T] [--confirmed] [--no-update]
+  cloud.py run <task> <boat run arguments>
+  cloud.py status [--watch [--interval SECONDS]] [--json]
   cloud.py config show
   cloud.py config set [--environment E] [--snapshot S] [--type T]
                       [--max-machines N] [--max-hours H]
+
+`run` is `boat run` that also names the machine after the task, so `status` and
+the dashboard show what it is for. `status` lists the running machines.
 
 Preflight starts nothing. It prints one JSON object whose `status` is:
   ready    exit 0  everything checks out; `commands` holds the commands to use
@@ -19,10 +24,15 @@ import argparse
 import json
 import math
 import os
+import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import threading
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 EXIT = {"ready": 0, "blocked": 1, "setup": 3, "confirm": 4}
@@ -31,6 +41,10 @@ DEFAULT_LIMITS = {"max_machines": 10, "max_hours": 2}
 SIZE_RATE = {"small": 0.5, "default": 1.0, "large": 2.0, "xlarge": 0.2 / 0.036}
 NOT_RUNNING = {"stopped", "archived", "error", "deleting", "deleted", "removing", "removed"}
 SETUP_DOC = "references/boat-setup.md"
+PREFIX = "cm-"  # names of the machines and snapshots this skill makes
+TASK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,59}")
+READY_LINE = re.compile(rb"^(?:\x1b\[[0-9;]*m)*(bx_[a-z0-9]+) ready", re.MULTILINE)
+DASHBOARD = "https://boat.dev/dashboard?tab=sandboxes"
 
 
 class BoatError(Exception):
@@ -189,6 +203,10 @@ def over_limit_reasons(allowed, limits, machines, hours, active, est):
     return reasons
 
 
+def own_command(*args):
+    return shlex.join(["python3", os.path.abspath(__file__), *args])
+
+
 def build_commands(binary, environment, snapshot, size, hours):
     shared = []
     if snapshot:
@@ -199,11 +217,12 @@ def build_commands(binary, environment, snapshot, size, hours):
     seconds = str(math.ceil(hours * 3600))
     # `boat push` and `boat scp` use SSH, which a locked environment refuses.
     locked = environment and (environment.get("network") or {}).get("inbound") == "boat-only"
-    run = [binary, "run", *shared, "--timeout", seconds]
+    run = [*shared, "--timeout", seconds]
     new = [binary, "new", *shared, "--no-snapshots", *(["--allow-from", "me"] if locked else []), "--ttl", seconds]
     return {
-        "run": shlex.join(run) + " --push <dir> -- '<command>'",
-        "new": shlex.join(new) + " --name cm-<task> --label cloud-machines=<task> --json",
+        "run": own_command("run") + " <task> " + shlex.join(run) + " --push <dir> -- '<command>'",
+        "new": shlex.join(new) + f" --name {PREFIX}<task> --label cloud-machines=<task> --json",
+        "watch": own_command("status", "--watch"),
     }
 
 
@@ -319,6 +338,152 @@ class Preflight:
         return self.result("ready", commands=commands, estimate=est, usage=usage)
 
 
+# --- run --------------------------------------------------------------------
+
+def run_job(binary, task, boat_args):
+    """`boat run`, plus a rename once the machine is up. Returns the exit code."""
+    child, stopping = None, False
+
+    def stop(*_):
+        nonlocal stopping
+        stopping = True
+        if child:
+            child.send_signal(signal.SIGINT)  # boat deletes the machine on Ctrl-C
+
+    # Handlers go in before the start, so an early signal can't orphan the job.
+    # A terminal sends Ctrl-C to the child as well; just wait for it to finish.
+    signal.signal(signal.SIGINT, lambda *_: None)
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), stop)
+    child = subprocess.Popen([binary, "run", *boat_args], stderr=subprocess.PIPE)
+    if stopping:
+        stop()
+
+    def rename(machine):
+        try:
+            Boat(binary).text("rename", machine, PREFIX + task)
+        except BoatError:
+            pass  # only a label: never disturb the job
+
+    seen, renaming = b"", None
+    while True:
+        chunk = os.read(child.stderr.fileno(), 65536)
+        if not chunk:
+            break
+        sys.stderr.buffer.write(chunk)
+        sys.stderr.buffer.flush()
+        if renaming is None and len(seen) < 65536:
+            seen += chunk
+            match = READY_LINE.search(seen)
+            if match:
+                renaming = threading.Thread(target=rename, args=(match[1].decode(),), daemon=True)
+                renaming.start()
+    code = child.wait()
+    return code if code >= 0 else 128 - code
+
+
+# --- status -----------------------------------------------------------------
+
+def seconds_between(start, end):
+    return (end - start).total_seconds()
+
+
+def parse_time(text):
+    try:
+        return datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def short_time(seconds):
+    if seconds is None:
+        return "-"
+    if seconds <= 0:
+        return "now"
+    minutes = int(seconds // 60)
+    if minutes < 1:
+        return f"{int(seconds)}s"
+    return f"{minutes}m" if minutes < 60 else f"{minutes // 60}h{minutes % 60:02d}m"
+
+
+def dollars(amount):
+    if amount is None:
+        return "-"
+    return "<$0.01" if amount < 0.01 else f"${amount:.2f}"
+
+
+def collect_status(boat, config, limits, now):
+    """What is running. `limits` is passed in because --watch refreshes it less often."""
+    rate = (limits.get("overagePrices") or {}).get("vmHourDollars")
+    machines = []
+    for m in boat.json("list", "--all").get("sandboxes") or []:
+        if m.get("state") in NOT_RUNNING:
+            continue
+        started, stops = parse_time(m.get("createdAt")), parse_time(m.get("archiveAfter"))
+        age = seconds_between(started, now) if started else None
+        multiplier = m.get("billingMultiplier") or SIZE_RATE.get(m.get("type"), 1.0)
+        name = "".join(c for c in str(m.get("name") or "") if c.isprintable())
+        machines.append({
+            "task": name[len(PREFIX):] if name.startswith(PREFIX) else name,
+            "id": m.get("id"), "type": m.get("type"), "state": "running" if m.get("state") in ("idle", "ready") else m.get("state"),
+            "age_seconds": age, "stops_in_seconds": seconds_between(now, stops) if stops else None,
+            "cost_dollars": round(age / 3600 * multiplier * rate, 4) if age is not None and rate is not None else None,
+        })
+    machines.sort(key=lambda m: -(m["age_seconds"] or 0))
+    saved = [s["name"] for s in boat.json("snapshots").get("named") or [] if s["name"].startswith(PREFIX)]
+    return {
+        "machines": machines,
+        "max_machines": {**DEFAULT_LIMITS, **config.get("limits", {})}["max_machines"],
+        "leftover_snapshots": saved,
+        "usage": usage_summary(limits),
+        "dashboard": DASHBOARD,
+    }
+
+
+def render_status(status):
+    machines, usage = status["machines"], status["usage"]
+    costs = [m["cost_dollars"] for m in machines if m["cost_dollars"] is not None]
+    count = f"{len(machines)} machine{'' if len(machines) == 1 else 's'} running (limit {status['max_machines']})"
+    lines = [count + (f", cost so far: {dollars(sum(costs))}" if costs else "")]
+    if machines:
+        rows = [("TASK", "ID", "SIZE", "STATE", "AGE", "STOPS IN", "COST")]
+        rows += [(m["task"] or "-", m["id"] or "-", m["type"] or "-", m["state"] or "-", short_time(m["age_seconds"]),
+                  short_time(m["stops_in_seconds"]), dollars(m["cost_dollars"]))
+                 for m in machines]
+        widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+        lines += [""] + ["  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows]
+        lines += ["", "Stop times renew while a one-off job (cloud.py run) is working."]
+    if status["leftover_snapshots"]:
+        lines += ["", "Temporary snapshots still saved: " + ", ".join(status["leftover_snapshots"])]
+    if usage["included_hours"] is not None and usage["used_hours"] is not None:
+        until = f", until {usage['period_ends'][:10]}" if usage["period_ends"] else ""
+        lines += ["", f"Plan: {usage['used_hours']:.1f} of {usage['included_hours']:.1f} included hours used{until}"]
+    return "\n".join(lines + [f"Dashboard: {status['dashboard']}"])
+
+
+def show_status(args, config, boat):
+    if not args.watch:
+        status = collect_status(boat, config, boat.json("limits"), datetime.now(timezone.utc))
+        print(json.dumps(status, indent=2) if args.json else render_status(status))
+        return 0
+    limits, fetched = {}, 0.0
+    try:
+        while True:
+            try:
+                if not limits or time.monotonic() - fetched > 60:
+                    limits, fetched = boat.json("limits"), time.monotonic()
+                text = render_status(collect_status(boat, config, limits, datetime.now(timezone.utc)))
+            except BoatError as err:
+                text = f"boat does not answer, retrying: {err}"
+            stamp = time.strftime("%H:%M:%S")
+            print(f"\033[H\033[2J{text}\n\nUpdated {stamp}, every {args.interval:g} s. Ctrl-C to quit.", flush=True)
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        print()
+        return 0
+
+
 # --- command line -----------------------------------------------------------
 
 def positive_int(text):
@@ -349,12 +514,32 @@ def parse_args(argv):
     preflight.add_argument("--confirmed", action="store_true", help="the user agreed to go over the limits")
     preflight.add_argument("--no-update", action="store_true", help="skip the CLI update")
 
+    run = commands.add_parser("run", help="boat run, with the machine named after the task")
+    run.add_argument("task", help="short name: letters, digits, . _ -")
+    run.add_argument("boat_args", nargs=argparse.REMAINDER, help="arguments for `boat run`")
+
+    status = commands.add_parser("status", help="list the running machines")
+    status.add_argument("--watch", action="store_true", help="keep refreshing (in a terminal)")
+    status.add_argument("--interval", type=positive_number, default=5.0, help="seconds between refreshes")
+    status.add_argument("--json", action="store_true")
+
     config = commands.add_parser("config").add_subparsers(dest="action", required=True)
     config.add_parser("show")
     setter = config.add_parser("set", parents=[defaults])
     setter.add_argument("--max-machines", type=positive_int)
     setter.add_argument("--max-hours", type=positive_number)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.command == "run":
+        if not TASK_NAME.fullmatch(args.task):
+            parser.error(f"bad task name {args.task!r}: use letters, digits, . _ - (60 at most)")
+        if not args.boat_args:
+            parser.error("run needs the arguments for `boat run`")
+    if args.command == "status" and args.watch:
+        if args.json:
+            parser.error("--watch and --json don't go together")
+        if not sys.stdout.isatty():
+            parser.error("--watch needs a terminal; agents: use `status` without it")
+    return args
 
 
 def main(argv=None):
@@ -365,11 +550,18 @@ def main(argv=None):
             binary = find_boat()
             out = Preflight(args, load_config(), Boat(binary) if binary else None).run()
             code = EXIT[out["status"]]
+        elif args.command in ("run", "status"):
+            binary = find_boat()
+            if not binary:
+                raise BoatError("the boat CLI is not installed")
+            if args.command == "run":
+                return run_job(binary, args.task, args.boat_args)
+            return show_status(args, load_config(), Boat(binary))
         elif args.action == "set":
             out = config_set(args)
         else:
             out = {"path": str(config_path()), "config": load_config(), "default_limits": DEFAULT_LIMITS}
-    except (ConfigError, OSError) as err:
+    except (BoatError, ConfigError, OSError) as err:
         out, code = {"status": "blocked", "next": str(err)}, EXIT["blocked"]
     print(json.dumps(out, indent=2))
     return code

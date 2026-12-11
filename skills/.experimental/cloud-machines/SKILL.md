@@ -47,7 +47,7 @@ plan and the limits, and prints JSON. Act on `status`:
 
 | `status` | Do |
 |---|---|
-| `ready` | Use the commands in `commands`, filling in the `<placeholders>`. |
+| `ready` | Use the commands in `commands`, filling in the `<placeholders>`. `<task>` is a short name for the job, such as `app-tests-1`: it is how the user recognizes the machine. |
 | `setup` | First use, or something is missing. Follow `next` and [references/boat-setup.md](references/boat-setup.md), then run preflight again. |
 | `confirm` | **Stop and ask the user.** Show `reasons`, the `estimate` and the plan usage in `usage`. After a clear yes, run it again with `--confirmed`. Never add that flag on your own. |
 | `blocked` | Tell the user what `next` says. |
@@ -78,16 +78,32 @@ the recipes and the traps. In short:
   copy back, delete.
 - **In parallel**: one machine per independent job, started in the background.
   Related commands share a machine.
+- **Many machines, again and again, with a slow install**: consider a project
+  snapshot ([references/boat.md](references/boat.md#project-snapshots) says when
+  it pays off; usually it doesn't).
 
 If subagents are already part of this task, the main agent runs preflight once
 for the total, then gives each one its share of machines, its commands, and the
 rules above. Subagents don't run preflight to get more.
 
-## 4. Clean up and report
+## 4. Tell the user what is running
 
-Delete machines started with `commands.new`, then confirm with `boat list --all`
-that none of yours are left. Report what ran remotely, its result, and any
-machine you could not delete.
+As soon as the machines are up, tell the user, with the command from
+`commands.watch` so they can follow along in their own terminal:
+
+> Started 3 machines for `app-tests`, at most about $0.11 in total. They stop by
+> 4:10 PM at the latest.
+> Watch live: `python3 …/cloud.py status --watch`
+
+Take the cost from preflight's `estimate` and work out the stop time from
+`--hours`. To check on machines yourself, run `status` without `--watch`. It
+only lists machines this sign-in can see; the dashboard shows the whole account.
+
+## 5. Clean up and report
+
+Delete machines started with `commands.new` and any temporary snapshot, then run
+`python3 {baseDir}/scripts/cloud.py status` to confirm that none of yours are
+left. Report what ran remotely, its result, and anything you could not delete.
 
 ## Not supported yet: agents on the machines
 

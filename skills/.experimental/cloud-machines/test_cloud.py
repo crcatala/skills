@@ -3,9 +3,11 @@ import io
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -13,6 +15,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent / "scripts"))
 
 import cloud  # noqa: E402
+
+SCRIPT = os.path.abspath(cloud.__file__)
 
 ENVIRONMENTS = [
     {"name": "locked", "network": {"inbound": "boat-only", "mode": "open"}},
@@ -71,13 +75,13 @@ class ReadyTests(unittest.TestCase):
         out = preflight("--hours", "1.5")
         self.assertEqual(out["status"], "ready")
         self.assertEqual(out["commands"]["run"],
-                         "boat run --from dev-base --environment locked --no-env --type default --timeout 5400"
+                         f"python3 {SCRIPT} run <task> --from dev-base --environment locked --no-env --type default --timeout 5400"
                          " --push <dir> -- '<command>'")
         self.assertIn("--no-env --type default --no-snapshots --allow-from me --ttl 5400", out["commands"]["new"])
 
     def test_request_overrides_saved_defaults(self):
         out = preflight("--environment", "open-env", "--snapshot", "none", "--type", "large")
-        for command in out["commands"].values():
+        for command in (out["commands"]["run"], out["commands"]["new"]):
             self.assertIn("--environment open-env", command)
             self.assertIn("--type large", command)
             self.assertNotIn("--from", command)
@@ -93,7 +97,7 @@ class ReadyTests(unittest.TestCase):
     def test_full_path_when_boat_is_not_on_path(self):
         with mock.patch.object(cloud.shutil, "which", return_value=None):
             out = cloud.Preflight(cloud.parse_args(["preflight"]), SAVED, FakeBoat()).run()
-        self.assertTrue(out["commands"]["run"].startswith("/opt/bin/boat run"))
+        self.assertTrue(out["commands"]["new"].startswith("/opt/bin/boat new"))
 
     def test_never_starts_anything_or_prints_the_account(self):
         boat = FakeBoat()
@@ -226,6 +230,90 @@ class BoatClientTests(unittest.TestCase):
             os.environ.pop("BOAT_NO_UPDATE", None)
             self.assertEqual(client.json("status"), {"pinned": "1"})
             self.assertEqual(client.json("self-update"), {"pinned": ""})
+
+
+class StatusTests(unittest.TestCase):
+    NOW = datetime(2030, 1, 1, 12, 0, tzinfo=timezone.utc)
+    MACHINES = [
+        {"id": "bx_new", "name": "cm-tests-2", "type": "large", "state": "idle", "billingMultiplier": 2,
+         "createdAt": "2030-01-01T11:55:00.000Z", "archiveAfter": "2030-01-01T12:10:30.000Z"},
+        {"id": "bx_old", "name": "other\x1b[2J", "type": "default", "state": "running",
+         "createdAt": "2030-01-01T10:00:00.000Z", "archiveAfter": "2030-01-01T11:59:00.000Z"},
+        {"id": "bx_gone", "name": "cm-x", "type": "default", "state": "stopped"},
+        {"id": "bx_odd", "name": None, "state": "starting", "createdAt": None, "archiveAfter": None},
+    ]
+
+    def status(self, machines=MACHINES, limits=LIMITS, snapshots=SNAPSHOTS, config=SAVED):
+        boat = FakeBoat(list={"sandboxes": machines}, snapshots={"named": snapshots})
+        return cloud.collect_status(boat, config, limits, self.NOW)
+
+    def test_machines(self):
+        old, new, odd = self.status()["machines"]
+        self.assertEqual([old["id"], new["id"], odd["id"]], ["bx_old", "bx_new", "bx_odd"])
+        self.assertEqual(new["task"], "tests-2")
+        self.assertEqual(new["cost_dollars"], 0.006)  # 5 minutes at twice the rate
+        self.assertEqual(old["cost_dollars"], 0.072)
+        self.assertIsNone(odd["cost_dollars"])
+
+    def test_render(self):
+        text = cloud.render_status(self.status(snapshots=[{"name": "cm-app"}, {"name": "dev-base"}]))
+        self.assertIn("3 machines running (limit 10), cost so far: $0.08", text)
+        self.assertRegex(text, r"tests-2 +bx_new +large +running +5m +10m +<\$0\.01")
+        self.assertRegex(text, r"bx_old +default +running +2h00m +now +\$0\.07")
+        self.assertIn("Temporary snapshots still saved: cm-app\n", text)
+        self.assertIn("Plan: 5.6 of 555.6 included hours used, until 2030-01-05", text)
+        self.assertNotIn("\x1b", text)
+
+    def test_render_nothing_running_or_known(self):
+        text = cloud.render_status(self.status(machines=[], limits={}, config={"limits": {"max_machines": 3}}))
+        self.assertEqual(text, f"0 machines running (limit 3)\nDashboard: {cloud.DASHBOARD}")
+
+    def test_watch_is_for_people(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            cloud.parse_args(["status", "--watch"])
+        self.assertIn("needs a terminal", err.getvalue())
+
+
+class RunTests(unittest.TestCase):
+    def run_job(self, script, *argv):
+        with tempfile.TemporaryDirectory() as folder:
+            path, log = Path(folder) / "boat", Path(folder) / "calls"
+            path.write_text(f'#!/bin/sh\necho "$@" >> {log}\n[ "$1" = run ] || exit 0\n' + script)
+            path.chmod(0o755)
+            env = {**os.environ, "PATH": f"{folder}:{os.environ['PATH']}"}
+            proc = subprocess.run([sys.executable, SCRIPT, "run", *argv], capture_output=True, text=True, env=env, timeout=30)
+            return proc, log.read_text().splitlines() if log.exists() else []
+
+    def test_names_the_machine_and_passes_everything_through(self):
+        proc, calls = self.run_job("echo 'bx_abc1 ready in 5s' >&2; sleep 1; echo out; echo 'exit 7' >&2; exit 7",
+                                   "my-task", "--from", "x", "--push", ".", "--", "npm test")
+        self.assertEqual((proc.returncode, proc.stdout), (7, "out\n"))
+        self.assertEqual(proc.stderr, "bx_abc1 ready in 5s\nexit 7\n")
+        self.assertEqual(calls, ["run --from x --push . -- npm test", "rename bx_abc1 cm-my-task"])
+
+    def test_machine_that_never_starts(self):
+        proc, calls = self.run_job("echo 'no bx_abc1 ready here' >&2; exit 1", "t", "--", "true")
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(len(calls), 1)
+
+    def test_bad_task_names(self):
+        for task in ("<task>", "a b", "-x", ""):
+            proc, calls = self.run_job("exit 0", task, "--", "true")
+            self.assertEqual((proc.returncode, calls), (2, []), task)
+
+    def test_termination_lets_boat_delete_the_machine(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path, mark = Path(folder) / "boat", Path(folder) / "deleted"
+            path.write_text(f"#!{sys.executable}\nimport sys, time\ntry:\n    print('up', flush=True)\n    time.sleep(20)\n"
+                            f"except KeyboardInterrupt:\n    open({str(mark)!r}, 'w').close()\n    sys.exit(130)\n")
+            path.chmod(0o755)
+            proc = subprocess.Popen([sys.executable, SCRIPT, "run", "t", "--", "x"], stdout=subprocess.PIPE,
+                                    env={**os.environ, "PATH": f"{folder}:{os.environ['PATH']}"})
+            with proc.stdout:
+                proc.stdout.readline()
+                proc.terminate()
+                self.assertEqual(proc.wait(timeout=15), 130)
+            self.assertTrue(mark.exists())
 
 
 class ConfigTests(unittest.TestCase):
