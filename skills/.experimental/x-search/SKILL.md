@@ -1,7 +1,7 @@
 ---
 name: x-search
 description: "Read and search X (Twitter) directly. Use when the user gives an x.com or twitter.com link, a post (status) id or an @handle; asks what someone posted; wants a post's full text, media or metrics; wants the replies or thread around a post; or wants a list of actual posts about a topic with authors, dates and links. x.com blocks normal web fetches and web search rarely returns posts, so use this instead of fetching or web-searching X. Not for multi-source research reports that combine the web and X."
-compatibility: "Requires python3 and network access. search and thread also need the Grok CLI (`grok`), signed in to an account whose plan includes X search."
+compatibility: "Requires python3 and network access. search and thread also need the Grok CLI (`grok`, 1.x recommended), signed in."
 ---
 
 # X search
@@ -36,7 +36,7 @@ python3 {baseDir}/x.py post https://x.com/user/status/123 [more URLs or ids] [--
 python3 {baseDir}/x.py profile @handle [--json]
 python3 {baseDir}/x.py thread https://x.com/user/status/123 [--replies 10] [--question "..."] [--verify]
 python3 {baseDir}/x.py search "what has @handle said about Bun since 2026-11-01?" [--verify]
-python3 {baseDir}/x.py check [--tools]
+python3 {baseDir}/x.py check [--search] [--tools]
 ```
 
 Write the `search` question in plain words; it may include handles, dates, exact
@@ -64,16 +64,35 @@ separately). Quote that text.
 `post` and `profile` need nothing beyond python3. `search` and `thread` check the
 Grok CLI first and stop with what to do (exit 3) when it is missing or signed out:
 
-- Check: `python3 {baseDir}/x.py check`
-- Install: `curl -fsSL https://x.ai/cli/unified/install.sh | bash`, or from a 1.x CLI
-  `grok update --channel unified` (docs: https://docs.grok.com/build/overview)
+- Check: `python3 {baseDir}/x.py check` (free; add `--search` to test a real X
+  search with one short Grok run)
+- Install Grok CLI 1.x: `curl -fsSL https://x.ai/cli/install.sh | bash && grok update --legacy-stable`.
+  If the second command says `unexpected argument`, run `grok update --stable`.
 - Sign in once per machine: `grok login --device-auth` without a browser, or `grok` with one.
-- If Grok reports "X search is not available for this account", the signed-in
-  account's plan does not include X search; tell the user.
 
 Report a setup problem to the user with that fix; do not install or sign in for
 them. The script runs Grok without `XAI_API_KEY`, because the CLI prefers that
 key over the account sign-in and would bill the API instead.
+
+### Grok CLI version: use 1.x
+
+Grok CLI 2.x (the "unified" build, which signs in through cursor.com) refuses X
+search for some accounts, even ones with a paid plan and a linked X account:
+"X search is not available for this account". The CLI still says it is signed
+in. `search` and `thread` then exit 3. Give the user these steps:
+
+1. `grok update --legacy-stable` (if it says `unexpected argument`: `grok update --stable`)
+2. `grok --version` should now start with `1.`
+3. `grok login --device-auth`; the browser should show Grok/xAI, not Cursor
+4. `python3 {baseDir}/x.py check --search` should say "X search: works."
+
+- Signing in again on 2.x does not help, and a cursor.com sign-in is normal there.
+- Do not suggest unifying or linking accounts to fix this: unifying is permanent.
+- `grok update --channel unified` goes back to 2.x
+  ([docs](https://docs.grok.com/build/whats-new)).
+- 1.x is xAI's legacy build, so this is a workaround. 2.x has shown December 31,
+  2026 as the end of 1.x support, and xAI staff have said that will be extended.
+  If 1.x stops working, try 2.x with `check --search`.
 
 ## How Grok is run
 
@@ -84,7 +103,7 @@ web, media generation), and subagents, memory, plan mode and web search are
 turned off. On Grok CLI 2.x, which runs on its agent host with other tool
 names, workflows (its `Execute` code cells), goals and agent messaging are also
 turned off (`GROK_WORKFLOWS=0`, `GROK_GOAL=0`, `GROK_ACTIVE_AGENT_MESSAGES=0`;
-meant for 2.x and untested on 1.x), and the denylist also names that route's
+meant for 2.x), and the denylist also names that route's
 tools (`Shell`, `StrReplace`, `CallMcpTool`, `Execute`, `SwitchMode` and others;
 see `GROK_DAEMON_DENYLIST` in `x.py`). A voice-call
 reply tool (`SendToCall`) cannot be removed there and does nothing outside a

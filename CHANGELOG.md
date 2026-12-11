@@ -136,6 +136,12 @@ separately unless they carry `metadata.version` for their own breaking changes.
   that 2.6 uses 3–4x more output tokens than 2.5 at low and medium quality.
 
 ### Fixed
+- `grok-research`, `x-search`: handle Grok CLI 2.x refusing X search ("X search is not available for this
+  account"), which 2.x does for some accounts while still reporting them as signed in. Setup now points to the 1.x
+  (legacy) CLI, where X search works, and both skills explain how to go back to it. On a refusal, `x-search` and
+  `grok-research --tools x` exit 3 with the fix, and other `grok-research` runs warn that they cover the web only.
+  `x-search` gains `check --search`, which tests a real X search; the checks no longer imply on 2.x that X search
+  works. Also removes `update_goal`, which grok 1.0.106 left available and which failed the tool checks.
 - `grok-research`, `x-search`: work with the unified Grok CLI (2.x). Setup now points to
   `https://x.ai/cli/unified/install.sh` (or `grok update --channel unified`). On 2.x, `grok -p` runs on the
   agent host, where the denylist left `Execute` code cells, goals, agent messaging and mode switching available;

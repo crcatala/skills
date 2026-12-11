@@ -524,6 +524,11 @@ def run_cli(args, query, grok, reasoning_effort, runner=None):
 
     end = run["end"]
     calls = run["tool_calls"]
+    if run.get("x_refused"):
+        if args.tools == "x":
+            print(f"Error: {grok_cli.X_REFUSED_HINT}.", file=sys.stderr)
+            sys.exit(3)
+        print(f"[grok-research] Warning: {grok_cli.X_REFUSED_HINT}. This run covers the web only.", file=sys.stderr)
     searched = grok_cli.research_calls(calls)
     if args.verbose:
         for call in calls:
@@ -647,8 +652,11 @@ def print_report(args, result, reasoning_effort):
         print("\nNo X post links were cited.")
 
 
-def print_check(args, grok, cli_problem, cli_kind, cli_models, has_key, x_options, credential_lines=()):
-    print(f"Grok CLI: {'ready (' + grok + ', signed in)' if not cli_problem else cli_problem}")
+def print_check(args, grok, cli_problem, cli_kind, cli_models, has_key, x_options, credential_lines=(), major=None):
+    version = f"version {major}.x" if major else "version unknown"
+    print(f"Grok CLI: {f'ready ({grok}, signed in, {version})' if not cli_problem else cli_problem}")
+    if not cli_problem and major != 1 and args.tools != "web":
+        print("  note: X search not tested; Grok CLI 2.x refuses it for some accounts (see Grok CLI version in SKILL.md)")
     if cli_models:
         print(f"  models: {', '.join(cli_models)}")
     for line in credential_lines:
@@ -819,7 +827,8 @@ def main():
         cli_problem, cli_models, cli_kind = grok_cli.status(grok)
     if args.check:
         sys.exit(print_check(args, grok, cli_problem, cli_kind, cli_models, has_key, x_options,
-                             grok_cli.custom_credential_lines()))
+                             grok_cli.custom_credential_lines(),
+                             major=None if cli_problem else grok_cli.major_version(grok)))
 
     try:
         backend, note = choose_backend(

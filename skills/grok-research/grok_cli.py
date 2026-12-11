@@ -42,6 +42,7 @@ DENYLIST = [
     "search_tool", "use_tool",                                               # MCP servers
     "image_gen", "image_edit", "image_to_video", "reference_to_video",       # media generation
     "todo_write", "enter_plan_mode", "exit_plan_mode", "ask_user_question", "send_feedback",
+    "update_goal",
     *DAEMON_DENYLIST,
 ]
 FEATURE_FLAGS = ["--no-subagents", "--no-memory", "--no-plan"]
@@ -72,7 +73,7 @@ COMPAT_ENV = {
 }
 
 # Turn off the 2.x daemon route's code cells (Execute), goals and agent
-# messaging. Meant for 2.x; on 1.x they only turn features off (untested there).
+# messaging. Meant for 2.x; searches on 1.0.106 work with them set.
 FEATURE_ENV = {"GROK_WORKFLOWS": "0", "GROK_GOAL": "0", "GROK_ACTIVE_AGENT_MESSAGES": "0"}
 
 UNKNOWN_TOOL_RE = re.compile(r"names? no tool")
@@ -82,8 +83,17 @@ NOT_SIGNED_IN_RE = re.compile(r"not authenticated|not signed in|not logged in", 
 CHECK_TIMEOUT = 60
 RUN_TIMEOUT = 3600
 
-INSTALL_HINT = "install it with `curl -fsSL https://x.ai/cli/unified/install.sh | bash` (then open a new shell)"
+INSTALL_HINT = ("install the 1.x (legacy) CLI with `curl -fsSL https://x.ai/cli/install.sh | bash && "
+                "grok update --legacy-stable` (then open a new shell)")
 LOGIN_HINT = "sign it in once per machine with `grok login --device-auth` (SSH or no browser) or `grok` (with a browser)"
+# Grok CLI 2.x refuses X search for some accounts: the XSearch call fails with
+# this text while the account is signed in and the run itself succeeds.
+X_REFUSED_RE = re.compile(r"X search is not available for this account", re.I)
+X_REFUSED_HINT = (
+    "Grok CLI 2.x refused X search for this account. Signing in again on 2.x does not help. Go back to 1.x "
+    "(`grok update --legacy-stable`, check that `grok --version` starts with 1, then `grok login --device-auth`), "
+    "or use --backend api (API credits)"
+)
 
 TOOLS_PROMPT = "Do not call any tool. List the exact name of every tool available to you, one per line, nothing else."
 
@@ -261,6 +271,14 @@ def _update_call(call, event):
         call["arguments"] = {**call["arguments"], "query": action["query"]}
 
 
+def x_search_refused(event):
+    """Whether a tool_call_update reports X search refused for this account."""
+    if event.get("status") != "failed":
+        return False
+    parts = [(item.get("content") or {}).get("text") for item in event.get("content") or [] if isinstance(item, dict)]
+    return any(X_REFUSED_RE.search(text) for text in parts if isinstance(text, str))
+
+
 def parse_events(stdout):
     """Collect the answer, tool calls and the end event from streaming-json output.
 
@@ -268,7 +286,7 @@ def parse_events(stdout):
     narration, kept separately; the answer is the text after the last tool
     call, and empty when the run stopped right after one.
     """
-    narration, current, calls, by_id, end = [], [], [], {}, None
+    narration, current, calls, by_id, end, x_refused = [], [], [], {}, None, False
     for line in stdout.splitlines():
         line = line.strip()
         if not line:
@@ -292,9 +310,11 @@ def parse_events(stdout):
             current = []
         elif kind == "tool_call_update" and event.get("toolCallId") in by_id:
             _update_call(by_id[event["toolCallId"]], event)
+            x_refused = x_refused or x_search_refused(event)
         elif kind == "end":
             end = event
-    return {"text": "".join(current).strip(), "narration": narration, "tool_calls": calls, "end": end}
+    return {"text": "".join(current).strip(), "narration": narration, "tool_calls": calls, "end": end,
+            "x_refused": x_refused}
 
 
 def research_calls(calls):

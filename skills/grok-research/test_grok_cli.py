@@ -73,6 +73,18 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(parsed["text"], "Done.")
         self.assertEqual(parsed["narration"], ["The full answer."])
 
+    def test_x_search_refused(self):
+        # As streamed by grok 2.0.15.
+        call = {"type": "tool_call", "toolCallId": "x", "title": "x_search", "kind": "web_search", "status": "pending",
+                "toolName": "x_search", "rawInput": {"query": "q"}}
+        text = "X search is not available for this account."
+        failed = {"type": "tool_call_update", "toolCallId": "x", "status": "failed", "rawOutput": None,
+                  "content": [{"type": "content", "content": {"type": "text", "text": text}}]}
+        self.assertTrue(grok_cli.parse_events(events(call, failed, END))["x_refused"])
+        # The same words in a search result are not a refusal.
+        self.assertFalse(grok_cli.parse_events(events(call, {**failed, "status": "completed"}, END))["x_refused"])
+        self.assertFalse(grok_cli.parse_events(events({"type": "text", "data": text}, END))["x_refused"])
+
     def test_missing_end_event(self):
         self.assertIsNone(grok_cli.parse_events(events({"type": "text", "data": "x"}))["end"])
         self.assertIsNone(grok_cli.parse_events("")["end"])
@@ -235,7 +247,7 @@ class StatusTests(unittest.TestCase):
             self.assertIn(message, problem)
             self.assertEqual(got_kind, kind, message)
         problem, _, kind = grok_cli.status(None, run=runner(completed(MODELS_OUT)))
-        self.assertIn("x.ai/cli/unified/install.sh", problem)
+        self.assertIn("grok update --legacy-stable", problem)
         self.assertEqual(kind, grok_cli.MISSING)
 
     def test_custom_credentials_in_config(self):
