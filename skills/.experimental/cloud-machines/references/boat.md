@@ -2,8 +2,11 @@
 
 Checked against boat CLI 1.0.145 (December 2026). `boat <command> --help` and
 <https://docs.boat.dev/llms.txt> have the current details. `<flags>` stands for
-the flags in the commands preflight printed, and `{baseDir}` for the skill's
-directory.
+the flags in the commands preflight printed, `{baseDir}` for the skill's
+directory, and `$WORK` for a temporary folder **outside the project** (`mktemp
+-d`). Keep logs and other scratch files there: anything left in the project is
+uploaded with it. Shell variables may not survive between your commands, so
+note the values of `$WORK` and `$ID`.
 
 ## One job: `commands.run`
 
@@ -29,7 +32,7 @@ In parallel (check each exit code; stay under the starts per minute in
 pids=()
 for shard in 1 2 3; do
   python3 {baseDir}/scripts/cloud.py run "app-tests-$shard" <flags> --push . -- \
-    "npm ci && npm test -- --shard=$shard/3" > "shard-$shard.log" 2>&1 & pids+=($!)
+    "npm ci && npm test -- --shard=$shard/3" > "$WORK/shard-$shard.log" 2>&1 & pids+=($!)
 done
 for pid in "${pids[@]}"; do wait "$pid" || echo "a shard failed: $pid"; done
 ```
@@ -37,11 +40,11 @@ for pid in "${pids[@]}"; do wait "$pid" || echo "a shard failed: $pid"; done
 ## Several steps: `commands.new`
 
 ```bash
-boat new <flags from preflight> > new.jsonl          # JSON Lines
-ID=$(jq -r 'select(.event=="ready") | .id' new.jsonl) # no jq: read the id from the "ready" line
+boat new <flags from preflight> > "$WORK/new.jsonl"          # JSON Lines
+ID=$(jq -r 'select(.event=="ready") | .id' "$WORK/new.jsonl") # no jq: read the id from the "ready" line
 boat push "$ID" . --to work
 boat exec "$ID" --cwd work --timeout 600 -- bash -lc 'npm ci && npm run build'
-boat scp -r "$ID:work/dist" ./dist-remote             # bring files back
+boat scp -r "$ID:work/dist" "$WORK/dist"              # bring files back
 boat delete "$ID" --yes
 ```
 
@@ -102,12 +105,13 @@ A snapshot is stored on boat until removed, unlike the machines. So upload only
 the files the install needs, never the source:
 
 ```bash
-mkdir -p "$TMP/app"          # same folder name as the project: it decides the path
-git ls-files -z '*package.json' '*package-lock.json' '.nvmrc' | xargs -0 cp --parents -t "$TMP/app"
-boat new <flags, without --no-snapshots> > new.jsonl        # then read the id into ID
-boat push "$ID" "$TMP/app"                                  # to ~/app
+SNAP="cm-app-$(date +%s)"    # unique: saving under an existing name replaces that snapshot
+mkdir -p "$WORK/app"         # same folder name as the project: it decides the path
+git ls-files -z '*package.json' '*package-lock.json' '.nvmrc' | tar -cf - --null -T - | tar -xf - -C "$WORK/app"
+boat new <flags, without --no-snapshots> > "$WORK/new.jsonl" # then read the id into ID
+boat push "$ID" "$WORK/app"                                  # to ~/app
 boat exec "$ID" --cwd app --timeout 600 -- bash -lc 'npm ci && sync'
-boat snapshot "$ID" cm-app                                  # then wait until `boat snapshots` shows it ready
+boat snapshot "$ID" "$SNAP"                                  # then wait until `boat snapshots` shows it ready
 boat delete "$ID" --yes
 ```
 
@@ -116,10 +120,11 @@ Pick the equivalent files for other package managers, and check a tracked
 limit. Plans include a set number of snapshots (`savedAllowance` in `boat
 snapshots`) and extras cost money: ask before using one beyond that.
 
-Then run preflight with `--snapshot cm-app` and start jobs as usual, without
+Then run preflight with `--snapshot <that name>` and start jobs as usual, without
 the install step (`npm ci` would reinstall everything). Push from a folder with
 the same name. Rebuild it after the lockfile changes. When the task ends, run
-`boat snapshot rm cm-app`, unless the user asked to keep it.
+`boat snapshot rm <that name>`, unless the user asked to keep it. Remove only
+the snapshot this task made.
 
 ## Cutting off a machine's internet
 
@@ -149,8 +154,8 @@ If it needs real history (changed-files checks, `git diff origin/main`), send
 commits instead of pushing. Uncommitted changes are not included:
 
 ```bash
-git bundle create -q work.bundle HEAD <base-branch>
-boat scp work.bundle "$ID:work.bundle"
+git bundle create -q "$WORK/work.bundle" HEAD <base-branch>
+boat scp "$WORK/work.bundle" "$ID:work.bundle"
 boat exec "$ID" --timeout 120 -- bash -lc 'git clone -q work.bundle work'
 ```
 

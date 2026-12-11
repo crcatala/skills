@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -20,7 +21,7 @@ SCRIPT = os.path.abspath(cloud.__file__)
 
 ENVIRONMENTS = [
     {"name": "locked", "network": {"inbound": "boat-only", "mode": "open"}},
-    {"name": "open-env", "network": {"inbound": "open", "mode": "open"}},
+    {"name": "open-env", "isDefault": True, "network": {"inbound": "open", "mode": "open"}},
 ]
 SNAPSHOTS = [{"name": "dev-base", "status": "ready"}, {"name": "half-done", "status": "saving"}]
 LIMITS = {
@@ -30,7 +31,9 @@ LIMITS = {
     "machineTypes": [{"type": "small", "available": True}, {"type": "default", "available": True},
                      {"type": "large", "available": True},
                      {"type": "xlarge", "available": False, "reason": "needs a bigger plan"}],
-    "starts": {"hour": {"remaining": 60}, "day": {"remaining": 200}, "minute": {"remaining": 12}, "unlimited": False},
+    "maxActiveSandboxes": 100, "activeSandboxes": 0,
+    "starts": {"hour": {"remaining": 60}, "day": {"remaining": 200}, "minute": {"limit": 12, "remaining": 12},
+               "unlimited": False},
 }
 
 
@@ -89,7 +92,15 @@ class ReadyTests(unittest.TestCase):
 
     def test_account_default_environment(self):
         out = preflight("--environment", "none")
+        self.assertIn("--environment open-env", out["commands"]["run"])
+        out = preflight("--environment", "none", env={"environments": []})
+        self.assertEqual(out["status"], "ready")
         self.assertNotIn("--environment", out["commands"]["run"])
+
+    def test_locked_default_environment(self):
+        out = preflight("--environment", "none", env={"environments": [{**ENVIRONMENTS[0], "isDefault": True}]})
+        self.assertIn("--environment locked", out["commands"]["new"])
+        self.assertIn("--allow-from me", out["commands"]["new"])
 
     def test_default_time_is_the_hour_limit(self):
         self.assertIn("--timeout 7200", preflight()["commands"]["run"])
@@ -126,6 +137,13 @@ class SetupTests(unittest.TestCase):
 
     def test_first_use_works_when_both_are_named(self):
         self.assertEqual(preflight("--environment", "locked", "--snapshot", "dev-base", config={})["status"], "ready")
+
+    def test_default_environment_out_of_reach(self):
+        only_locked = {"environments": ENVIRONMENTS[:1]}
+        out = preflight("--environment", "none", env=only_locked)
+        self.assertEqual(out["status"], "setup")
+        self.assertEqual(out["choices"]["environments"], ["locked"])
+        self.assertNotIn("commands", out)
 
     def test_unusable_choices(self):
         self.assertEqual(preflight("--environment", "gone")["status"], "setup")
@@ -170,6 +188,24 @@ class LimitTests(unittest.TestCase):
         self.assertEqual(preflight(limits=low)["status"], "confirm")
         few = {**LIMITS, "starts": {"hour": {"remaining": 1}, "unlimited": False}}
         self.assertEqual(preflight("--machines", "2", limits=few)["status"], "confirm")
+
+
+    def test_plan_caps(self):
+        trial = {**LIMITS, "maxActiveSandboxes": 2}
+        self.assertEqual(preflight("--machines", "2", limits=trial)["status"], "ready")
+        for argv in (["--machines", "3"], ["--machines", "3", "--confirmed"]):
+            self.assertEqual(preflight(*argv, limits=trial)["status"], "blocked")
+        unseen = {**trial, "activeSandboxes": 1}
+        self.assertEqual(preflight("--machines", "2", limits=unseen)["status"], "blocked")
+
+    def test_starts_per_minute(self):
+        def limits(remaining, limit):
+            return {**LIMITS, "starts": {"minute": {"limit": limit, "remaining": remaining}, "unlimited": False}}
+        out = preflight("--machines", "3", limits=limits(1, 12))
+        self.assertEqual(out["status"], "blocked")
+        self.assertIn("Wait a minute", out["next"])
+        self.assertEqual(preflight("--machines", "3", limits=limits(2, 2))["status"], "confirm")
+        self.assertEqual(preflight("--machines", "3", limits=limits(3, 12))["status"], "ready")
 
 
 class BlockedTests(unittest.TestCase):
@@ -269,7 +305,9 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(text, f"0 machines running (limit 3)\nDashboard: {cloud.DASHBOARD}")
 
     def test_watch_is_for_people(self):
-        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+        # redirect_stdout: the tests themselves may run in a terminal.
+        with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
             cloud.parse_args(["status", "--watch"])
         self.assertIn("needs a terminal", err.getvalue())
 
@@ -296,22 +334,38 @@ class RunTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertEqual(len(calls), 1)
 
+    def test_errors_stay_out_of_the_output(self):
+        for argv in (["run", "t", "--", "x"], ["status"]):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(cloud, "find_boat", return_value=None), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(cloud.main(argv), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("not installed", err.getvalue())
+
     def test_bad_task_names(self):
         for task in ("<task>", "a b", "-x", ""):
             proc, calls = self.run_job("exit 0", task, "--", "true")
             self.assertEqual((proc.returncode, calls), (2, []), task)
 
     def test_termination_lets_boat_delete_the_machine(self):
+        for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with self.subTest(signum):
+                self.check_termination(signum)
+
+    def check_termination(self, signum):
         with tempfile.TemporaryDirectory() as folder:
             path, mark = Path(folder) / "boat", Path(folder) / "deleted"
             path.write_text(f"#!{sys.executable}\nimport sys, time\ntry:\n    print('up', flush=True)\n    time.sleep(20)\n"
                             f"except KeyboardInterrupt:\n    open({str(mark)!r}, 'w').close()\n    sys.exit(130)\n")
             path.chmod(0o755)
+            # A new session has no terminal, like an agent's background job.
             proc = subprocess.Popen([sys.executable, SCRIPT, "run", "t", "--", "x"], stdout=subprocess.PIPE,
+                                    start_new_session=True,
                                     env={**os.environ, "PATH": f"{folder}:{os.environ['PATH']}"})
             with proc.stdout:
                 proc.stdout.readline()
-                proc.terminate()
+                proc.send_signal(signum)
                 self.assertEqual(proc.wait(timeout=15), 130)
             self.assertTrue(mark.exists())
 

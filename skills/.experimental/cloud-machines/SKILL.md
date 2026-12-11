@@ -50,7 +50,7 @@ plan and the limits, and prints JSON. Act on `status`:
 | `ready` | Use the commands in `commands`, filling in the `<placeholders>`. `<task>` is a short name for the job, such as `app-tests-1`: it is how the user recognizes the machine. |
 | `setup` | First use, or something is missing. Follow `next` and [references/boat-setup.md](references/boat-setup.md), then run preflight again. |
 | `confirm` | **Stop and ask the user.** Show `reasons`, the `estimate` and the plan usage in `usage`. After a clear yes, run it again with `--confirmed`. Never add that flag on your own. |
-| `blocked` | Tell the user what `next` says. |
+| `blocked` | Tell the user what `next` says (if it only asks you to wait, wait and retry). |
 
 `commands` already holds the right environment, snapshot and network flags.
 Don't rebuild them from memory or try other environments after a refusal.
@@ -61,10 +61,12 @@ In a git repository, boat uploads tracked files plus **untracked files that are
 not ignored**, with uncommitted changes. Look before sending:
 
 ```bash
-git ls-files -co --exclude-standard | grep -iE '(^|/)\.env|\.(pem|key|p12)$|id_(rsa|ed25519)|credential|secret'
+git ls-files -co --exclude-standard | grep -iE \
+  '(^|/)\.(env|npmrc|netrc|pypirc)|(^|/)\.(aws|docker|kube|ssh)/|\.(pem|key|p12|pfx|tfvars)$|id_(rsa|ed25519)|credential|secret'
 ```
 
-Review any match and don't upload real secrets. Outside a git repository it
+This matches names only, so look inside each match (an `.npmrc` often holds a
+token) and upload no real secrets. `--no-env` does not filter what you upload. Outside a git repository it
 uploads *everything* in the folder, so only push a folder made for this task.
 
 ## 3. Run
@@ -91,12 +93,13 @@ rules above. Subagents don't run preflight to get more.
 As soon as the machines are up, tell the user, with the command from
 `commands.watch` so they can follow along in their own terminal:
 
-> Started 3 machines for `app-tests`, at most about $0.11 in total. They stop by
-> 4:10 PM at the latest.
+> Started 3 machines for `app-tests`, about $0.11 if they run the full hour. They
+> should be gone by about 4:10 PM.
 > Watch live: `python3 …/cloud.py status --watch`
 
 Take the cost from preflight's `estimate` and work out the stop time from
-`--hours`. To check on machines yourself, run `status` without `--watch`. It
+`--hours`. Both are approximate: a one-off job's limit starts once its command
+does, after startup and upload. To check on machines yourself, run `status` without `--watch`. It
 only lists machines this sign-in can see; the dashboard shows the whole account.
 
 ## 5. Clean up and report

@@ -17,7 +17,7 @@ Preflight starts nothing. It prints one JSON object whose `status` is:
   blocked  exit 1  something the user must sort out first
   setup    exit 3  a first-time step is missing
   confirm  exit 4  over a limit: ask the user, then rerun with --confirmed
-Bad arguments exit 2. The config path can be overridden with
+Bad arguments exit 2. `run` and `status` report errors on stderr. The config path can be overridden with
 CLOUD_MACHINES_CONFIG.
 """
 import argparse
@@ -196,7 +196,7 @@ def over_limit_reasons(allowed, limits, machines, hours, active, est):
     if left is not None and needed > left:
         reasons.append(f"could use {needed:g} included hours, but {left:g} are left this period; the rest costs extra")
     starts = limits.get("starts") or {}
-    for window in ("hour", "day"):
+    for window in ("minute", "hour", "day"):
         left_starts = (starts.get(window) or {}).get("remaining")
         if not starts.get("unlimited") and left_starts is not None and machines > left_starts:
             reasons.append(f"{machines} starts, but {left_starts} are left this {window}; more may fail or cost extra")
@@ -260,6 +260,11 @@ class Preflight:
         if name is None:
             return None, f"no default {kind} saved yet"
         if name == "none":
+            if kind == "environment" and available:
+                default = next((n for n, e in available.items() if e.get("isDefault")), None)
+                if default is None:
+                    return None, "this sign-in cannot use the account's default environment; pick one by name"
+                return default, None
             return None, None
         if name not in available:
             origin = "requested" if flag is not None else "saved default"
@@ -299,13 +304,14 @@ class Preflight:
 
         env_name, env_problem = self.choose("environment", environments)
         snapshot, snap_problem = self.choose("snapshot", snapshots)
+        has_default = not environments or any(e.get("isDefault") for e in environments.values())
         self.note("environment", not env_problem, env_problem or env_name or "account default")
         self.note("snapshot", not snap_problem, snap_problem or snapshot or "none (plain image)")
         if env_problem or snap_problem:
             return self.result(
                 "setup",
                 f"Ask the user which environment and snapshot to use, then save them (step 5 of {SETUP_DOC}).",
-                choices={"environments": sorted(environments) + ["none"], "snapshots": sorted(snapshots) + ["none"]},
+                choices={"environments": sorted(environments) + (["none"] if has_default else []), "snapshots": sorted(snapshots) + ["none"]},
             )
 
         size = args.type or self.config.get("boat", {}).get("type") or "default"
@@ -316,12 +322,22 @@ class Preflight:
             return self.result("blocked", f"Machine size \"{size}\" is not available: {reason}. Usable: {usable}.")
 
         active = sum(1 for m in machines if m.get("state") not in NOT_RUNNING)
+        cap = limits.get("maxActiveSandboxes")
+        account_active = max(active, limits.get("activeSandboxes") or 0)  # a scoped key may not see them all
+        if cap is not None and account_active + args.machines > cap:
+            return self.result("blocked", f"The boat plan allows {cap} machines at once and {account_active} are running; "
+                                          f"use fewer than the {args.machines} requested.")
         usage = {"running_now": active, **usage_summary(limits)}
         if limits.get("canStart") is False:
             why = limits.get("blockedReason") or limits.get("startBlockedReason") or "no reason given"
             return self.result("blocked", f"boat will not start machines on this account: {why}.", usage=usage)
 
         allowed = {**DEFAULT_LIMITS, **self.config.get("limits", {})}
+        minute = (limits.get("starts") or {}).get("minute") or {}
+        if (minute.get("remaining") is not None and not limits["starts"].get("unlimited")
+                and minute["remaining"] < args.machines <= minute.get("limit", 0)):
+            return self.result("blocked", f"{minute['remaining']} machine starts are left this minute. "
+                                          "Wait a minute, then run preflight again.", usage=usage)
         hours = args.hours if args.hours is not None else allowed["max_hours"]
         est = estimate(limits, args.machines, hours, size)
         reasons = over_limit_reasons(allowed, limits, args.machines, hours, active, est)
@@ -340,6 +356,15 @@ class Preflight:
 
 # --- run --------------------------------------------------------------------
 
+def owns_terminal():
+    """True when Ctrl-C in a terminal would reach this process group, and so the child too."""
+    try:
+        with open("/dev/tty") as tty:
+            return os.tcgetpgrp(tty.fileno()) == os.getpgrp()
+    except (OSError, AttributeError):  # no terminal; or Windows, where there is no such call
+        return not hasattr(os, "tcgetpgrp")
+
+
 def run_job(binary, task, boat_args):
     """`boat run`, plus a rename once the machine is up. Returns the exit code."""
     child, stopping = None, False
@@ -351,8 +376,9 @@ def run_job(binary, task, boat_args):
             child.send_signal(signal.SIGINT)  # boat deletes the machine on Ctrl-C
 
     # Handlers go in before the start, so an early signal can't orphan the job.
-    # A terminal sends Ctrl-C to the child as well; just wait for it to finish.
-    signal.signal(signal.SIGINT, lambda *_: None)
+    # A terminal sends Ctrl-C to the child as well, and a second one could stop
+    # boat before it deletes the machine: then just wait for it to finish.
+    signal.signal(signal.SIGINT, lambda *_: None if owns_terminal() else stop())
     for name in ("SIGTERM", "SIGHUP"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), stop)
@@ -562,6 +588,9 @@ def main(argv=None):
         else:
             out = {"path": str(config_path()), "config": load_config(), "default_limits": DEFAULT_LIMITS}
     except (BoatError, ConfigError, OSError) as err:
+        if args.command == "run" or (args.command == "status" and not args.json):
+            print(f"error: {err}", file=sys.stderr)
+            return EXIT["blocked"]
         out, code = {"status": "blocked", "next": str(err)}, EXIT["blocked"]
     print(json.dumps(out, indent=2))
     return code

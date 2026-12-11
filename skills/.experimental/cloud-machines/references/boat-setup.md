@@ -78,8 +78,8 @@ and let them pick, suggesting the only one if there is one. Then:
 python3 {baseDir}/scripts/cloud.py config set --environment <name> --snapshot <name>
 ```
 
-`none` is valid for both: the account's default environment, or the plain
-image. Also settable: `--type`, `--max-machines`, `--max-hours` (change those
+`none` means the account's default environment (if this sign-in can use it), or
+the plain image. Also settable: `--type`, `--max-machines`, `--max-hours` (change those
 only when the user asks). `config show` prints the file and its location,
 `~/.config/cloud-machines/config.json` (or under `$XDG_CONFIG_HOME`). It holds
 no secrets.
