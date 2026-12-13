@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -551,6 +552,132 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as caught, contextlib.redirect_stderr(io.StringIO()):
                 cloud.main(argv)
             self.assertEqual(caught.exception.code, 2)
+
+
+class FrameBoat:
+    """A boat whose `exec` succeeds unless `fails(machine, command)` says otherwise, and whose `scp`
+    writes one file into the copied range folder (as if the machine had rendered it)."""
+
+    def __init__(self, fails=lambda machine, command: False, empty=False, copy_fails=()):
+        self.fails, self.empty, self.copy_fails = fails, empty, list(copy_fails)
+        self.lock = threading.Lock()
+        self.execs, self.scps = [], []
+
+    def text(self, *args, timeout=60):
+        if args[0] == "exec":
+            machine, command = args[1], args[-1]
+            with self.lock:
+                self.execs.append((machine, command))
+            return (1, "", "boom") if self.fails(machine, command) else (0, "{}", "")
+        if args[0] == "scp":
+            source, target = args[2], Path(args[3])
+            name = source.rsplit("/", 1)[1]
+            with self.lock:
+                self.scps.append(source)
+                if name in self.copy_fails:
+                    self.copy_fails.remove(name)
+                    return 1, "", "connection reset"
+            (target / name).mkdir(parents=True, exist_ok=True)
+            if not self.empty:
+                (target / name / "frame.png").write_text("px")
+            return 0, "", ""
+        raise AssertionError(args)
+
+
+class FrameQueueTests(unittest.TestCase):
+    TEMPLATE = "./render --from {first} --to {last} --out {out}"
+
+    def queue(self, boat, ids=("bx_a", "bx_b"), **kwargs):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return cloud.FrameQueue(boat, ids, self.TEMPLATE, Path(folder.name) / "frames", log=lambda line: None, **kwargs)
+
+    def test_every_range_comes_back(self):
+        boat = FrameBoat()
+        q = self.queue(boat)
+        out = q.run(0, 359, 45)
+        self.assertEqual(out["status"], "done")
+        self.assertEqual(out["ranges_done"], 8)
+        self.assertEqual(sum(out["by_machine"].values()), 8)
+        self.assertEqual(sorted(p.name for p in q.local_out.iterdir()), [f"{a:06d}" for a in range(0, 360, 45)])
+        last = [c for _, c in boat.execs if "--from 315 " in c][0]
+        self.assertEqual(last, "rm -rf frames/000315 && mkdir -p frames/000315 && "
+                               "./render --from 315 --to 359 --out frames/000315")
+        self.assertTrue(any(s.endswith(":work/frames/000000") for s in boat.scps))
+        self.assertEqual([r["range"] for r in out["ranges"]], [f"{a}-{min(a + 44, 359)}" for a in range(0, 360, 45)])
+        self.assertTrue(all({"machine", "render_s", "copy_s", "back_at"} <= set(r) for r in out["ranges"]))
+
+    def test_a_failed_range_is_retried(self):
+        seen = set()
+
+        def fails(machine, command):
+            first = "--from 10 " in command and "first" not in seen
+            if first:
+                seen.add("first")
+            return first
+
+        out = self.queue(FrameBoat(fails=fails)).run(0, 29, 10)
+        self.assertEqual((out["status"], out["ranges_done"], out["ranges_failed"]), ("done", 3, []))
+
+    def test_a_bad_machine_is_dropped_and_the_others_finish(self):
+        out = self.queue(FrameBoat(fails=lambda machine, command: machine == "bx_bad"),
+                         ids=("bx_bad", "bx_good"), attempts=3).run(0, 99, 10)
+        self.assertEqual(out["status"], "done")
+        self.assertEqual(out["by_machine"], {"bx_good": 10})
+        self.assertEqual(out["dropped_machines"], ["bx_bad"])
+
+    def test_ranges_left_when_every_machine_fails(self):
+        out = self.queue(FrameBoat(fails=lambda machine, command: True)).run(0, 59, 10)
+        self.assertEqual(out["status"], "failed")
+        self.assertEqual(len(out["ranges_failed"]), 6)
+        self.assertEqual(sorted(out["dropped_machines"]), ["bx_a", "bx_b"])
+
+    def test_copy_failure_and_empty_output(self):
+        out = self.queue(FrameBoat(copy_fails=["000000"])).run(0, 19, 10)
+        self.assertEqual((out["status"], out["ranges_done"]), ("done", 2))
+        out = self.queue(FrameBoat(empty=True)).run(0, 9, 10)
+        self.assertEqual((out["status"], out["ranges_failed"]), ("failed", ["0-9"]))
+
+    def test_logs_are_kept_outside_the_frames(self):
+        q = self.queue(FrameBoat(fails=lambda machine, command: True), ids=("bx_a",), attempts=1)
+        q.run(0, 9, 10)
+        self.assertTrue((q.logs / "000000.1.log").read_text().startswith("exit 1"))
+        self.assertEqual(list(q.local_out.iterdir()), [])
+
+    def test_chunk_sizes(self):
+        self.assertEqual(cloud.frame_chunks(0, 9, 4), [(0, 3), (4, 7), (8, 9)])
+        self.assertEqual(cloud.auto_chunk(360, 8), 12)
+        self.assertEqual(cloud.auto_chunk(5, 16), 1)
+        # With a probe timing: ~20 s of work per range, at least 2 ranges per machine.
+        self.assertEqual(cloud.auto_chunk(240, 10, 0.6), 12)   # light frames: capped by 2 per machine
+        self.assertEqual(cloud.auto_chunk(240, 2, 0.6), 34)    # light frames, few machines: 20 s of work
+        self.assertEqual(cloud.auto_chunk(48, 10, 54.0), 1)    # heavy frames: one per range
+        self.assertEqual(cloud.auto_chunk(3, 8, 0.1), 1)
+        self.assertEqual(cloud.parse_frames("360"), (0, 359))
+        self.assertEqual(cloud.parse_frames("100-199"), (100, 199))
+
+    def test_arguments(self):
+        args = cloud.parse_args(["frames", "--task", "film", "--frames", "24", "--out", "/x", "--", "./r", "{out}"])
+        self.assertEqual(args.template, "./r '{out}'")
+        for argv in (["--", "./r {first}"], [], ["--frames", "0"], ["--timeout", "601", "--", "{out}"]):
+            base = ["frames", "--task", "film", "--out", "/x"]
+            if "--frames" not in argv:
+                base += ["--frames", "24"]
+            with self.assertRaises(SystemExit) as caught, contextlib.redirect_stderr(io.StringIO()):
+                cloud.parse_args(base + argv)
+            self.assertEqual(caught.exception.code, 2, argv)
+
+    def test_waits_for_the_task_machines(self):
+        sandboxes = [
+            {"id": "bx_1", "state": "idle", "labels": {"cloud-machines": "film"}},
+            {"id": "bx_2", "state": "starting", "labels": {"cloud-machines": "film"}},
+            {"id": "bx_3", "state": "idle", "labels": {"cloud-machines": "other"}},
+            {"id": "bx_4", "state": "idle"},
+        ]
+        boat = FakeBoat(list={"sandboxes": sandboxes})
+        self.assertEqual(cloud.wait_machines(boat, "film", 1, timeout=0), {"status": "ready", "ids": ["bx_1"]})
+        out = cloud.wait_machines(boat, "film", 2, timeout=0)
+        self.assertEqual((out["status"], out["ids"]), ("blocked", ["bx_1"]))
 
 
 if __name__ == "__main__":

@@ -173,6 +173,8 @@ Wait until `boat list --label cloud-machines=<task>` shows each as `idle`, then
 push to and use each id. Every machine is a start, so stay under
 `usage.starts.minute`. For independent one-command jobs, prefer parallel
 `cloud.py run`: those machines delete themselves.
+To spread frames (or other independent items whose files must come back) over
+such machines, see [render-farm.md](render-farm.md).
 
 ## Project snapshots
 

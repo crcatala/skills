@@ -87,3 +87,10 @@ many autonomous agents in parallel on isolated VMs.
    snapshots avoid paying idle warm-pool or prebuild overhead. (Boat currently
    retains stopped VM disks for 14 days and keeps warm machine memory for ~10
    minutes, with memory-snapshot resume in gated beta.)
+
+## Render-farm benchmarks
+
+The numbers behind `references/render-farm.md` (machine counts by seconds per
+frame, fixed costs per range, the 10-machine default, and Baku) are in
+[docs/research/cloud-machines-render-benchmark](../research/cloud-machines-render-benchmark/README.md),
+with the kit to rerun them.
