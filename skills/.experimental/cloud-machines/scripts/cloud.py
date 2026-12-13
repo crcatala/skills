@@ -7,8 +7,9 @@
   cloud.py status [--watch [--interval SECONDS]] [--json]
   cloud.py cleanup [--task TASK] [--snapshots] [--yes] [--json]
   cloud.py machines --task TASK --count N [--wait SECONDS]
-  cloud.py frames --task TASK --frames N|A-B --out DIR [--chunk N] [--cwd DIR]
-                  [--remote-out DIR] [--timeout S] [--attempts N] -- '<command>'
+  cloud.py frames --task TASK --frames N|A-B --out DIR [--seconds-per-frame S | --chunk N]
+                  [--use N] [--cwd DIR] [--remote-out DIR] [--timeout S] [--attempts N]
+                  -- '<command with {first} {last} {out}>'
   cloud.py config show
   cloud.py config set [--environment E] [--snapshot S] [--type T]
                       [--max-machines N] [--max-hours H]
@@ -763,7 +764,7 @@ def auto_chunk(frames, machines, seconds_per_frame=None, per_machine=4):
 
     Without a timing: about four ranges per machine. With seconds_per_frame (from a probe): enough
     frames for about RANGE_SECONDS of work, but never so many that a machine gets fewer than two
-    ranges, since machines differ in speed by up to 40% and the queue balances only across ranges.
+    ranges, since machines differ in speed by up to 1.8x and the queue balances only across ranges.
     """
     machines = max(1, machines)
     if not seconds_per_frame:
@@ -776,18 +777,23 @@ def auto_chunk(frames, machines, seconds_per_frame=None, per_machine=4):
 class FrameQueue:
     """Hands frame ranges to machines as they free up and copies each range back while the machine renders the next.
 
-    A failed range goes back in the queue until it has had `attempts` tries. A machine that fails two
-    ranges in a row is dropped (a bad host should not eat the queue).
+    A failed range goes back in the queue until it has had `attempts` tries, and is not handed back to
+    the machine that just failed it while another machine is still working. A machine whose last two
+    ranges failed (render, copy or empty output) is dropped, so a bad host cannot eat the queue.
+    Every range is settled exactly once, even when a thread hits an unexpected error, so a run
+    always ends.
     """
 
     def __init__(self, boat, ids, template, local_out, cwd="work", remote_out="frames", timeout=600,
                  attempts=2, log=None):
         self.boat, self.ids, self.template = boat, list(ids), template
-        self.local_out, self.logs = Path(local_out), Path(str(local_out) + "-logs")
+        self.local_out = Path(local_out).absolute()
+        self.logs = Path(str(self.local_out) + "-logs")
         self.cwd, self.remote_out, self.timeout, self.attempts = cwd, remote_out.strip("/"), timeout, attempts
         self.log = log or (lambda line: print(line, file=sys.stderr, flush=True))
         self.cond = threading.Condition()
-        self.queue, self.tries, self.in_flight = [], {}, 0
+        self.queue, self.tries, self.in_flight = [], {}, set()
+        self.failed_on, self.strikes, self.alive = {}, {}, set(self.ids)
         self.done, self.failed, self.by_machine, self.dropped = [], [], {}, []
         self.copies, self.timings, self.started = [], [], time.monotonic()
 
@@ -802,26 +808,41 @@ class FrameQueue:
             cmd = cmd.replace(token, str(value))
         return f"rm -rf {shlex.quote(out)} && mkdir -p {shlex.quote(out)} && {cmd}"
 
-    def take(self):
+    def take(self, machine):
+        """The next range for this machine, or None when it is dropped or nothing is left."""
         with self.cond:
-            while not self.queue and self.in_flight:
-                self.cond.wait()
-            if not self.queue:
-                return None
-            self.in_flight += 1
-            return self.queue.pop(0)
+            while True:
+                if self.strikes.get(machine, 0) >= 2:
+                    if machine not in self.dropped:
+                        self.dropped.append(machine)
+                        self.log(f"dropped {machine} after two failed ranges in a row")
+                    return None
+                others = self.alive - {machine}
+                for i, chunk in enumerate(self.queue):
+                    if self.failed_on.get(chunk) != machine or not others:
+                        self.in_flight.add(chunk)
+                        return self.queue.pop(i)
+                if not self.queue and not self.in_flight:
+                    return None
+                self.cond.wait()  # a range is in flight, or only ranges this machine just failed are left
 
     def finish(self, chunk, ok, machine, why="", timing=None):
+        """Settle a range once; later calls for the same attempt are ignored."""
         with self.cond:
-            self.in_flight -= 1
+            if chunk not in self.in_flight:
+                return
+            self.in_flight.discard(chunk)
             if ok:
+                self.strikes[machine] = 0
                 self.done.append(chunk)
                 self.timings.append({"range": f"{chunk[0]}-{chunk[1]}", "machine": machine, **(timing or {}),
                                      "back_at": round(time.monotonic() - self.started, 1)})
                 self.by_machine[machine] = self.by_machine.get(machine, 0) + 1
-                total = len(self.done) + len(self.queue) + self.in_flight + len(self.failed)
+                total = len(self.done) + len(self.queue) + len(self.in_flight) + len(self.failed)
                 self.log(f"{self.name(chunk)} done on {machine} ({len(self.done)}/{total})")
             else:
+                self.strikes[machine] = self.strikes.get(machine, 0) + 1
+                self.failed_on[chunk] = machine
                 self.tries[chunk] = self.tries.get(chunk, 0) + 1
                 if self.tries[chunk] < self.attempts:
                     self.queue.append(chunk)
@@ -832,59 +853,71 @@ class FrameQueue:
             self.cond.notify_all()
 
     def save_log(self, chunk, attempt, text):
-        self.logs.mkdir(parents=True, exist_ok=True)
-        (self.logs / f"{self.name(chunk)}.{attempt}.log").write_text(text)
+        try:
+            self.logs.mkdir(parents=True, exist_ok=True)
+            (self.logs / f"{self.name(chunk)}.{attempt}.log").write_text(text)
+        except OSError as err:
+            self.log(f"could not save the log of {self.name(chunk)}: {err}")
 
     def copy_back(self, machine, chunk, render_s=None):
-        copy_started = time.monotonic()
-        target = self.local_out / self.name(chunk)
-        shutil.rmtree(target, ignore_errors=True)
-        source = f"{machine}:{self.cwd}/{self.remote_out}/{self.name(chunk)}"
         try:
-            code, out, err = self.boat.text("scp", "-r", source, str(self.local_out), timeout=900)
+            copy_started = time.monotonic()
+            target = self.local_out / self.name(chunk)
+            shutil.rmtree(target, ignore_errors=True)
+            source = f"{machine}:{self.cwd}/{self.remote_out}/{self.name(chunk)}"
+            try:
+                code, out, err = self.boat.text("scp", "-r", source, str(self.local_out), timeout=900)
+            except BoatError as err_:
+                return self.finish(chunk, False, machine, f"copy: {err_}")
+            if code != 0:
+                return self.finish(chunk, False, machine, f"copy exit {code}: {(err or out).strip()[-300:]}")
+            if not target.is_dir() or not any(target.iterdir()):
+                return self.finish(chunk, False, machine, "the command wrote no files into {out}")
+            self.finish(chunk, True, machine, timing={"render_s": render_s,
+                                                      "copy_s": round(time.monotonic() - copy_started, 1)})
+        except Exception as err:  # anything else still settles the range, or the run would never end
+            self.finish(chunk, False, machine, f"copy: unexpected {err!r}")
+
+    def render(self, machine, chunk):
+        attempt = self.tries.get(chunk, 0) + 1
+        render_started = time.monotonic()
+        try:
+            code, out, err = self.boat.text(
+                "exec", machine, "--cwd", self.cwd, "--timeout", str(self.timeout),
+                "--", "bash", "-lc", self.command(chunk),
+                timeout=(self.timeout or 24 * 3600) + 120)
         except BoatError as err_:
-            return self.finish(chunk, False, machine, f"copy: {err_}")
+            code, out, err = -1, "", str(err_)
+        self.save_log(chunk, attempt, f"exit {code}\n--- stdout\n{out}\n--- stderr\n{err}")
         if code != 0:
-            return self.finish(chunk, False, machine, f"copy exit {code}: {(err or out).strip()[-300:]}")
-        if not target.is_dir() or not any(target.iterdir()):
-            return self.finish(chunk, False, machine, "the command wrote no files into {out}")
-        self.finish(chunk, True, machine, timing={"render_s": render_s,
-                                                  "copy_s": round(time.monotonic() - copy_started, 1)})
+            return self.finish(chunk, False, machine,
+                               f"render exit {code} (log: {self.logs}/{self.name(chunk)}.{attempt}.log)")
+        render_s = round(time.monotonic() - render_started, 1)
+        copy = threading.Thread(target=self.copy_back, args=(machine, chunk, render_s), daemon=True)
+        with self.cond:
+            self.copies.append(copy)
+        copy.start()
 
     def work(self, machine):
-        strikes = 0
-        while strikes < 2:
-            chunk = self.take()
-            if chunk is None:
-                return
-            attempt = self.tries.get(chunk, 0) + 1
-            render_started = time.monotonic()
-            try:
-                code, out, err = self.boat.text(
-                    "exec", machine, "--cwd", self.cwd, "--timeout", str(self.timeout),
-                    "--", "bash", "-lc", self.command(chunk),
-                    timeout=(self.timeout or 24 * 3600) + 120)
-            except BoatError as err_:
-                code, out, err = -1, "", str(err_)
-            self.save_log(chunk, attempt, f"exit {code}\n--- stdout\n{out}\n--- stderr\n{err}")
-            if code != 0:
-                strikes += 1
-                self.finish(chunk, False, machine, f"render exit {code} (log: {self.logs}/{self.name(chunk)}.{attempt}.log)")
-                continue
-            strikes = 0
-            render_s = round(time.monotonic() - render_started, 1)
-            copy = threading.Thread(target=self.copy_back, args=(machine, chunk, render_s), daemon=True)
+        try:
+            while True:
+                chunk = self.take(machine)
+                if chunk is None:
+                    return
+                try:
+                    self.render(machine, chunk)
+                except Exception as err:  # settles the range so the other workers don't wait forever
+                    self.finish(chunk, False, machine, f"unexpected {err!r}")
+        finally:
             with self.cond:
-                self.copies.append(copy)
-            copy.start()
-        with self.cond:
-            self.dropped.append(machine)
-        self.log(f"dropped {machine} after two failed ranges in a row")
+                self.alive.discard(machine)
+                self.cond.notify_all()
 
     def run(self, first, last, chunk_size):
         started = self.started = time.monotonic()
         self.local_out.mkdir(parents=True, exist_ok=True)
         self.queue = frame_chunks(first, last, chunk_size)
+        every = list(self.queue)
         workers = [threading.Thread(target=self.work, args=(m,), daemon=True) for m in self.ids]
         for w in workers:
             w.start()
@@ -897,7 +930,9 @@ class FrameQueue:
                 break
             for c in pending:
                 c.join()
-        self.failed += self.queue  # left over when every machine was dropped
+        # Left over when every machine was dropped; and never report "done" with a range missing.
+        settled = set(self.done) | set(self.failed)
+        self.failed += [c for c in every if c not in settled]
         self.queue = []
         name = self.name
         return {
@@ -920,6 +955,10 @@ def run_frames(args, boat):
     size = args.chunk or auto_chunk(last - first + 1, len(ids), args.seconds_per_frame)
     queue = FrameQueue(boat, ids, args.template, args.out, cwd=args.cwd, remote_out=args.remote_out,
                        timeout=args.timeout, attempts=args.attempts)
+    if not args.chunk and not args.seconds_per_frame:
+        queue.log(f"note: no --seconds-per-frame, so ranges are {size} frames whatever a frame costs; "
+                  f"heavy frames can pass --timeout {args.timeout} and cheap ones waste time on fixed costs. "
+                  "Pass the probe's timing.")
     queue.log(f"{last - first + 1} frames in ranges of {size} across {len(ids)} machines")
     out = queue.run(first, last, size)
     print(json.dumps(out, indent=2))
@@ -980,10 +1019,11 @@ def parse_args(argv):
     frames.add_argument("--task", required=True)
     frames.add_argument("--frames", type=parse_frames, required=True, help="a count (360 = 0-359) or A-B")
     frames.add_argument("--out", required=True, help="local folder for the frames, outside the project")
-    frames.add_argument("--chunk", type=positive_int, help="frames per range (default: see --seconds-per-frame)")
-    frames.add_argument("--seconds-per-frame", type=positive_number,
+    sizing = frames.add_mutually_exclusive_group()
+    sizing.add_argument("--seconds-per-frame", type=positive_number,
                         help="from a probe: size ranges to ~20 s of work (at least 2 per machine); "
-                             "without it, about 4 ranges per machine")
+                             "without it or --chunk, about 4 ranges per machine")
+    sizing.add_argument("--chunk", type=positive_int, help="frames per range, set outright")
     frames.add_argument("--cwd", default="work", help="remote folder the project was pushed to")
     frames.add_argument("--remote-out", default="frames", help="remote folder, under --cwd, for the ranges")
     frames.add_argument("--timeout", type=int, choices=range(0, 601), metavar="0-600", default=600,
@@ -1014,8 +1054,18 @@ def parse_args(argv):
         if not words:
             parser.error("frames needs the render command after --")
         args.template = words[0] if len(words) == 1 else shlex.join(words)
-        if "{out}" not in args.template:
-            parser.error("the render command must write its frames into {out}, and take {first} and {last}")
+        missing = [t for t in ("{first}", "{last}", "{out}") if t not in args.template]
+        if missing:
+            parser.error(f"the render command must take {{first}} and {{last}} and write into {{out}}; "
+                         f"missing {' '.join(missing)}")
+        for flag, value in (("--cwd", args.cwd), ("--remote-out", args.remote_out)):
+            parts = Path(value).parts
+            if not parts or Path(value).is_absolute() or ".." in parts:
+                parser.error(f"{flag} must be a folder relative to the machine's home, not {value!r}")
+        out = Path(args.out)
+        if out.exists() and (not out.is_dir() or any(out.iterdir())):
+            parser.error(f"--out {args.out} already holds files; use a new folder for each run "
+                         "(old range folders would mix into the result)")
     if args.command == "status" and args.watch:
         if args.json:
             parser.error("--watch and --json don't go together")

@@ -89,7 +89,9 @@ warm machines the same 8-machine run took 36.6 s.
 ## Findings
 
 1. **Machine count is about seconds per frame, not resolution.** Heavy frames
-   (Cycles, 20–110 s) scaled close to linearly up to 10 machines. Light frames
+   (Cycles, 20–110 s) kept improving up to 10 machines, at about 70%
+   efficiency (1080p: 2,588 s of work, so 259 s on 10 in theory; it took
+   383 s, and 718 s on 4). Light frames
    (under about 1 s) stopped improving at about 8 machines, and Landfall at 4.
    So raising the default limit to 16 helps only heavy renders. We kept 10 and
    documented when to ask for more.
@@ -157,6 +159,11 @@ agent-facing editing loop. The recipe says this in two sentences.
 
 - `cloud.py frames`: `--use N`, per-range `render_s`, `copy_s` and `back_at`
   in the summary, and `--seconds-per-frame` range sizing (findings 2 and 4).
+- After an independent review of the PR: every range settles even when a
+  thread hits an unexpected error (it used to hang the run, or report `done`
+  with ranges missing); a failed range goes to another machine while one is
+  free; copy failures count toward dropping a machine; `--out` must be new;
+  the arguments are checked more strictly.
 - `references/render-farm.md`: the guessed resolution table was replaced by
   the measured one and the "seconds per frame" rule. It also gained the fixed
   costs, the filter pitfall, pixel comparison, and setup notes for Blender,
@@ -169,9 +176,10 @@ agent-facing editing loop. The recipe says this in two sentences.
   whether the 19% follows the order or Baku.
 - **`--seconds-per-frame` in practice:** rerun three.js at 8–10 machines with it
   (expected: 12-frame ranges, closer to the summed time of the 1-machine run).
-- **16 machines for heavy frames:** Blender at 1080p should drop from about
-  383 s to about 3 minutes. That needs the user's confirmation (over the
-  limit) and 16 starts within the per-minute allowance.
+- **16 machines for heavy frames:** Blender at 1080p might drop from 383 s to
+  roughly 4 minutes, if the 70% efficiency measured at 10 machines
+  holds. That needs the user's confirmation (over the limit) and 16 starts
+  within the per-minute allowance.
 - **A cheaper copy path:** `boat scp` costs about 3.3 s per call. Batching
   ranges into one copy, or streaming a tar over another channel, could cut
   the tail and help light frames. boat's post used its own transport.

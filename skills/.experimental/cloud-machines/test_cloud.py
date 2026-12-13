@@ -558,12 +558,20 @@ class FrameBoat:
     """A boat whose `exec` succeeds unless `fails(machine, command)` says otherwise, and whose `scp`
     writes one file into the copied range folder (as if the machine had rendered it)."""
 
-    def __init__(self, fails=lambda machine, command: False, empty=False, copy_fails=()):
+    def __init__(self, fails=lambda machine, command: False, empty=False, copy_fails=(), broken_copy=(),
+                 raises=None, sandboxes=()):
         self.fails, self.empty, self.copy_fails = fails, empty, list(copy_fails)
+        self.broken_copy, self.raises, self.sandboxes = set(broken_copy), raises, list(sandboxes)
         self.lock = threading.Lock()
         self.execs, self.scps = [], []
 
+    def json(self, *args, timeout=60):
+        assert args[0] == "list", args
+        return {"sandboxes": self.sandboxes}
+
     def text(self, *args, timeout=60):
+        if self.raises:
+            self.raises(args)  # may raise anything, as an unexpected bug would
         if args[0] == "exec":
             machine, command = args[1], args[-1]
             with self.lock:
@@ -574,6 +582,8 @@ class FrameBoat:
             name = source.rsplit("/", 1)[1]
             with self.lock:
                 self.scps.append(source)
+                if source.split(":", 1)[0] in self.broken_copy:
+                    return 1, "", "permission denied"
                 if name in self.copy_fails:
                     self.copy_fails.remove(name)
                     return 1, "", "connection reset"
@@ -656,16 +666,123 @@ class FrameQueueTests(unittest.TestCase):
         self.assertEqual(cloud.parse_frames("360"), (0, 359))
         self.assertEqual(cloud.parse_frames("100-199"), (100, 199))
 
+    def finishes(self, q, first, last, chunk):
+        """Run the queue on a thread and fail the test instead of hanging when it never ends."""
+        result = {}
+        runner = threading.Thread(target=lambda: result.update(q.run(first, last, chunk)), daemon=True)
+        runner.start()
+        runner.join(10)
+        self.assertFalse(runner.is_alive(), "the queue hung")
+        return result
+
+    def test_unexpected_errors_settle_the_range(self):
+        hit = []
+
+        def raises(args):  # one render and one copy blow up with something that isn't a BoatError
+            if args[0] in ("exec", "scp") and args[0] not in hit:
+                hit.append(args[0])
+                raise RuntimeError(f"bug in {args[0]}")
+
+        out = self.finishes(self.queue(FrameBoat(raises=raises), attempts=3), 0, 39, 10)
+        self.assertEqual((out["status"], out["ranges_done"]), ("done", 4))
+        self.assertEqual(sorted(hit), ["exec", "scp"])
+
+    def test_a_log_that_cannot_be_written_does_not_stop_the_run(self):
+        q = self.queue(FrameBoat())
+        blocker = q.local_out.parent / "blocker"
+        blocker.write_text("a file where the log folder should go")
+        q.logs = blocker / "logs"
+        out = self.finishes(q, 0, 19, 10)
+        self.assertEqual((out["status"], out["ranges_done"]), ("done", 2))
+
+    def test_a_failed_range_goes_to_another_machine(self):
+        # Default attempts (2): the bad machine must not burn both tries on the same range.
+        for _ in range(25):
+            boat = FrameBoat(fails=lambda machine, command: machine == "bx_bad")
+            out = self.finishes(self.queue(boat, ids=("bx_bad", "bx_good")), 0, 1, 1)
+            self.assertEqual((out["status"], out["by_machine"]), ("done", {"bx_good": 2}))
+            tried_by_bad = [c for m, c in boat.execs if m == "bx_bad"]
+            self.assertEqual(len(tried_by_bad), len(set(tried_by_bad)), "a range went back to the machine that failed it")
+
+    def test_the_only_machine_left_retries_its_own_failure(self):
+        seen = []
+
+        def fails(machine, command):
+            seen.append(command)
+            return len(seen) == 1
+
+        out = self.finishes(self.queue(FrameBoat(fails=fails), ids=("bx_only",)), 0, 9, 10)
+        self.assertEqual(out["status"], "done")
+
+    def test_copy_failures_drop_a_machine(self):
+        out = self.finishes(self.queue(FrameBoat(broken_copy={"bx_bad"}), ids=("bx_bad", "bx_good"), attempts=3),
+                            0, 59, 10)
+        self.assertEqual(out["status"], "done")
+        self.assertEqual(out["dropped_machines"], ["bx_bad"])
+        self.assertEqual(out["by_machine"], {"bx_good": 6})
+
+    def test_logs_sit_beside_the_frames_even_with_a_trailing_slash(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        q = cloud.FrameQueue(FrameBoat(), ["bx_a"], self.TEMPLATE, folder.name + "/frames/", log=lambda line: None)
+        self.assertEqual(q.logs, Path(folder.name).resolve() / "frames-logs")
+
     def test_arguments(self):
-        args = cloud.parse_args(["frames", "--task", "film", "--frames", "24", "--out", "/x", "--", "./r", "{out}"])
-        self.assertEqual(args.template, "./r '{out}'")
-        for argv in (["--", "./r {first}"], [], ["--frames", "0"], ["--timeout", "601", "--", "{out}"]):
-            base = ["frames", "--task", "film", "--out", "/x"]
+        args = cloud.parse_args(["frames", "--task", "film", "--frames", "24", "--out", "/nonexistent/x",
+                                 "--", "./r", "{first}", "{last}", "{out}"])
+        self.assertEqual(args.template, "./r '{first}' '{last}' '{out}'")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        (Path(folder.name) / "000000").mkdir()
+        good = ["--", "./r {first} {last} {out}"]
+        for argv in (["--", "./r {first} {out}"], ["--", "./r {start} {end} {out}"], [], ["--frames", "0"] + good,
+                     ["--timeout", "601"] + good, ["--chunk", "4", "--seconds-per-frame", "2"] + good,
+                     ["--remote-out", ""] + good, ["--remote-out", "/"] + good, ["--remote-out", "/abs"] + good,
+                     ["--cwd", "../up"] + good, ["--cwd", ""] + good, ["--out", folder.name] + good):
+            base = ["frames", "--task", "film"]
             if "--frames" not in argv:
                 base += ["--frames", "24"]
+            if "--out" not in argv:
+                base += ["--out", "/nonexistent/x"]
             with self.assertRaises(SystemExit) as caught, contextlib.redirect_stderr(io.StringIO()):
                 cloud.parse_args(base + argv)
             self.assertEqual(caught.exception.code, 2, argv)
+
+    def test_the_command_line(self):
+        sandboxes = [{"id": f"bx_{i}", "state": "idle", "labels": {"cloud-machines": "film"}} for i in range(3)]
+        boat = FrameBoat(sandboxes=sandboxes)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+
+        def main(*argv):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(cloud, "find_boat", return_value="/opt/boat"), \
+                    mock.patch.object(cloud, "Boat", return_value=boat), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cloud.main(list(argv))
+            return code, out.getvalue(), err.getvalue()
+
+        code, out, err = main("frames", "--task", "film", "--frames", "12", "--use", "2", "--seconds-per-frame", "5",
+                              "--out", f"{folder.name}/run1", "--", "./r {first} {last} {out}")
+        summary = json.loads(out)
+        self.assertEqual((code, summary["status"], summary["chunk"]), (0, "done", 3))
+        self.assertEqual(set(summary["by_machine"]) <= {"bx_0", "bx_1"}, True)
+        self.assertNotIn("no --seconds-per-frame", err)
+
+        code, out, err = main("frames", "--task", "film", "--frames", "12", "--out", f"{folder.name}/run2",
+                              "--", "./r {first} {last} {out}")
+        self.assertEqual(code, 0)
+        self.assertIn("no --seconds-per-frame", err)
+
+        code, out, err = main("frames", "--task", "other", "--frames", "12", "--out", f"{folder.name}/run3",
+                              "--", "./r {first} {last} {out}")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("no idle machines", err)
+
+        code, out, err = main("machines", "--task", "film", "--count", "3", "--wait", "1")
+        self.assertEqual((code, json.loads(out)["status"]), (0, "ready"))
+        code, out, err = main("machines", "--task", "film", "--count", "4", "--wait", "0.01")
+        self.assertEqual((code, json.loads(out)["status"]), (1, "blocked"))
 
     def test_waits_for_the_task_machines(self):
         sandboxes = [

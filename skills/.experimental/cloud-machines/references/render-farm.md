@@ -52,8 +52,13 @@ Time a probe first (step 4), then:
 
 | Seconds per frame on one machine | Behaviour | Machines |
 |---|---|---|
-| About 10 s or more (path tracing: Cycles, high samples) | Scales almost linearly | `frames × seconds_per_frame ÷ target_seconds`, up to the limit |
+| About 10 s or more (path tracing: Cycles, high samples) | Keeps improving, at about 70% efficiency | `frames × seconds_per_frame ÷ (0.7 × target_seconds)`, up to the limit |
 | About 1 s or less (rasterized, browser, simple scenes) | Stops improving at about 8, sooner when frames are large | 4–8 |
+
+Promise waits from the same 70%: 10 machines finish in about `frames ×
+seconds_per_frame ÷ 7`, not `÷ 10`. Uneven machine speeds, the last partly
+filled round of ranges and the fixed costs eat the rest (1080p Cycles: 2,588 s of
+work, so 259 s on 10 machines in theory; it took 383 s).
 
 Measured on boat's default 4-vCPU machines (one machine, then the best count):
 
@@ -122,9 +127,10 @@ python3 {baseDir}/scripts/cloud.py frames --task <task> --frames 0-4 --chunk 5 -
 Look at a frame in `$WORK/probe/000000/` before rendering the rest. Take
 `render_s ÷ 5` from the summary's `ranges` as seconds per frame (it includes
 the start-up, so it errs high). Machines differ in speed by up to 1.8×, so
-treat it as a rough figure. If it calls for far fewer machines, delete the
-extras (`boat delete <id> --yes`); for more, ask the user and run preflight
-again for the extra count.
+treat it as a rough figure. For heavy frames, probe 1–2 frames instead, so
+the probe stays under `--timeout`. If it calls for far fewer machines, delete
+the extras (`boat delete <id> --yes`); for more, ask the user and run
+preflight again for the extra count.
 
 **5. Render everything:**
 
@@ -141,15 +147,19 @@ python3 {baseDir}/scripts/cloud.py frames --task <task> --frames 360 --seconds-p
 - **Its exit code decides success.** Don't end it with a filter such as `|
   grep …`: a filter that matches nothing marks a good range as failed. Send
   output you don't need to `> /dev/null`.
-- Ranges go to machines as they free up. `--seconds-per-frame` sizes them to
+- **Always pass `--seconds-per-frame`** from the probe. It sizes ranges to
   about 20 s of work, with at least 2 per machine. Without it there are about
-  4 per machine, which wastes time on fixed costs when frames are cheap.
-  `--chunk` sets the size outright. `--use N` uses only N of the task's
-  machines.
+  4 per machine whatever a frame costs: cheap frames waste time on fixed
+  costs, and heavy ones can run past `--timeout` (6 frames at 100 s is a
+  10-minute range). `--chunk` sets the size outright instead. `--use N` uses
+  only N of the task's machines.
 - Each finished range is copied back to `<out>/<first frame>/` while that
-  machine renders its next one. A failed range is retried once on any machine
-  (`--attempts`). A machine that fails two ranges in a row is dropped. Logs go
-  to `<out>-logs/`.
+  machine renders its next one. A failed range is retried once (`--attempts`),
+  on another machine while one is free. A machine whose last two ranges
+  failed (render, copy or empty output) is dropped. Logs go to `<out>-logs/`.
+- `--out` must be a new or empty folder, so frames from an earlier run can't
+  mix in. Run one `frames` at a time per task: two runs on the same machines
+  share the remote `--remote-out` folder.
 - Each range has `--timeout` seconds (600 at most, `0` for none). Keep ranges
   well under that.
 - It prints a JSON summary, with `render_s`, `copy_s` and `back_at` for each
