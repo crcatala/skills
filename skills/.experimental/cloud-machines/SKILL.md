@@ -1,6 +1,6 @@
 ---
 name: cloud-machines
-description: "Run heavy commands (installs, builds, test suites, browsers, parallel jobs) on short-lived cloud machines instead of this computer; boat.dev is the supported provider. Use only when the user explicitly asks: they mention boat, boat.dev, a boat machine or sandbox, a cloud machine, a cloud or remote VM, a cloud sandbox, a swarm, or offloading work to another machine, or want boat set up or checked. Never start machines just because a task looks heavy. Runs commands only, not coding agents. Not for deploying or hosting apps, or for scheduled cloud agents."
+description: "Run heavy commands (installs, builds, test suites, browsers, frame renders, parallel jobs) on short-lived cloud machines instead of this computer; boat.dev is the supported provider. Use only when the user explicitly asks: they mention boat, boat.dev, a boat machine or sandbox, a cloud machine, a cloud or remote VM, a cloud sandbox, a swarm, or offloading work to another machine, or want boat set up or checked. Never start machines just because a task looks heavy. Runs commands only, not coding agents. Not for deploying or hosting apps, or for scheduled cloud agents."
 compatibility: "Requires python3, network access and the `boat` CLI, signed in (the skill guides setup). jq optional."
 ---
 
@@ -84,6 +84,12 @@ the recipes and the traps. In short:
   Related commands share a machine. For identical branches off one prepared
   state, or pausing between iterative runs, see
   [references/boat.md](references/boat.md#pausing-and-forking-a-session).
+- **Rendering frames** (an animation, video or 3D scene: many independent
+  frames whose files must come back, often re-rendered while the user
+  iterates): a frame queue across sessions with `cloud.py frames`. Read
+  [references/render-farm.md](references/render-farm.md) first: it says when the
+  pattern fits (CPU renderers only; boat has no GPUs), how many machines help
+  (it depends on seconds per frame) and how to set up Blender or a browser.
 - **Many machines, again and again, with a slow install**: consider a
   lockfile-keyed project snapshot
   ([references/boat.md](references/boat.md#project-snapshots) says when it pays
